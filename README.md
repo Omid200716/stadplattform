@@ -29,6 +29,40 @@ bokningsvägar direkt i hero: **Välj städare själv** eller
 per tillfälle och per månad) och städarkatalogen sorterar som standard
 **🥇 Guld-städare först** (se Arbetarnivåer nedan).
 
+## Tvåstegsregistrering (enkelt att börja, komplettera sedan)
+
+Registreringen sker i **två steg** för både kund och arbetare:
+
+- **Steg 1 – enkelt:** namn, mobilnummer, lösenord och godkända villkor
+  (e-post är valfri; utan e-post loggar man in med mobilnumret). Direkt
+  efteråt skickas en **6-siffrig SMS-kod** till mobilen som bekräftas i
+  appen. Mobilnumret är unikt – samma nummer kan inte registreras igen.
+- **Steg 2 – efter inloggning:** panelen visar en **checklista med
+  progress %** tills profilen är 100 % komplett, och **påminnelser**
+  (notis i appen, max en per dygn) skickas tills allt obligatoriskt är
+  klart. Arbetare kompletterar **profilbild, CV, adress/postnummer/
+  stad/område, erfarenhet (år + presentation), färdigheter, timpris
+  (220–650 kr), bankkonto eller Swish för utbetalning och Mobilt
+  BankID**. Kund kompletterar **adress/postnummer/stad,
+  betalning/Swish och Mobilt BankID**.
+- **Spärrar tills steg 2 är klart:** arbetaren är **osynlig i
+  katalogen**, kan inte bli tillgänglig, se eller acceptera uppdrag
+  (även om admin redan godkänt ansökan), och kunden kan **inte boka**
+  (vanlig bokning, återkommande eller boka igen). API:t svarar
+  `403 PROFILE_INCOMPLETE` med saknade punkter.
+- **Admin ser kompletteringsgraden** i ansökningsgranskningen (med
+  saknade punkter), i användarlistan (badge med %) och i översikten
+  (antal ofullständiga/kompletta profiler), och kan skicka påminnelser
+  direkt via `POST /api/admin/profile-reminders/process`.
+- **Befintliga konton låses inte ute:** konton som fanns innan
+  funktionen infördes (inklusive demo-kontona) markeras som undantagna
+  (`onboarding_exempt`) vid migrationen och kan boka/ta jobb som
+  tidigare. Alla nya registreringar måste klara steg 2.
+- API: `GET /api/me/profile-completion` returnerar checklista,
+  `percent`, `missing_labels` och `next_step`; graden följer också med
+  i `user.profile_completion` vid registrering, inloggning och
+  profiländringar.
+
 ## Kundpanel
 
 - **Städarkatalog:** godkända städares profiler med profilbild, omslagsbild
@@ -51,10 +85,11 @@ per tillfälle och per månad) och städarkatalogen sorterar som standard
   lista + karta med avstånd) eller **Snabbokning – automatiskt** (kunden
   skickar bara bokningen; den går till lediga städare, närmast först
   utifrån position/postnummer, första som accepterar får jobbet).
-- **Konto:** registrering med mobilnummer och **SMS-kodaktivering**,
-  profilbild, sparade adresser, favoriter, bokningshistorik och
-  bankuppgifter för återbetalning (visas maskerade). Kunden kan inte boka
-  förrän mobilnumret verifierats med den 6-siffriga koden.
+- **Konto (två steg):** steg 1 är namn, mobil, lösenord, villkor och
+  **SMS-kod**; i steg 2 kompletteras adress, betalning/Swish och Mobilt
+  BankID enligt checklistan i panelen. Kunden kan inte boka förrän
+  profilen är 100 % komplett. Profilbild, sparade adresser, favoriter
+  och bokningshistorik finns också (bank/Swish visas maskerat).
 - **Följ uppdraget live:** under Mina bokningar visas stegen
   **Bokad → På väg (med ETA och, om städaren delar den, ungefärlig
   position på kartvy) → På plats → Städning pågår (progress,
@@ -87,9 +122,12 @@ per tillfälle och per månad) och städarkatalogen sorterar som standard
 
 ## Arbetarpanel
 
-- **Registrering med mobilnummer, SMS-kodaktivering, profilbild, CV och
-  dokument** (CV/ID/certifikat). Arbetaren kan inte ta uppdrag förrän
-  mobilnumret SMS-verifierats **och** admin godkänt ansökan.
+- **Registrering i två steg:** steg 1 är namn, mobil, lösenord, villkor
+  och **SMS-kod**; i steg 2 kompletteras profilbild, CV, adress/område,
+  erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID enligt
+  checklistan med progress %. Arbetaren syns inte i katalogen och kan
+  inte ta uppdrag förrän profilen är 100 % komplett **och** admin
+  godkänt ansökan.
 - **Detaljerad profil:** det kunden ser (stor bild, rubrik, presentation,
   statistik, betyg, all kundfeedback, erfarenheter, färdighetstaggar, språk,
   område, timpris) + det admin behöver (telefon, postnummer, dokument,
@@ -120,7 +158,8 @@ per tillfälle och per månad) och städarkatalogen sorterar som standard
 - **Ansökningsgranskning med automatiserad analys:** kompletthet, riskpoäng,
   checklista (inklusive SMS-verifieringsstatus) och rekommendation
   godkänn/granska/avslå. Admin kan öppna CV/dokument och fattar alltid
-  beslutet själv. SMS-status syns även i användarlistan och översikten.
+  beslutet själv. **Kompletteringsgraden (steg 2, % + saknade punkter)**
+  syns i ansökan, användarlistan och översikten.
 - **Begär komplettering:** admin kryssar i snabbval på vad som saknas
   (CV, ID, profilbild, bank/Swish, erfarenhet, profiltext, färdigheter,
   SMS, BankID, adress, pris) och/eller skriver ett eget meddelande.
@@ -429,9 +468,10 @@ mobilnumret som anges vid registrering:
   Inställningar: `SMS_CODE_TTL_SECONDS`, `SMS_CODE_MAX_ATTEMPTS` och
   `SMS_RESEND_COOLDOWN_SECONDS` i `server/.env`.
 - Kunden kan komplettera profilen direkt men **inte boka** förrän koden
-  bekräftats. Arbetaren kan ladda upp CV/dokument men **inte se eller
-  acceptera uppdrag** förrän mobilen är verifierad och admin godkänt
-  ansökan. Endast godkända + SMS-verifierade städare syns i katalogen.
+  bekräftats och steg 2 är 100 % klart. Arbetaren kan ladda upp
+  CV/dokument men **inte se eller acceptera uppdrag** förrän mobilen är
+  verifierad, steg 2 är klart och admin godkänt ansökan. Endast
+  godkända städare med komplett profil syns i katalogen.
 - Byter användaren mobilnummer i profilen nollställs verifieringen och en
   ny kod krävs.
 - Koden lagras aldrig i klartext i databasen – endast som HMAC-hash
@@ -479,7 +519,7 @@ om, kan även byta nummer) och `POST /api/auth/sms/verify` med `{code}`.
 Båda körs i **testläge** som standard – flödena simuleras lokalt och inga
 riktiga pengar eller identiteter hanteras:
 
-- **Mobilt BankID vid registrering/profil:** kund och arbetare kan verifiera
+- **Mobilt BankID i steg 2/profilen:** kund och arbetare verifierar
   identiteten (simulerad signering i testläge). Verifieringsstatus syns för
   admin i ansökningsgranskningen och betalningslistan. **Inga personnummer
   eller BankID-koder samlas in** – signering sker alltid i BankID-appen.
@@ -585,13 +625,15 @@ cd client && npm install && npm run dev     # frontend :5173
 | Arbetare (Sara, Malmö) | `arbetare@demo.se` | `arbet123` |
 | Arbetare som väntar på godkännande (Nils) | `nils@demo.se` | `arbet123` |
 
-**Testa hela flödet:** registrera en ny kund med profilbild (godkänn
-villkoren), aktivera med testkoden som visas i appen → boka en städare →
-registrera en ny arbetare med profilbild och CV, aktivera med SMS-testkoden
-→ logga in som admin, granska ansökan (inklusive SMS-status) och dokument,
-godkänn →
-arbetaren lägger in bankuppgifter, accepterar uppdraget (först då syns
-adress/kontakt), markerar klart → kunden bekräftar nöjdhet eller
+**Testa hela flödet:** registrera en ny kund i steg 1 (namn, mobil,
+lösenord, villkor), bekräfta SMS-testkoden och komplettera steg 2 till
+100 % (adress, Swish, BankID-test) → boka en städare → registrera en ny
+arbetare i steg 1, bekräfta SMS-testkoden, komplettera steg 2 till 100 %
+(profilbild, CV, adress/område, erfarenhet, färdigheter, timpris,
+bank/Swish, BankID-test) → logga in som admin, granska ansökan
+(kompletteringsgrad + SMS-status) och dokument, godkänn → arbetaren
+accepterar uppdraget (först då syns adress/kontakt), markerar klart →
+kunden bekräftar nöjdhet eller
 reklamerar inom 48h → admin beslutar vid reklamation och markerar
 test-utbetalning som betald. Auto-släppningen efter 48h kan testas med
 `DCLEANING_ALLOW_TIME_SIMULATION=1` + `POST /api/admin/payments/process-due`
