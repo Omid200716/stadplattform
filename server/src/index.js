@@ -3836,9 +3836,331 @@ app.post('/api/admin/payouts/:bookingId/pay', auth, requireRole('admin'), (req, 
     amount: due.total, tip_amount: due.tips });
 });
 app.get('/api/admin/users', auth, requireRole('admin'), (req, res) => {
-  const rows = db.prepare('SELECT * FROM users ORDER BY id DESC').all();
+  const role = ['customer', 'worker', 'admin'].includes(req.query.role) ? req.query.role : '';
+  const status = ['approved', 'pending', 'rejected'].includes(req.query.status) ? req.query.status : '';
+  const q = String(req.query.q || '').trim().toLocaleLowerCase('sv-SE');
+  const sort = req.query.sort === 'name' ? 'name' : 'newest';
+  let rows = db.prepare('SELECT * FROM users').all();
+  if (role) rows = rows.filter(u => u.role === role);
+  if (status) rows = rows.filter(u => u.status === status);
+  if (q) {
+    const digits = q.replace(/\D/g, '');
+    rows = rows.filter(u => {
+      const haystack = [u.name, u.email, u.phone, u.address, u.city, u.postal_code,
+        u.area, u.username, u.worker_code].filter(Boolean).join(' ').toLocaleLowerCase('sv-SE');
+      return haystack.includes(q) || (digits.length >= 3 && String(u.phone || '').replace(/\D/g, '').includes(digits));
+    });
+  }
+  rows.sort((a, b) => sort === 'name'
+    ? String(a.name || '').localeCompare(String(b.name || ''), 'sv-SE') || b.id - a.id
+    : b.id - a.id);
   res.json(rows.map(u => ({ ...publicUser(u), has_bank: Boolean(maskBank(u)),
     profile_completion: profileCompletion(u) })));
+});
+
+// Admin skapar kund/arbetare direkt. Kontot aktiveras av admin (e-post och
+// mobil markeras verifierade) först när admin bekräftar att personen har
+// godkänt villkoren. Tillfälligt lösenord hashas och returneras aldrig.
+app.post('/api/admin/users', auth, requireRole('admin'), (req, res) => {
+  const b = req.body || {};
+  const role = b.role;
+  if (!['customer', 'worker'].includes(role))
+    return res.status(400).json({ error: 'Rollen måste vara kund eller arbetare' });
+  if (!(b.accept_terms === true || b.person_agreed_terms === true || b.terms_confirmed === true))
+    return res.status(400).json({ error: 'Bekräfta att personen har godkänt villkoren' });
+  const text = (key, max) => String(b[key] ?? '').trim().slice(0, max);
+  const name = text('name', 120);
+  if (!name) return res.status(400).json({ error: 'Namn krävs' });
+  const email = normalizeEmail(b.email);
+  if (!isValidEmail(email)) return res.status(400).json({ error: 'Ange en riktig e-postadress' });
+  if (db.prepare('SELECT id FROM users WHERE email=?').get(email))
+    return res.status(409).json({ error: 'E-postadressen används redan av ett annat konto' });
+  if (!isValidSwedishMobile(b.phone))
+    return res.status(400).json({ error: 'Mobilnummer krävs och ska vara ett svenskt nummer (07X…)' });
+  const phone = normalizeSwedishMobile(b.phone);
+  const phoneTaken = db.prepare("SELECT phone FROM users WHERE role IN ('customer','worker')").all()
+    .some(u => normalizeSwedishMobile(u.phone) === phone);
+  if (phoneTaken) return res.status(409).json({ error: 'Mobilnumret används redan av ett annat konto' });
+  const password = String(b.password || '');
+  if (password.length < 6)
+    return res.status(400).json({ error: 'Tillfälligt lösenord måste vara minst 6 tecken' });
+  const status = b.status === undefined || b.status === ''
+    ? (role === 'worker' ? 'pending' : 'approved') : b.status;
+  if (!['approved', 'pending'].includes(status))
+    return res.status(400).json({ error: 'Status måste vara godkänd eller väntande' });
+  const postalCode = text('postal_code', 12).replace(/\s+/g, ' ');
+  if (postalCode && !/^\d{3}\s?\d{2}$/.test(postalCode))
+    return res.status(400).json({ error: 'Postnumret ska vara fem siffror, t.ex. 211 45' });
+  const bio = text('bio', 2000);
+  if (contactViolation(req.user.id, 'admin_create_bio', bio))
+    return res.status(400).json({ error: CONTACT_WARNING });
+
+  let workerValues = null;
+  if (role === 'worker') {
+    const experience = Number(b.experience_years ?? 0);
+    if (!Number.isFinite(experience) || experience < 0 || experience > 60)
+      return res.status(400).json({ error: 'Erfarenhet ska vara mellan 0 och 60 år' });
+    const hourly = Number(b.hourly_rate ?? 0);
+    if (!Number.isFinite(hourly) || hourly < 0 || hourly > 2000)
+      return res.status(400).json({ error: 'Timpriset ska vara mellan 0 och 2000 kr' });
+    const suppliesModeRaw = b.supplies_mode ?? b.suppliesMode ?? 'own';
+    if (!Object.prototype.hasOwnProperty.call(SUPPLIES_MODES, suppliesModeRaw))
+      return res.status(400).json({ error: 'Ogiltigt materialval' });
+    const suppliesFeeRaw = Number(b.supplies_fee ?? b.suppliesFee ?? 0);
+    if (!Number.isFinite(suppliesFeeRaw) || suppliesFeeRaw < 0 || suppliesFeeRaw > SUPPLIES_FEE_MAX)
+      return res.status(400).json({ error: `Materialtillägget ska vara mellan 0 och ${SUPPLIES_FEE_MAX} kr` });
+    const supplies = parseSuppliesInput({ ...b, supplies_mode: suppliesModeRaw, supplies_fee: suppliesFeeRaw });
+    if (contactViolation(req.user.id, 'admin_create_supplies_note', supplies.supplies_note))
+      return res.status(400).json({ error: CONTACT_WARNING });
+    workerValues = {
+      headline: text('headline', 120), experience_years: experience,
+      languages: text('languages', 240), skills: text('skills', 500),
+      hourly_rate: Math.round(hourly), available: b.available === false ? 0 : 1,
+      ...supplies,
+    };
+  }
+
+  const info = db.prepare(`INSERT INTO users(name,email,password_hash,role,status,phone,address,bio,
+      city,postal_code,area,experience_years,languages,skills,hourly_rate,available,admin_note)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(name, email, bcrypt.hashSync(password, 10), role, status, phone,
+      text('address', 240), bio, text('city', 100), postalCode, text('area', 160),
+      workerValues?.experience_years || 0, workerValues?.languages || '',
+      workerValues?.skills || '', workerValues?.hourly_rate || 0,
+      workerValues ? workerValues.available : 0, text('admin_note', 1000));
+  const userId = info.lastInsertRowid;
+  if (workerValues) {
+    db.prepare(`UPDATE users SET headline=?, supplies_mode=?, supplies_fee=?, supplies_note=? WHERE id=?`)
+      .run(workerValues.headline, workerValues.supplies_mode, workerValues.supplies_fee,
+        workerValues.supplies_note, userId);
+    assignWorkerCode(userId);
+  }
+  db.prepare(`UPDATE users SET terms_accepted_at=datetime('now'), terms_version=?,
+      email_verified=1, email_verified_at=datetime('now'), email_verified_address=?,
+      phone_verified=1, phone_verified_at=datetime('now'), phone_verified_number=?
+    WHERE id=?`).run(TERMS_VERSION, email, phone, userId);
+  const created = db.prepare('SELECT * FROM users WHERE id=?').get(userId);
+  mirrorUser(created);
+  notify(created.id, 'Välkommen till Dclean!',
+    'Admin har skapat ditt konto. Logga in med din e-post eller mobil och det tillfälliga lösenordet du fått, och komplettera sedan din profil.');
+  res.status(201).json({ user: { ...publicUser(created), profile_completion: profileCompletion(created) } });
+});
+
+// Admin tar bort kund/arbetare helt. Utan boknings-/betalningshistorik
+// raderas kontot. Med historik som måste sparas anonymiseras personen och
+// personuppgifter/filer skrubbas, medan bokningar/betalningar finns kvar.
+app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Användaren finns inte' });
+  if (user.role === 'admin' || user.id === req.user.id)
+    return res.status(403).json({ error: 'Admin-konton kan inte tas bort här' });
+
+  const count = (sql, ...args) => Number(db.prepare(sql).get(...args)?.c || 0);
+  const historyCount =
+    count('SELECT COUNT(*) c FROM bookings WHERE customer_id=? OR worker_id=?', user.id, user.id) +
+    count(`SELECT COUNT(*) c FROM payments p JOIN bookings b ON b.id=p.booking_id
+      WHERE b.customer_id=? OR b.worker_id=?`, user.id, user.id) +
+    count('SELECT COUNT(*) c FROM reviews WHERE customer_id=? OR worker_id=?', user.id, user.id) +
+    count('SELECT COUNT(*) c FROM complaints WHERE customer_id=? OR worker_id=?', user.id, user.id) +
+    count('SELECT COUNT(*) c FROM recurring_bookings WHERE customer_id=? OR worker_id=?', user.id, user.id) +
+    count('SELECT COUNT(*) c FROM tips WHERE customer_id=? OR worker_id=?', user.id, user.id);
+  const anonymize = historyCount > 0;
+
+  const safeUnlink = (dir, filename) => {
+    const base = path.basename(String(filename || ''));
+    if (!base || base === '.' || base === '..') return;
+    try { fs.unlinkSync(path.join(dir, base)); } catch {}
+  };
+  // Personliga filer raderas i båda lägena.
+  safeUnlink(photoDir, user.photo);
+  db.prepare('SELECT filename FROM documents WHERE user_id=?').all(user.id)
+    .forEach(d => safeUnlink(uploadDir, d.filename));
+  db.prepare('SELECT filename FROM worker_gallery WHERE user_id=?').all(user.id)
+    .forEach(g => safeUnlink(galleryDir, g.filename));
+
+  if (anonymize) {
+    // Skrubba personuppgifter i historiska poster, behåll belopp/status.
+    const userBookings = db.prepare('SELECT id, remote_photo FROM bookings WHERE customer_id=? OR worker_id=?')
+      .all(user.id, user.id);
+    userBookings.forEach(bk => safeUnlink(entryPhotoDir, bk.remote_photo));
+    db.prepare(`UPDATE bookings SET address='Borttagen adress', notes='', entry_instructions='',
+        remote_photo='', remote_photo_original_name='', remote_lat=NULL, remote_lng=NULL,
+        lat=NULL, lng=NULL, checkin_lat=NULL, checkin_lng=NULL, live_lat=NULL, live_lng=NULL,
+        supplies_note='', worker_delay_note='', customer_delay_note='', no_access_note='',
+        remote_reject_note=''
+      WHERE customer_id=?`).run(user.id);
+    db.prepare(`UPDATE bookings SET entry_instructions='', remote_photo='',
+        remote_photo_original_name='', remote_lat=NULL, remote_lng=NULL,
+        checkin_lat=NULL, checkin_lng=NULL, live_lat=NULL, live_lng=NULL,
+        worker_delay_note='', customer_delay_note='', no_access_note='', remote_reject_note=''
+      WHERE worker_id=?`).run(user.id);
+    db.prepare("UPDATE reviews SET text='' WHERE customer_id=? OR worker_id=?").run(user.id, user.id);
+    db.prepare('SELECT photo FROM complaints WHERE customer_id=? OR worker_id=?').all(user.id, user.id)
+      .forEach(c => safeUnlink(complaintDir, c.photo));
+    db.prepare(`UPDATE complaints SET description='Borttagen reklamationstext', photo='',
+        photo_original_name='', admin_note='' WHERE customer_id=? OR worker_id=?`).run(user.id, user.id);
+    db.prepare(`UPDATE recurring_bookings SET address='Borttagen adress', notes='',
+        entry_instructions='', lat=NULL, lng=NULL, supplies_note='', status='ended'
+      WHERE customer_id=? OR worker_id=?`).run(user.id, user.id);
+    const chatDir = path.join(uploadDir, 'chat');
+    db.prepare(`SELECT image FROM booking_messages WHERE sender_id=? AND image<>''`).all(user.id)
+      .forEach(m => safeUnlink(chatDir, m.image));
+    db.prepare("UPDATE booking_messages SET body='Borttaget meddelande', image='', image_original_name='' WHERE sender_id=?")
+      .run(user.id);
+    db.prepare("UPDATE booking_events SET message='' WHERE actor_id=?").run(user.id);
+    db.prepare("UPDATE booking_time_requests SET note='' WHERE requested_by=?").run(user.id);
+  }
+
+  // Relaterade personliga rader som alltid kan tas bort.
+  const deletes = [
+    ['DELETE FROM notifications WHERE user_id=?', [user.id]],
+    ['DELETE FROM documents WHERE user_id=?', [user.id]],
+    ['DELETE FROM worker_gallery WHERE user_id=?', [user.id]],
+    ['DELETE FROM favorites WHERE customer_id=? OR worker_id=?', [user.id, user.id]],
+    ['DELETE FROM addresses WHERE user_id=?', [user.id]],
+    ['DELETE FROM application_messages WHERE user_id=?', [user.id]],
+    ['DELETE FROM identity_verifications WHERE user_id=?', [user.id]],
+    ['DELETE FROM sms_verifications WHERE user_id=?', [user.id]],
+    ['DELETE FROM email_verifications WHERE user_id=?', [user.id]],
+    ['DELETE FROM contact_warnings WHERE user_id=?', [user.id]],
+    ['DELETE FROM identity_checks WHERE worker_id=? OR checked_by=?', [user.id, user.id]],
+  ];
+  deletes.forEach(([sql, args]) => db.prepare(sql).run(...args));
+  db.prepare('UPDATE booking_events SET actor_id=NULL WHERE actor_id=?').run(user.id);
+  db.prepare('UPDATE complaints SET resolved_by=NULL WHERE resolved_by=?').run(user.id);
+  db.prepare('UPDATE booking_time_requests SET decided_by=NULL WHERE decided_by=?').run(user.id);
+  db.prepare('UPDATE bookings SET identity_verified_by=NULL WHERE identity_verified_by=?').run(user.id);
+  db.prepare('UPDATE bookings SET cancelled_by=NULL WHERE cancelled_by=?').run(user.id);
+  db.prepare('UPDATE bookings SET remote_approved_by=NULL WHERE remote_approved_by=?').run(user.id);
+
+  if (!anonymize) {
+    // Ingen historik: rensa eventuella föräldralösa referenser FK-säkert.
+    db.prepare('DELETE FROM booking_calls WHERE caller_id=? OR callee_id=?').run(user.id, user.id);
+    db.prepare('DELETE FROM booking_messages WHERE sender_id=? OR recipient_id=?').run(user.id, user.id);
+    db.prepare('DELETE FROM booking_photos WHERE worker_id=?').run(user.id);
+    db.prepare('DELETE FROM booking_time_requests WHERE requested_by=?').run(user.id);
+    db.prepare('DELETE FROM users WHERE id=?').run(user.id);
+    return res.json({ ok: true, mode: 'deleted' });
+  }
+
+  const deletedEmail = `deleted-${user.id}@deleted.local`;
+  db.prepare(`UPDATE users SET name='Borttagen användare', email=?, username=NULL,
+      password_hash=?, status='rejected', phone='', address='', bio='', available=0,
+      city='', postal_code='', area='', experience_years=0, languages='', skills='',
+      hourly_rate=0, admin_note='', photo='', bank_holder='', bank_clearing='',
+      bank_account='', iban='', bankid_verified=0, bankid_verified_at='', swish_number='',
+      terms_accepted_at='', terms_version='', phone_verified=0, phone_verified_at='',
+      phone_verified_number='', email_verified=0, email_verified_at='',
+      email_verified_address='', completion_message='', completion_items='[]',
+      completion_requested_at='', resubmitted_at='', lat=NULL, lng=NULL, headline='',
+      id_card_status='blocked', id_card_blocked_at=datetime('now'),
+      id_card_block_reason='Kontot borttaget av admin', id_card_secret=?,
+      onboarding_exempt=0, profile_completed_at='', profile_reminder_last_at='',
+      supplies_mode='customer', supplies_fee=0, supplies_note=''
+    WHERE id=?`)
+    .run(deletedEmail, bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10),
+      crypto.randomBytes(24).toString('hex'), user.id);
+  const scrubbed = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  mirrorUser(scrubbed);
+  res.json({ ok: true, mode: 'anonymized' });
+});
+
+// Admin redigerar kund-/arbetarprofil (kontakt, adress och arbetsuppgifter).
+// Roll kan inte ändras här och admin-konton redigeras inte via endpointen.
+app.put('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
+  const before = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!before) return res.status(404).json({ error: 'Användaren finns inte' });
+  if (before.role === 'admin')
+    return res.status(403).json({ error: 'Admin-konton kan inte redigeras här' });
+  const b = req.body || {};
+  if (b.role !== undefined && b.role !== before.role)
+    return res.status(400).json({ error: 'Rollen kan inte ändras här' });
+  const text = (key, max, fallback = '') => String(b[key] !== undefined ? b[key] : (before[key] ?? fallback)).trim().slice(0, max);
+  const name = text('name', 120);
+  if (!name) return res.status(400).json({ error: 'Namn krävs' });
+  const email = normalizeEmail(b.email !== undefined ? b.email : before.email);
+  if (!isValidEmail(email)) return res.status(400).json({ error: 'Ange en riktig e-postadress' });
+  const emailTaken = db.prepare('SELECT id FROM users WHERE email=? AND id<>?').get(email, before.id);
+  if (emailTaken) return res.status(409).json({ error: 'E-postadressen används redan av ett annat konto' });
+  const rawPhone = b.phone !== undefined ? b.phone : before.phone;
+  if (!isValidSwedishMobile(rawPhone))
+    return res.status(400).json({ error: 'Mobilnummer krävs och ska vara ett svenskt nummer (07X…)' });
+  const phone = normalizeSwedishMobile(rawPhone);
+  const phoneTaken = db.prepare("SELECT id, phone FROM users WHERE role IN ('customer','worker') AND id<>?")
+    .all(before.id).some(u => normalizeSwedishMobile(u.phone) === phone);
+  if (phoneTaken) return res.status(409).json({ error: 'Mobilnumret används redan av ett annat konto' });
+  const postalCode = text('postal_code', 12).replace(/\s+/g, ' ');
+  if (postalCode && !/^\d{3}\s?\d{2}$/.test(postalCode))
+    return res.status(400).json({ error: 'Postnumret ska vara fem siffror, t.ex. 211 45' });
+  const bio = text('bio', 2000);
+  if (contactViolation(req.user.id, 'admin_bio', bio))
+    return res.status(400).json({ error: CONTACT_WARNING });
+
+  const values = {
+    name, email, phone,
+    address: text('address', 240), postal_code: postalCode,
+    city: text('city', 100), area: text('area', 160), bio,
+    admin_note: text('admin_note', 1000),
+  };
+  let workerValues = null;
+  if (before.role === 'worker') {
+    const experience = Number(b.experience_years !== undefined ? b.experience_years : before.experience_years);
+    if (!Number.isFinite(experience) || experience < 0 || experience > 60)
+      return res.status(400).json({ error: 'Erfarenhet ska vara mellan 0 och 60 år' });
+    const hourly = Number(b.hourly_rate !== undefined ? b.hourly_rate : before.hourly_rate);
+    if (!Number.isFinite(hourly) || hourly < 0 || hourly > 2000)
+      return res.status(400).json({ error: 'Timpriset ska vara mellan 0 och 2000 kr' });
+    const suppliesModeRaw = b.supplies_mode ?? b.suppliesMode ?? before.supplies_mode;
+    if (!Object.prototype.hasOwnProperty.call(SUPPLIES_MODES, suppliesModeRaw))
+      return res.status(400).json({ error: 'Ogiltigt materialval' });
+    const suppliesFeeRaw = Number(b.supplies_fee ?? b.suppliesFee ?? before.supplies_fee ?? 0);
+    if (!Number.isFinite(suppliesFeeRaw) || suppliesFeeRaw < 0 || suppliesFeeRaw > SUPPLIES_FEE_MAX)
+      return res.status(400).json({ error: `Materialtillägget ska vara mellan 0 och ${SUPPLIES_FEE_MAX} kr` });
+    const supplies = parseSuppliesInput({ ...b, supplies_mode: suppliesModeRaw, supplies_fee: suppliesFeeRaw }, before);
+    if (contactViolation(req.user.id, 'admin_supplies_note', supplies.supplies_note))
+      return res.status(400).json({ error: CONTACT_WARNING });
+    workerValues = {
+      headline: text('headline', 120), experience_years: experience,
+      languages: text('languages', 240), skills: text('skills', 500),
+      hourly_rate: Math.round(hourly),
+      available: b.available !== undefined ? (b.available ? 1 : 0) : (before.available ? 1 : 0),
+      ...supplies,
+    };
+  }
+
+  const emailChanged = email !== normalizeEmail(before.email);
+  const phoneChanged = phone !== normalizeSwedishMobile(before.phone);
+  db.prepare(`UPDATE users SET name=?, email=?, phone=?, address=?, postal_code=?,
+      city=?, area=?, bio=?, admin_note=? WHERE id=?`)
+    .run(values.name, values.email, values.phone, values.address, values.postal_code,
+      values.city, values.area, values.bio, values.admin_note, before.id);
+  if (workerValues) {
+    db.prepare(`UPDATE users SET headline=?, experience_years=?, languages=?, skills=?,
+        hourly_rate=?, available=?, supplies_mode=?, supplies_fee=?, supplies_note=? WHERE id=?`)
+      .run(workerValues.headline, workerValues.experience_years, workerValues.languages,
+        workerValues.skills, workerValues.hourly_rate, workerValues.available,
+        workerValues.supplies_mode, workerValues.supplies_fee, workerValues.supplies_note, before.id);
+  }
+  if (emailChanged) {
+    db.prepare(`UPDATE users SET email_verified=0, email_verified_at='',
+      email_verified_address='' WHERE id=?`).run(before.id);
+    db.prepare("UPDATE email_verifications SET status='superseded' WHERE user_id=? AND status='pending'")
+      .run(before.id);
+  }
+  if (phoneChanged) {
+    db.prepare(`UPDATE users SET phone_verified=0, phone_verified_at='',
+      phone_verified_number='' WHERE id=?`).run(before.id);
+    db.prepare("UPDATE sms_verifications SET status='superseded' WHERE user_id=? AND status='pending'")
+      .run(before.id);
+  }
+  const updated = db.prepare('SELECT * FROM users WHERE id=?').get(before.id);
+  mirrorUser(updated);
+  notify(updated.id, 'Din profil har uppdaterats av admin',
+    'Admin har justerat uppgifter i din Dclean-profil. Kontrollera att namn, kontaktuppgifter och adress stämmer.' +
+    (emailChanged || phoneChanged
+      ? ' Eftersom e-post eller mobilnummer ändrades kan du behöva aktivera kontot med en ny kod.'
+      : ''));
+  res.json({ user: { ...publicUser(updated), profile_completion: profileCompletion(updated) } });
 });
 app.put('/api/admin/users/:id/status', auth, requireRole('admin'), (req, res) => {
   const { status } = req.body || {};

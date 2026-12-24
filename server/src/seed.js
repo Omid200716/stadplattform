@@ -1,4 +1,5 @@
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const { db } = require('./db');
 
 // DEMO-DATA ENDAST FÖR TEST. Ta bort/byt alla demo-konton innan riktig lansering.
@@ -9,7 +10,8 @@ function seed() {
   const ins = db.prepare(`INSERT INTO users(name,email,password_hash,role,status,phone,address,bio,available,
       rating_avg,rating_count,city,postal_code,area,experience_years,languages,skills,hourly_rate)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-  const admin = ins.run('Admin (demo)', 'admin@stad.se', hash('admin123'), 'admin', 'approved', '070-000 00 00', '', 'Plattformens administratör', 0, 0, 0, 'Malmö', '21145', 'Malmö', 0, 'Svenska', '', 0).lastInsertRowid;
+  const seedDemoAdmin = process.env.SEED_DEMO_ADMIN === '1' || process.env.NODE_ENV !== 'production';
+  const admin = seedDemoAdmin ? ins.run('Admin (demo)', 'admin@stad.se', hash('admin123'), 'admin', 'approved', '070-000 00 00', '', 'Plattformens administratör', 0, 0, 0, 'Malmö', '21145', 'Malmö', 0, 'Svenska', '', 0).lastInsertRowid : null;
   const anna = ins.run('Anna Kund (demo)', 'kund@demo.se', hash('kund123'), 'customer', 'approved', '070-111 22 33', 'Storgatan 1', '', 0, 0, 0, 'Malmö', '21145', 'Malmö', 0, 'Svenska', '', 0).lastInsertRowid;
   const sara = ins.run('Sara Städare (demo)', 'arbetare@demo.se', hash('arbet123'), 'worker', 'approved', '070-222 33 44', '', 'Erfaren hemstädare med 5 års erfarenhet. Noggrann, pålitlig och älskar att lämna ett skinande rent hem. Specialitet: kök och badrum.', 1, 4.9, 132, 'Malmö', '21145', 'Malmö centrum', 5, 'Svenska, Engelska', 'Hemstädning, Kök, Badrum, Fönsterputs', 360).lastInsertRowid;
   const erik = ins.run('Erik Ek (demo)', 'erik@demo.se', hash('arbet123'), 'worker', 'approved', '070-333 44 55', '', 'Noggrann och punktlig städare i Lund med omnejd. Jobbar gärna med storstädning och flyttstädning.', 1, 4.7, 58, 'Lund', '22100', 'Lund', 3, 'Svenska', 'Storstädning, Flyttstädning', 340).lastInsertRowid;
@@ -77,6 +79,10 @@ function ensureAdmin() {
   const username = process.env.ADMIN_USERNAME || 'Omid2020';
   const password = process.env.ADMIN_PASSWORD || '';
   if (!password) return; // sätt ADMIN_PASSWORD i .env för att aktivera kontot
+  // När riktig admin är konfigurerad ska demo-admin aldrig kunna logga in.
+  db.prepare(`UPDATE users SET status='rejected', password_hash=?
+    WHERE email='admin@stad.se' AND (username IS NULL OR username<>?)`)
+    .run(bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10), username);
   const existing = db.prepare('SELECT id FROM users WHERE username=?').get(username);
   if (existing) {
     db.prepare(`UPDATE users SET password_hash=?, role=?, status=?,
