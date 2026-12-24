@@ -1,0 +1,109 @@
+const bcrypt = require('bcryptjs');
+const { db } = require('./db');
+
+// DEMO-DATA ENDAST FÖR TEST. Ta bort/byt alla demo-konton innan riktig lansering.
+function seed() {
+  const count = db.prepare('SELECT COUNT(*) c FROM users').get().c;
+  if (count > 0) return;
+  const hash = (p) => bcrypt.hashSync(p, 10);
+  const ins = db.prepare(`INSERT INTO users(name,email,password_hash,role,status,phone,address,bio,available,
+      rating_avg,rating_count,city,postal_code,area,experience_years,languages,skills,hourly_rate)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const admin = ins.run('Admin (demo)', 'admin@stad.se', hash('admin123'), 'admin', 'approved', '070-000 00 00', '', 'Plattformens administratör', 0, 0, 0, 'Malmö', '21145', 'Malmö', 0, 'Svenska', '', 0).lastInsertRowid;
+  const anna = ins.run('Anna Kund (demo)', 'kund@demo.se', hash('kund123'), 'customer', 'approved', '070-111 22 33', 'Storgatan 1', '', 0, 0, 0, 'Malmö', '21145', 'Malmö', 0, 'Svenska', '', 0).lastInsertRowid;
+  const sara = ins.run('Sara Städare (demo)', 'arbetare@demo.se', hash('arbet123'), 'worker', 'approved', '070-222 33 44', '', 'Erfaren hemstädare med 5 års erfarenhet. Noggrann, pålitlig och älskar att lämna ett skinande rent hem. Specialitet: kök och badrum.', 1, 4.9, 132, 'Malmö', '21145', 'Malmö centrum', 5, 'Svenska, Engelska', 'Hemstädning, Kök, Badrum, Fönsterputs', 360).lastInsertRowid;
+  const erik = ins.run('Erik Ek (demo)', 'erik@demo.se', hash('arbet123'), 'worker', 'approved', '070-333 44 55', '', 'Noggrann och punktlig städare i Lund med omnejd. Jobbar gärna med storstädning och flyttstädning.', 1, 4.7, 58, 'Lund', '22100', 'Lund', 3, 'Svenska', 'Storstädning, Flyttstädning', 340).lastInsertRowid;
+  const maja = ins.run('Maja Lind (demo)', 'maja@demo.se', hash('arbet123'), 'worker', 'approved', '070-444 55 66', '', 'Specialist på flyttstädning med besiktningsgaranti. Snabb, noggrann och alltid med eget material.', 1, 5.0, 21, 'Malmö', '21423', 'Malmö', 4, 'Svenska, Arabiska', 'Flyttstädning, Hemstädning', 380).lastInsertRowid;
+  ins.run('Nils Ny (demo)', 'nils@demo.se', hash('arbet123'), 'worker', 'pending', '070-555 66 77', '', 'Ny ansökan, väntar på godkännande.', 1, 0, 0, 'Malmö', '21145', 'Malmö', 1, 'Svenska', 'Hemstädning', 0);
+  // Demo-kontona är SMS-verifierade så testflödet kan köras direkt.
+  // Riktiga nya registreringar måste alltid bekräfta SMS-koden först.
+  db.prepare(`UPDATE users SET phone_verified=1, phone_verified_at=datetime('now'),
+    phone_verified_number=REPLACE(REPLACE(phone,' ',''),'-','')`).run();
+  // Demo-kontona fanns "före" tvåstegsregistreringen: de är undantagna
+  // från steg-2-kravet så testflödet fungerar direkt (som befintliga konton).
+  db.prepare(`UPDATE users SET onboarding_exempt=1,
+    profile_completed_at=datetime('now') WHERE role IN ('customer','worker')`).run();
+  // Ungefärliga arbetsområden (demo) för avståndssortering/kartvy.
+  const setPos = db.prepare('UPDATE users SET lat=?, lng=?, headline=? WHERE id=?');
+  setPos.run(55.6050, 13.0038, 'Hemstädningsexpert i Malmö centrum', sara);
+  setPos.run(55.7047, 13.1910, 'Storstädning & flyttstädning i Lund', erik);
+  setPos.run(55.5890, 13.0200, 'Flyttstädning med besiktningsgaranti', maja);
+  // Materialval (demo): städarna är självständiga – Dclean levererar inget.
+  const setSupplies = db.prepare('UPDATE users SET supplies_mode=?, supplies_fee=?, supplies_note=? WHERE id=?');
+  setSupplies.run('both', 49, 'Tar med egna rengöringsmedel, trasor och mopp. Dammsugare använder jag gärna kundens.', sara);
+  setSupplies.run('customer', 0, 'Använder kundens medel och dammsugare – ställ gärna fram allt enligt checklistan.', erik);
+  setSupplies.run('own', 79, 'Kommer med komplett eget material och utrustning för flyttstädning.', maja);
+
+  const svc = db.prepare('INSERT INTO services(name,description,price_per_hour,icon) VALUES(?,?,?,?)');
+  const hem = svc.run('Hemstädning', 'Regelbunden städning av hemmet: kök, badrum, golv och dammtorkning.', 349, '🏠').lastInsertRowid;
+  svc.run('Storstädning', 'Grundlig genomgång av hela bostaden, inklusive ugn och kylskåp.', 449, '✨');
+  svc.run('Flyttstädning', 'Komplett flyttstädning med besiktningsgaranti.', 549, '📦');
+  svc.run('Fönsterputs', 'Putsning av fönster in- och utvändigt.', 399, '🪟');
+  svc.run('Kontorsstädning', 'Regelbunden städning av kontor och arbetsplatser, dagtid eller kvällstid.', 379, '🏢');
+  svc.run('Lokalstädning', 'Städning av butiker, lager och andra lokaler efter era öppettider.', 399, '🏬');
+
+  // Demo-adress + favorit för kunden
+  db.prepare('INSERT INTO addresses(user_id,label,street,postal_code,city,is_default) VALUES(?,?,?,?,?,1)')
+    .run(anna, 'Hem', 'Storgatan 1', '21145', 'Malmö');
+  db.prepare('INSERT INTO favorites(customer_id,worker_id) VALUES(?,?)').run(anna, sara);
+
+  // Historiska demo-bokningar + recensioner så profilerna ser levande ut
+  const demoReviews = [
+    [sara, 5, 'Fantastiskt noggrann! Köket skiner och Sara var trevlig och punktlig. Bokar igen!'],
+    [sara, 5, 'Bästa städningen vi haft. Rekommenderas varmt.'],
+    [sara, 4, 'Mycket bra jobb, lite sen men meddelade i förväg.'],
+    [erik, 5, 'Flyttstädningen godkändes direkt vid besiktningen. Toppen!'],
+    [erik, 4, 'Noggrann och effektiv.'],
+    [maja, 5, 'Maja är otroligt duktig, hela lägenheten kändes ny.'],
+  ];
+  const insBooking = db.prepare(`INSERT INTO bookings(customer_id,worker_id,service_id,date,time,hours,address,
+      status,price,commission_pct,commission_amount,worker_amount,mode,postal_code,city)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insPayment = db.prepare(`INSERT INTO payments(booking_id,amount,commission_amount,worker_amount,
+      status,method,payout_status,payout_date) VALUES(?,?,?,?,?,'simulated','paid',date('now','-7 days'))`);
+  const insReview = db.prepare('INSERT INTO reviews(booking_id,customer_id,worker_id,stars,text) VALUES(?,?,?,?,?)');
+  demoReviews.forEach(([workerId, stars, text], i) => {
+    const price = 698, commission = Math.round(price * 0.15);
+    const bid = insBooking.run(anna, workerId, hem, '2026-12-0' + (i + 1), '10:00', 2, 'Storgatan 1',
+      'reviewed', price, 15, commission, price - commission, 'manual', '21145', 'Malmö').lastInsertRowid;
+    insPayment.run(bid, price, commission, price - commission, 'paid');
+    insReview.run(bid, anna, workerId, stars, text);
+  });
+  console.log('Demo-data skapad (endast för test).');
+}
+// Admin-konto för Dclean. Användarnamn/lösenord sätts i server/.env
+// (ADMIN_USERNAME / ADMIN_PASSWORD) – lösenordet sparas bara som bcrypt-hash.
+function ensureAdmin() {
+  const username = process.env.ADMIN_USERNAME || 'Omid2020';
+  const password = process.env.ADMIN_PASSWORD || '';
+  if (!password) return; // sätt ADMIN_PASSWORD i .env för att aktivera kontot
+  const existing = db.prepare('SELECT id FROM users WHERE username=?').get(username);
+  if (existing) {
+    db.prepare(`UPDATE users SET password_hash=?, role=?, status=?,
+      phone_verified=1, phone_verified_at=COALESCE(NULLIF(phone_verified_at,''), datetime('now'))
+      WHERE id=?`)
+      .run(bcrypt.hashSync(password, 10), 'admin', 'approved', existing.id);
+  } else {
+    db.prepare(`INSERT INTO users(name,email,username,password_hash,role,status,bio,city,area,
+        phone_verified,phone_verified_at)
+      VALUES(?,?,?,?,?,?,?,?,?,1,datetime('now'))`)
+      .run('Omid Nikzad', username.toLowerCase() + '@dclean.local', username,
+        bcrypt.hashSync(password, 10), 'admin', 'approved', 'Grundare av Dclean', 'Malmö', 'Malmö');
+  }
+  console.log('Admin-konto (' + username + ') är aktivt.');
+}
+
+// Se till att bastjänsterna finns även i en äldre databas.
+function ensureServices() {
+  const base = [
+    ['Hemstädning', 'Regelbunden städning av hemmet: kök, badrum, golv och dammtorkning.', 349, '🏠'],
+    ['Kontorsstädning', 'Regelbunden städning av kontor och arbetsplatser, dagtid eller kvällstid.', 379, '🏢'],
+    ['Lokalstädning', 'Städning av butiker, lager och andra lokaler efter era öppettider.', 399, '🏬'],
+  ];
+  const ins = db.prepare('INSERT INTO services(name,description,price_per_hour,icon) VALUES(?,?,?,?)');
+  base.forEach(([name, desc, price, icon]) => {
+    if (!db.prepare('SELECT id FROM services WHERE name=?').get(name)) ins.run(name, desc, price, icon);
+  });
+}
+if (require.main === module) { seed(); ensureServices(); ensureAdmin(); }
+module.exports = { seed, ensureAdmin, ensureServices };

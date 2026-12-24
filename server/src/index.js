@@ -1,0 +1,3966 @@
+require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
+const express = require('express');
+const cors = require('cors');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const multer = require('multer');
+const { Server } = require('socket.io');
+const { db, getSetting, setSetting, assignWorkerCode } = require('./db');
+const crypto = require('crypto');
+const { seed, ensureAdmin, ensureServices } = require('./seed');
+const { firebaseEnabled, mirrorUser } = require('./firebase');
+const { bankIdTestMode, swishTestMode, normalizeSwishNumber, isValidSwishNumber,
+  maskSwish, startBankIdSession, createSwishPayment } = require('./sweden-payments');
+const { distanceKm, distanceBetween, approxCoord, COMPLETION_ITEMS, suggestPrice, effectiveRate,
+  badgesFor, analyzeApplication, TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, PAUSE_REASONS,
+  PHOTO_ROOMS, PHOTO_REMINDER_ROOMS, workerLevel, RECURRING_DISCOUNTS, RECURRING_LABELS,
+  CANCELLATION_FREE_HOURS, LATE_CANCELLATION_FEE_PCT, rutCalculation, profileCompletion,
+  SUPPLIES_MODES, SUPPLIES_CHOICES, SUPPLIES_FEE_DEFAULT, SUPPLIES_FEE_MAX, SUPPLIES_CHECKLISTS,
+  normalizeSuppliesMode, normalizeSuppliesChoice, suppliesCompatible, suppliesChecklist, suppliesInfo,
+  ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
+  REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES } = require('./logic');
+const { smsProvider, smsTestMode, smsCodeTtlSeconds, smsMaxAttempts,
+  smsResendCooldownSeconds, normalizeSwedishMobile, isValidSwedishMobile,
+  maskMobile, generateSmsCode, hashSmsCode, smsCodeMatches, sendSmsCode } = require('./sms');
+const { emailProvider, emailTestMode, emailCodeTtlSeconds, emailMaxAttempts,
+  emailResendCooldownSeconds, normalizeEmail, isValidEmail, maskEmail,
+  generateEmailCode, hashEmailCode, emailCodeMatches, sendEmailCode } = require('./email');
+const { registerChatRoutes, chatState, voiceProvider, voiceTestMode, voiceConfig } = require('./chat');
+
+seed();
+// Demo-/befintliga arbetare som skapats efter migrationen får sitt Dclean-ID.
+db.prepare("SELECT id FROM users WHERE role='worker'").all().forEach(u => assignWorkerCode(u.id));
+ensureServices();
+ensureAdmin();
+
+const PORT = process.env.PORT || 4000;
+const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-byt-mig-i-produktion';
+const STRIPE_KEY = process.env.STRIPE_SECRET_KEY || '';
+let stripe = null;
+if (STRIPE_KEY) { try { stripe = require('stripe')(STRIPE_KEY); } catch (e) { console.warn('Stripe init fel:', e.message); } }
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: '*' } });
+app.use(cors());
+app.use(express.json());
+
+// ---------- Realtid ----------
+io.use((socket, next) => {
+  try {
+    const user = jwt.verify(socket.handshake.auth.token, JWT_SECRET);
+    socket.userId = user.id;
+    next();
+  } catch { next(new Error('unauthorized')); }
+});
+io.on('connection', (socket) => socket.join('user:' + socket.userId));
+
+function notify(userId, title, body = '') {
+  const info = db.prepare('INSERT INTO notifications(user_id,title,body) VALUES(?,?,?)').run(userId, title, body);
+  const note = db.prepare('SELECT * FROM notifications WHERE id=?').get(info.lastInsertRowid);
+  io.to('user:' + userId).emit('notification', note);
+  return note;
+}
+
+// ---------- Anti-kringgående & betalningsskydd ----------
+// Blockera telefon/e-post i fritext och logga försöket (admin ser antal).
+function contactViolation(userId, field, text, bookingId = null) {
+  const type = detectContactInfo(text);
+  if (!type) return null;
+  db.prepare('INSERT INTO contact_warnings(user_id,booking_id,field,detected_type) VALUES(?,?,?,?)')
+    .run(userId || null, bookingId, field, type);
+  return type;
+}
+// ---------- Material & utrustning ----------
+// Städarna är självständiga: Dclean levererar inget material. Arbetaren
+// anger i profilen egna medel/kundens/båda + ev. tillägg per tillfälle.
+// Tillägget går oavkortat till städaren (ingen serviceavgift, inget RUT).
+function parseSuppliesInput(b, current = {}) {
+  const mode = normalizeSuppliesMode(b?.supplies_mode ?? b?.suppliesMode ?? current.supplies_mode);
+  let fee = Math.round(Number(b?.supplies_fee ?? b?.suppliesFee ?? current.supplies_fee) || 0);
+  fee = Math.max(0, Math.min(SUPPLIES_FEE_MAX, fee));
+  if (mode === 'customer') fee = 0;
+  const note = String(b?.supplies_note ?? b?.suppliesNote ?? current.supplies_note ?? '').slice(0, 300);
+  return { supplies_mode: mode, supplies_fee: fee, supplies_note: note };
+}
+function suppliesChoiceFrom(b, fallback = 'customer') {
+  return normalizeSuppliesChoice(b?.suppliesChoice ?? b?.supplies_choice, fallback);
+}
+// Prisuppdelning: arbetspris (rabatt/serviceavgift/RUT på arbetet) +
+// materialtillägg (oavkortat till städaren) = totalt kundpris.
+function priceBreakdown(laborPrice, suppliesFee = 0, discountPct = 0, commissionPct = null) {
+  const base = Math.round(Number(laborPrice) || 0);
+  const discountAmount = Math.round(base * (Number(discountPct) || 0) / 100);
+  const labor = base - discountAmount;
+  const fee = Math.max(0, Math.round(Number(suppliesFee) || 0));
+  const pct = commissionPct === null || commissionPct === undefined
+    ? Number(getSetting('commission_pct', 15)) : Number(commissionPct);
+  const commission = Math.round(labor * pct / 100);
+  return { base_price: base, discount_amount: discountAmount, labor_price: labor,
+    supplies_fee: fee, price: labor + fee, commission_pct: pct,
+    commission_amount: commission, worker_amount: labor - commission + fee };
+}
+function suppliesPayload(row) {
+  const choice = normalizeSuppliesChoice(row?.supplies_choice);
+  const done = safeJsonList(row?.supplies_checklist_done);
+  const checklist = suppliesChecklist(choice, done);
+  return {
+    choice, label: SUPPLIES_CHOICES[choice],
+    fee: Math.max(0, Math.round(Number(row?.supplies_fee) || 0)),
+    note: row?.supplies_note || '',
+    checklist,
+    checklist_done: checklist.filter(i => i.done).map(i => i.key),
+    checklist_done_count: checklist.filter(i => i.done).length,
+    checklist_total: checklist.length,
+    checklist_complete: checklist.every(i => i.done),
+  };
+}
+
+// ---------- Insläpp, försening & tidsjustering ----------
+// Kunden väljer insläpp vid bokning: hemma (ID vid dörren), nyckel/kodlåda
+// (hemliga instruktioner, bara accepterad städare efter betalning) eller
+// fjärrverifiering (incheckning med position + foto, kundens godkännande,
+// admin efter 15 min utan svar). "Kommer inte in" startar en 20-minuters
+// timer; därefter kan uppdraget avbrytas med ersättning enligt villkoren.
+function parseEntryInput(b, current = {}) {
+  const mode = normalizeEntryMode(b?.entryMode ?? b?.entry_mode ?? current.entry_mode);
+  const instructions = String(b?.entryInstructions ?? b?.entry_instructions ??
+    current.entry_instructions ?? '').trim().slice(0, 1000);
+  return { entry_mode: mode, entry_instructions: mode === 'keybox' ? instructions : '' };
+}
+function entryValidationError(entry) {
+  if (entry.entry_mode === 'keybox' && entry.entry_instructions.length < 5)
+    return 'Skriv instruktioner för nyckel/kodlåda (var nyckeln finns / koden och hur städaren kommer in). Instruktionerna visas bara för den accepterade städaren.';
+  return null;
+}
+function noAccessDeadline(b) {
+  const reported = parseDbTime(b.no_access_at);
+  if (!reported || b.no_access_resolved_at) return null;
+  let deadline = new Date(reported.getTime() + NO_ACCESS_WAIT_MINUTES * 60000);
+  const start = bookingStartAt(b);
+  if (start) {
+    const fromStart = new Date(start.getTime() + NO_ACCESS_WAIT_MINUTES * 60000);
+    if (fromStart > deadline) deadline = fromStart;
+  }
+  return deadline;
+}
+function entryPayload(b, viewer, { isAdmin, isCustomer, isAssignedWorker, confirmed }) {
+  const mode = normalizeEntryMode(b.entry_mode);
+  // Nyckel/kod-instruktioner: bara kunden, admin och den accepterade
+  // städaren (betalningen hålls då). Aldrig för lediga uppdrag.
+  const instructionsVisible = Boolean(isAdmin || isCustomer || (isAssignedWorker && confirmed));
+  const requested = parseDbTime(b.remote_requested_at);
+  const adminCanApproveAt = requested && !b.remote_approved_at && !b.remote_rejected_at
+    ? new Date(requested.getTime() + REMOTE_ADMIN_AFTER_MINUTES * 60000) : null;
+  return {
+    mode, label: ENTRY_MODES[mode], short_label: ENTRY_MODE_SHORT[mode],
+    instructions: instructionsVisible ? (b.entry_instructions || '') : '',
+    instructions_visible: instructionsVisible,
+    confirmed_at: b.entry_confirmed_at || '',
+    remote: {
+      requested_at: b.remote_requested_at || '',
+      has_photo: Boolean(b.remote_photo),
+      photo_url: b.remote_photo && (isAdmin || isCustomer || isAssignedWorker)
+        ? `/api/bookings/${b.id}/remote-photo` : '',
+      distance_m: b.remote_distance_m ?? null,
+      approved_at: b.remote_approved_at || '',
+      approved_by: b.remote_approved_by || null,
+      rejected_at: b.remote_rejected_at || '',
+      reject_note: b.remote_reject_note || '',
+      pending: Boolean(b.remote_requested_at && !b.remote_approved_at && !b.remote_rejected_at),
+      admin_can_approve_at: adminCanApproveAt ? adminCanApproveAt.toISOString() : '',
+      admin_can_approve_now: Boolean(adminCanApproveAt && Date.now() >= adminCanApproveAt.getTime()),
+      admin_after_minutes: REMOTE_ADMIN_AFTER_MINUTES,
+    },
+  };
+}
+function delayPayload(b) {
+  const start = bookingStartAt(b);
+  return {
+    options: DELAY_OPTIONS,
+    worker: { minutes: Number(b.worker_delay_minutes) || 0, at: b.worker_delay_at || '',
+      note: b.worker_delay_note || '', arrived_notice_at: b.worker_arrived_notice_at || '',
+      expected_arrival_at: start && b.worker_delay_minutes && !b.checkin_at
+        ? new Date(start.getTime() + Number(b.worker_delay_minutes) * 60000).toISOString() : '' },
+    customer: { minutes: Number(b.customer_delay_minutes) || 0, at: b.customer_delay_at || '',
+      note: b.customer_delay_note || '', arrived_notice_at: b.customer_arrived_notice_at || '',
+      expected_home_at: start && b.customer_delay_minutes && !b.customer_arrived_notice_at
+        ? new Date(start.getTime() + Number(b.customer_delay_minutes) * 60000).toISOString() : '' },
+  };
+}
+function noAccessPayload(b) {
+  const deadline = noAccessDeadline(b);
+  const laborPrice = Math.max(0, (Number(b.price) || 0) - (Number(b.supplies_fee) || 0));
+  const fee = Math.round(laborPrice * NO_ACCESS_FEE_PCT / 100);
+  const platform = Math.round(fee * (Number(b.commission_pct) || 15) / 100);
+  return {
+    active: Boolean(deadline && b.status === 'accepted'),
+    reported_at: b.no_access_at || '', note: b.no_access_note || '',
+    resolved_at: b.no_access_resolved_at || '',
+    wait_minutes: NO_ACCESS_WAIT_MINUTES,
+    deadline_at: deadline ? deadline.toISOString() : '',
+    seconds_left: deadline ? Math.max(0, Math.round((deadline.getTime() - Date.now()) / 1000)) : null,
+    can_cancel_now: Boolean(deadline && Date.now() >= deadline.getTime() && b.status === 'accepted'),
+    fee_pct: NO_ACCESS_FEE_PCT, fee_if_cancel: fee,
+    worker_compensation_if_cancel: fee - platform,
+    refund_if_cancel: (Number(b.price) || 0) - fee,
+  };
+}
+function timeRequestRow(r) {
+  if (!r) return null;
+  return { ...r, minutes: Number(r.minutes) || 0, billed_minutes: Number(r.billed_minutes) || 0,
+    price_delta: Number(r.price_delta) || 0 };
+}
+function pendingTimeRequest(bookingId) {
+  return timeRequestRow(db.prepare(
+    "SELECT * FROM booking_time_requests WHERE booking_id=? AND status='pending' ORDER BY id DESC LIMIT 1")
+    .get(bookingId));
+}
+function latestTimeRequest(bookingId) {
+  return timeRequestRow(db.prepare(
+    'SELECT * FROM booking_time_requests WHERE booking_id=? ORDER BY id DESC LIMIT 1').get(bookingId));
+}
+// Faktisk arbetstid exklusive pauser (sekunder), null om ej startad.
+function workedSeconds(b, now = new Date()) {
+  const started = parseDbTime(b.started_at);
+  if (!started) return null;
+  const completed = parseDbTime(b.completed_at);
+  const end = ['completed', 'reviewed'].includes(b.status) && completed ? completed : now;
+  const pausedAt = parseDbTime(b.paused_at);
+  const currentPause = b.live_phase === 'paused' && pausedAt
+    ? Math.max(0, (now - pausedAt) / 1000) : 0;
+  return Math.max(0, Math.round((end - started) / 1000 -
+    (Number(b.total_paused_seconds) || 0) - currentPause));
+}
+// Pris för ny planerad tid med bokningens timpris/rabatt/serviceavgift.
+// Materialtillägget ändras aldrig vid tidsjustering.
+function priceForHours(b, newHours) {
+  const rate = Number(b.hourly_rate_snapshot) > 0 ? Number(b.hourly_rate_snapshot)
+    : Math.round((Number(b.base_price) || Math.max(0, b.price - (Number(b.supplies_fee) || 0))) /
+        (Number(b.original_hours) || Number(b.hours) || 1));
+  return { rate, calc: priceBreakdown(Math.round(rate * newHours),
+    Number(b.supplies_fee) || 0, Number(b.discount_pct) || 0, Number(b.commission_pct) || 15) };
+}
+// Tillämpa ny prisuppdelning på bokning + huvudbetalning (testläge:
+// beloppet som hålls justeras; skillnaden återbetalas/dras extra).
+function applyPriceCalc(b, calc, newHours) {
+  const delta = calc.price - (Number(b.price) || 0);
+  db.prepare(`UPDATE bookings SET hours=?, price=?, base_price=?, discount_amount=?,
+      commission_amount=?, worker_amount=?,
+      price_adjustment_amount=COALESCE(price_adjustment_amount,0)+? WHERE id=?`)
+    .run(newHours, calc.price, calc.base_price, calc.discount_amount,
+      calc.commission_amount, calc.worker_amount, delta, b.id);
+  const pay = db.prepare('SELECT * FROM payments WHERE booking_id=? ORDER BY id LIMIT 1').get(b.id);
+  if (pay) {
+    db.prepare(`UPDATE payments SET amount=?, commission_amount=?, worker_amount=?,
+        refund_amount=COALESCE(refund_amount,0)+? WHERE id=?`)
+      .run(calc.price, calc.commission_amount, calc.worker_amount,
+        delta < 0 ? -delta : 0, pay.id);
+  }
+  return delta;
+}
+// Systemmeddelande i kund–arbetare-chatten (försening/framme/insläpp),
+// så allt syns i livechatten. Privata nummer delas aldrig.
+function insertChatSystemMessage(b, sender, body) {
+  if (!b.worker_id || !['accepted', 'in_progress'].includes(b.status)) return null;
+  const recipientId = sender.id === b.customer_id ? b.worker_id : b.customer_id;
+  const info = db.prepare(`INSERT INTO booking_messages
+      (booking_id,sender_id,sender_role,recipient_id,body,channel)
+    VALUES(?,?,?,?,?,'chat')`).run(b.id, sender.id, sender.role, recipientId, body);
+  io.to('user:' + recipientId).emit('booking-chat', { booking_id: b.id,
+    message: { id: info.lastInsertRowid, booking_id: b.id, sender_id: sender.id,
+      sender_role: sender.role, sender_name: sender.name, recipient_id: recipientId,
+      body, has_image: false, image_url: '', is_read: false,
+      created_at: sqlTime(new Date()) } });
+  return info.lastInsertRowid;
+}
+// Avsluta uppdrag (används av /complete och godkänt "Klart tidigare"):
+// betalningen hålls vidare i 48h för bekräftelse/reklamation.
+function finishBooking(booking, actor, eventMessage) {
+  const now = new Date();
+  const deadline = new Date(now.getTime() + CONFIRM_WINDOW_MS);
+  db.prepare(`UPDATE booking_time_requests SET status='cancelled', decided_at=datetime('now')
+    WHERE booking_id=? AND status='pending'`).run(booking.id);
+  db.prepare(`UPDATE bookings SET status='completed', live_phase='completed',
+      completed_at=?, confirmation_deadline=?, customer_confirmed_at='', dispute_status='none',
+      live_location_consent=0, live_lat=NULL, live_lng=NULL WHERE id=?`)
+    .run(sqlTime(now), sqlTime(deadline), booking.id);
+  db.prepare(`UPDATE payments SET status='awaiting_confirmation', payout_status='awaiting_confirmation',
+      payout_date=? WHERE booking_id=? AND payout_status='held'`)
+    .run(sqlTime(deadline).slice(0, 10), booking.id);
+  recordEvent(booking.id, actor.id, 'completed', eventMessage);
+  const fresh = db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id);
+  notify(fresh.customer_id, 'Städningen är klar! ✨',
+    'Bekräfta att du är nöjd inom 48 timmar, eller reklamera om något inte blev bra. Annars släpps betalningen automatiskt till städaren.');
+  if (fresh.worker_id) notify(fresh.worker_id, 'Jobbet klart – betalning på väg 💰',
+    `${fresh.worker_amount} kr släpps när kunden bekräftat nöjdhet, eller automatiskt efter 48 timmar utan reklamation.`);
+  return fresh;
+}
+// Avbryt p.g.a. "kommer inte in" efter timern: 50 % av arbetspriset i
+// avgift (städaren får avgiften minus serviceavgift), resten inklusive
+// materialtillägget återbetalas till kunden.
+function cancelForNoAccess(booking, actor) {
+  const laborPrice = Math.max(0, booking.price - (Number(booking.supplies_fee) || 0));
+  const fee = Math.round(laborPrice * NO_ACCESS_FEE_PCT / 100);
+  const platformAmount = Math.round(fee * (Number(booking.commission_pct) || 15) / 100);
+  const workerComp = fee - platformAmount;
+  const refund = booking.price - fee;
+  db.prepare(`UPDATE bookings SET status='cancelled', live_phase='cancelled',
+      live_location_consent=0, live_lat=NULL, live_lng=NULL,
+      cancelled_at=datetime('now'), cancelled_by=?, cancellation_reason='no_access',
+      cancellation_fee=?, cancellation_worker_amount=?,
+      cancellation_platform_amount=?, cancellation_refund=? WHERE id=?`)
+    .run(actor.id, fee, workerComp, platformAmount, refund, booking.id);
+  const pay = db.prepare('SELECT * FROM payments WHERE booking_id=? ORDER BY id LIMIT 1').get(booking.id);
+  if (pay) {
+    if (fee > 0) db.prepare(`UPDATE payments SET status='partially_refunded', payout_status='released',
+        refund_amount=?, cancellation_fee=?, commission_amount=?, worker_amount=?,
+        payout_date=?, released_at=datetime('now') WHERE id=?`)
+      .run(refund, fee, platformAmount, workerComp, todayStr(), pay.id);
+    else db.prepare(`UPDATE payments SET status='refunded', payout_status='refunded',
+        refund_amount=amount WHERE id=?`).run(pay.id);
+  }
+  recordEvent(booking.id, actor.id, 'no_access_cancelled',
+    `Uppdraget avbröts efter ${NO_ACCESS_WAIT_MINUTES} min utan insläpp: avgift ${fee} kr, städaren får ${workerComp} kr, ${refund} kr återbetalas`);
+  if (booking.worker_id) notify(booking.worker_id, 'Uppdrag avbrutet – kom inte in',
+    `Bokning #${booking.id} avbröts efter väntetiden utan insläpp. Du får ${workerComp} kr i ersättning för reserverad tid och resa.`);
+  notify(booking.customer_id, 'Städningen avbröts – städaren kom inte in',
+    `Städaren väntade ${NO_ACCESS_WAIT_MINUTES} minuter utan att komma in (bokning #${booking.id}). ` +
+    `Avgift ${fee} kr (${NO_ACCESS_FEE_PCT} % av arbetspriset), ${refund} kr återbetalas till dig (testläge). ` +
+    'Berodde hindret på städaren eller Dclean? Kontakta admin så rättar vi det.');
+  notifyAdmins('🚪 Uppdrag avbrutet – kom inte in',
+    `Bokning #${booking.id}: avgift ${fee} kr, städaren får ${workerComp} kr, ${refund} kr återbetalas.`);
+  return { fee, worker_compensation: workerComp, platform_amount: platformAmount, refund };
+}
+
+const CONFIRM_WINDOW_MS = 48 * 3600 * 1000;
+function sqlTime(date) { return date.toISOString().slice(0, 19).replace('T', ' '); }
+// Släpp betalningar där 48h gått utan reklamation (kundens tystnad = nöjd).
+// `now` kan simuleras i test (se admin-endpointen nedan).
+function processDueConfirmations(now = new Date()) {
+  const due = db.prepare(`SELECT b.id, b.worker_id, b.worker_amount, b.customer_id
+    FROM bookings b JOIN payments p ON p.booking_id=b.id
+    WHERE b.status IN ('completed','reviewed') AND b.dispute_status<>'open'
+      AND b.confirmation_deadline<>'' AND b.confirmation_deadline<=?
+      AND p.payout_status='awaiting_confirmation'`).all(sqlTime(now));
+  due.forEach(b => {
+    db.prepare(`UPDATE payments SET status='released', payout_status='released',
+      released_at=?, payout_date=? WHERE booking_id=? AND payout_status='awaiting_confirmation'`)
+      .run(sqlTime(now), sqlTime(now).slice(0, 10), b.id);
+    if (b.worker_id) notify(b.worker_id, 'Betalning släppt 💰',
+      `48 timmar har gått utan reklamation – ${b.worker_amount} kr för bokning #${b.id} är nu släppt till ditt saldo.`);
+    notify(b.customer_id, 'Betalningen har släppts',
+      `48 timmar har gått sedan städningen (bokning #${b.id}) utan reklamation, så betalningen har släppts till städaren.`);
+  });
+  return due.length;
+}
+setInterval(() => { try { processDueConfirmations(); } catch (e) { console.warn('Auto-släppning fel:', e.message); } }, 60 * 1000).unref?.();
+
+// ---------- Datum, återkommande bokning & påminnelser ----------
+function bookingStartAt(b) {
+  if (!b?.date) return null;
+  const d = new Date(`${b.date}T${b.time || '10:00'}:00`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function dateOnly(d) { return d.toISOString().slice(0, 10); }
+function addDays(dateStr, days) {
+  const d = new Date(dateStr + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
+  return dateOnly(d);
+}
+function todayStr(now = new Date()) { return dateOnly(now); }
+// Kommande tillfällen för en serie (även sådana som ännu inte genererats
+// som bokningar), med koppling till genererad bokning om den finns.
+function recurringOccurrences(series, count = 6) {
+  const byDate = new Map();
+  // Redan genererade kommande tillfällen (next_date pekar på nästa
+  // ogenererade, så det närmaste tillfället kan ligga före next_date).
+  db.prepare(`SELECT id, date, status FROM bookings WHERE recurring_id=?
+      AND date>=? AND status IN ('pending','accepted','in_progress') ORDER BY date, id`)
+    .all(series.id, todayStr())
+    .forEach(bk => byDate.set(bk.date, { date: bk.date, time: series.time,
+      booking_id: bk.id, booking_status: bk.status, generated: true }));
+  let date = series.next_date;
+  for (let i = 0; i < count + 2 && date; i++) {
+    if (!byDate.has(date)) {
+      const booking = db.prepare(
+        'SELECT id, status FROM bookings WHERE recurring_id=? AND date=? ORDER BY id DESC LIMIT 1')
+        .get(series.id, date);
+      byDate.set(date, { date, time: series.time, booking_id: booking?.id || null,
+        booking_status: booking?.status || null, generated: Boolean(booking) });
+    }
+    date = addDays(date, series.interval_weeks * 7);
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(0, count);
+}
+function recurringPayload(series, viewer = null) {
+  const worker = db.prepare('SELECT name, worker_code, photo FROM users WHERE id=?').get(series.worker_id);
+  const service = db.prepare('SELECT name, icon, price_per_hour FROM services WHERE id=?').get(series.service_id);
+  const customer = db.prepare('SELECT name FROM users WHERE id=?').get(series.customer_id);
+  return {
+    ...series,
+    interval_label: RECURRING_LABELS[series.interval_weeks] || '',
+    worker_name: worker?.name || '', worker_code: worker?.worker_code || '',
+    worker_photo_url: worker?.photo ? '/uploads/photos/' + worker.photo : '',
+    service_name: service?.name || '', service_icon: service?.icon || '🧹',
+    customer_name: customer?.name || '',
+    supplies: suppliesPayload(series),
+    entry_mode: normalizeEntryMode(series.entry_mode),
+    entry_label: ENTRY_MODES[normalizeEntryMode(series.entry_mode)],
+    // Instruktioner bara för kunden/admin i serievyn; städaren ser dem
+    // i den accepterade bokningen när betalningen hålls.
+    entry_instructions: viewer && (viewer.role === 'admin' || viewer.id === series.customer_id)
+      ? (series.entry_instructions || '') : '',
+    worker_supplies: worker ? suppliesInfo(db.prepare('SELECT supplies_mode,supplies_fee,supplies_note FROM users WHERE id=?').get(series.worker_id) || {}) : null,
+    upcoming: series.status === 'ended' ? [] : recurringOccurrences(series),
+  };
+}
+// Skapa en vanlig bokning för ett tillfälle i serien (rabatt tillämpas,
+// betalningen hålls som vanligt, städaren får förfrågan + påminnelse).
+function generateRecurringBooking(series, date) {
+  const existing = db.prepare(
+    "SELECT id FROM bookings WHERE recurring_id=? AND date=? AND status<>'cancelled'").get(series.id, date);
+  if (existing) return existing.id;
+  const worker = db.prepare('SELECT * FROM users WHERE id=?').get(series.worker_id);
+  const service = db.prepare('SELECT * FROM services WHERE id=?').get(series.service_id);
+  const customer = db.prepare('SELECT * FROM users WHERE id=?').get(series.customer_id);
+  if (!worker || !service || !customer) return null;
+  const rate = effectiveRate(worker, service);
+  const suppliesChoice = normalizeSuppliesChoice(series.supplies_choice);
+  const suppliesFee = suppliesChoice === 'worker' ? Math.round(Number(series.supplies_fee) || 0) : 0;
+  const calc = priceBreakdown(Math.round(rate * series.hours), suppliesFee, series.discount_pct);
+  const { base_price: basePrice, discount_amount: discountAmount, price,
+    commission_pct: pct, commission_amount: commission, worker_amount: workerAmount } = calc;
+  const entry = parseEntryInput(series);
+  const info = db.prepare(`INSERT INTO bookings(customer_id,service_id,date,time,hours,address,notes,price,
+      commission_pct,commission_amount,worker_amount,mode,postal_code,city,requested_worker_id,lat,lng,
+      photo_consent,photo_consent_at,recurring_id,base_price,discount_pct,discount_amount,
+      supplies_choice,supplies_fee,supplies_note,entry_mode,entry_instructions,
+      hourly_rate_snapshot,original_hours)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(series.customer_id, series.service_id, date, series.time, series.hours, series.address,
+      series.notes || '', price, pct, commission, workerAmount, 'manual', series.postal_code || '',
+      series.city || '', series.worker_id, series.lat, series.lng,
+      series.photo_consent ? 1 : 0, series.photo_consent ? sqlTime(new Date()) : '',
+      series.id, basePrice, series.discount_pct, discountAmount,
+      suppliesChoice, suppliesFee, series.supplies_note || '',
+      entry.entry_mode, entry.entry_instructions, rate, series.hours);
+  const bookingId = info.lastInsertRowid;
+  let method = 'simulated', swishRef = '', swishStatus = '';
+  if (series.payment_method === 'swish' && isValidSwishNumber(customer.swish_number || customer.phone)
+      && swishTestMode()) {
+    const sw = createSwishPayment(bookingId, price, customer.swish_number || customer.phone);
+    method = 'swish_test'; swishRef = sw.reference; swishStatus = sw.status;
+  }
+  db.prepare(`INSERT INTO payments(booking_id,amount,commission_amount,worker_amount,status,method,payout_status,swish_reference,swish_status,supplies_fee)
+    VALUES(?,?,?,?,'held',?,'held',?,?,?)`)
+    .run(bookingId, price, commission, workerAmount, method, swishRef, swishStatus, suppliesFee);
+  notify(series.worker_id, 'Återkommande bokning 🔁',
+    `${customer.name} har återkommande städning med dig: ${service.name} ${date} kl ${series.time}, ${series.hours} tim ` +
+    `(${RECURRING_LABELS[series.interval_weeks].toLowerCase()}, ${series.discount_pct} % rabatt). Du får ${workerAmount} kr efter slutfört arbete. Acceptera i appen.`);
+  notify(series.customer_id, 'Nästa återkommande städning är bokad 🔁',
+    `${service.name} med ${worker.name} ${date} kl ${series.time}. Pris ${price} kr efter ${series.discount_pct} % återkommande-rabatt på arbetet (ordinarie ${basePrice} kr)` +
+    (suppliesFee ? `, inkl. ${suppliesFee} kr materialtillägg` : '') +
+    `. Material: ${SUPPLIES_CHOICES[suppliesChoice]}. Gå igenom förberedelse-checklistan i bokningen före städningen. Betalningen hålls tills arbetet är klart.`);
+  return bookingId;
+}
+// Generera tillfällen som ligger inom 7 dagar och skicka påminnelser
+// 24h före start (kund + städare). Körs varje minut + vid listning.
+function processRecurringAndReminders(now = new Date()) {
+  let generated = 0, reminders = 0;
+  const horizon = addDays(todayStr(now), 7);
+  const seriesList = db.prepare(
+    "SELECT * FROM recurring_bookings WHERE status='active' AND next_date<=?").all(horizon);
+  seriesList.forEach(series => {
+    let guard = 0;
+    while (series.next_date <= horizon && guard++ < 12) {
+      // Hoppa över tillfällen som redan passerat (t.ex. efter paus).
+      if (series.next_date >= todayStr(now)) {
+        if (generateRecurringBooking(series, series.next_date)) generated++;
+        series.last_generated_date = series.next_date;
+      }
+      series.next_date = addDays(series.next_date, series.interval_weeks * 7);
+    }
+    db.prepare(`UPDATE recurring_bookings SET next_date=?, last_generated_date=?, updated_at=datetime('now')
+      WHERE id=?`).run(series.next_date, series.last_generated_date || '', series.id);
+  });
+  const soon = db.prepare(`SELECT b.*, s.name service_name, w.name worker_name
+    FROM bookings b JOIN services s ON s.id=b.service_id
+    LEFT JOIN users w ON w.id=b.worker_id
+    WHERE b.status IN ('pending','accepted') AND b.reminder_sent_at=''
+      AND b.date BETWEEN ? AND ?`).all(todayStr(now), addDays(todayStr(now), 2));
+  soon.forEach(b => {
+    const start = bookingStartAt(b);
+    if (!start || start - now > 24 * 3600 * 1000 || start < now) return;
+    db.prepare("UPDATE bookings SET reminder_sent_at=datetime('now') WHERE id=?").run(b.id);
+    reminders++;
+    const sup = suppliesPayload(b);
+    notify(b.customer_id, 'Påminnelse: städning imorgon 🧹',
+      `${b.service_name} ${b.date} kl ${b.time}${b.worker_name ? ' med ' + b.worker_name : ''}. ` +
+      `Material: ${sup.label}. Förberedelse-checklista: ${sup.checklist_done_count}/${sup.checklist_total} klara – ` +
+      (sup.choice === 'customer'
+        ? 'ställ fram medel, trasor/mopp och fungerande dammsugare enligt checklistan i bokningen. '
+        : 'städaren tar med eget material, du behöver bara plocka undan och se till att hen kommer in. ') +
+      'Gratis avbokning fram till 24 timmar före start.');
+    const workerId = b.worker_id || b.requested_worker_id;
+    if (workerId) notify(workerId, 'Påminnelse: uppdrag imorgon 🧹',
+      `${b.service_name} ${b.date} kl ${b.time}, ${b.hours} tim. Du får ${b.worker_amount} kr efter slutfört arbete. ` +
+      `Material: ${sup.label}${sup.fee ? ` (materialtillägg ${sup.fee} kr ingår oavkortat)` : ''}. ` +
+      'Dclean levererar inget material – ta med det som överenskommits i bokningen.');
+  });
+  return { generated, reminders };
+}
+setInterval(() => { try { processRecurringAndReminders(); } catch (e) { console.warn('Återkommande/påminnelser fel:', e.message); } }, 60 * 1000).unref?.();
+
+// ---------- Live-uppdrag ----------
+// Faser kunden följer live, som i matleveransappar.
+const LIVE_PHASE_LABEL = {
+  booked: 'Bokad', on_the_way: 'På väg', arrived: 'På plats',
+  in_progress: 'Städning pågår', paused: 'Pausad – hinder på plats',
+  no_access: 'Kommer inte in – väntar på insläpp',
+  completed: 'Klar', cancelled: 'Avbokad',
+};
+function parseDbTime(v) {
+  if (!v) return null;
+  const d = new Date(String(v).replace(' ', 'T') + (String(v).includes('T') ? '' : 'Z'));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function livePhaseOf(b) {
+  if (b.status === 'cancelled') return 'cancelled';
+  if (['completed', 'reviewed'].includes(b.status)) return 'completed';
+  if (b.live_phase) return b.live_phase;
+  if (b.status === 'in_progress') return 'in_progress';
+  if (b.status === 'accepted' && b.checkin_at) return 'arrived';
+  return 'booked';
+}
+// Beräknad live-info: ETA, avstånd, förfluten/kvarvarande tid och progress.
+// Paustid räknas bort från arbetstiden så progressen stämmer vid hinder.
+function liveInfo(b, canSeeLocation) {
+  const now = new Date();
+  const phase = livePhaseOf(b);
+  const plannedSeconds = Math.round((Number(b.hours) || 0) * 3600);
+  const started = parseDbTime(b.started_at);
+  const completed = parseDbTime(b.completed_at);
+  const pausedAt = parseDbTime(b.paused_at);
+  const currentPause = phase === 'paused' && pausedAt ? Math.max(0, (now - pausedAt) / 1000) : 0;
+  const totalPaused = (Number(b.total_paused_seconds) || 0) + currentPause;
+  let elapsed = null;
+  if (started) {
+    const end = phase === 'completed' && completed ? completed : now;
+    elapsed = Math.max(0, Math.round((end - started) / 1000 - totalPaused));
+  }
+  const etaBase = parseDbTime(b.live_location_at) || parseDbTime(b.on_the_way_at);
+  const etaAt = phase === 'on_the_way' && etaBase && b.eta_minutes
+    ? new Date(etaBase.getTime() + Number(b.eta_minutes) * 60000) : null;
+  const distance = phase === 'on_the_way' && b.live_lat != null && b.lat != null
+    ? distanceBetween({ lat: b.live_lat, lng: b.live_lng }, b).km : null;
+  return {
+    phase, label: LIVE_PHASE_LABEL[phase] || phase,
+    on_the_way_at: b.on_the_way_at || '', eta_minutes: b.eta_minutes ?? null,
+    eta_at: etaAt ? etaAt.toISOString() : '',
+    distance_km: distance,
+    location: canSeeLocation && phase === 'on_the_way' && b.live_location_consent && b.live_lat != null
+      ? { lat: approxCoord(b.live_lat), lng: approxCoord(b.live_lng), updated_at: b.live_location_at || '' } : null,
+    location_shared: Boolean(b.live_location_consent),
+    started_at: b.started_at || '', paused_at: b.paused_at || '',
+    pause_reason: b.pause_reason || '',
+    pause_reason_label: PAUSE_REASONS[b.pause_reason] || '',
+    pause_note: b.pause_note || '',
+    total_paused_seconds: Math.round(totalPaused),
+    planned_seconds: plannedSeconds,
+    elapsed_seconds: elapsed,
+    remaining_seconds: elapsed === null ? plannedSeconds : Math.max(0, plannedSeconds - elapsed),
+    progress_pct: elapsed === null || !plannedSeconds ? 0
+      : Math.min(100, Math.round(elapsed / plannedSeconds * 100)),
+    expected_end_at: started && phase !== 'completed'
+      ? new Date(started.getTime() + (plannedSeconds + totalPaused) * 1000).toISOString() : '',
+    server_now: now.toISOString(),
+  };
+}
+function recordEvent(bookingId, actorId, type, message = '') {
+  db.prepare('INSERT INTO booking_events(booking_id,actor_id,type,message) VALUES(?,?,?,?)')
+    .run(bookingId, actorId || null, type, message);
+}
+function adminIds() { return db.prepare("SELECT id FROM users WHERE role='admin'").all().map(a => a.id); }
+function notifyAdmins(title, body = '') { adminIds().forEach(id => notify(id, title, body)); }
+// Skicka live-uppdatering via Socket.IO till kund, arbetare och admin.
+function emitLive(bookingId) {
+  try {
+    const row = db.prepare(bookingSelect + ' WHERE b.id=?').get(bookingId);
+    if (!row) return;
+    const recipients = [...new Set([row.customer_id, row.worker_id, ...adminIds()].filter(Boolean))];
+    recipients.forEach(uid => {
+      const viewer = db.prepare('SELECT id, role FROM users WHERE id=?').get(uid);
+      io.to('user:' + uid).emit('booking-live', { booking: decorateBooking(row, viewer) });
+    });
+  } catch (e) { console.warn('Live-emit fel:', e.message); }
+}
+function estimateEtaMinutes(fromLat, fromLng, booking, provided) {
+  const p = Number(provided);
+  if (Number.isFinite(p) && p > 0) return Math.max(1, Math.min(180, Math.round(p)));
+  if (fromLat !== null && fromLng !== null && booking.lat != null && booking.lng != null) {
+    const km = distanceBetween({ lat: fromLat, lng: fromLng }, booking).km;
+    if (km !== null) return Math.max(2, Math.min(180, Math.round(km / 30 * 60) + 5)); // ~30 km/h i stad + marginal
+  }
+  return null;
+}
+
+// Kontaktuppgifter visas först när bokningen är bekräftad (accepterad)
+// och betald (pengarna hålls av plattformen). Före det: ingen exakt
+// adress/anteckning/kontakt till arbetare som ännu inte fått jobbet.
+function decorateBooking(row, viewer) {
+  if (!row) return row;
+  const b = { ...row };
+  const confirmed = ['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status) && b.worker_id;
+  const isAdmin = viewer?.role === 'admin';
+  const isCustomer = viewer?.id === b.customer_id;
+  const isAssignedWorker = viewer?.id === b.worker_id && confirmed;
+  b.contact_visible = Boolean(isAdmin || (confirmed && (isCustomer || isAssignedWorker)));
+  b.worker_photo_url = b.worker_photo ? '/uploads/photos/' + b.worker_photo : '';
+  delete b.worker_photo;
+  b.identity_verified = Boolean(b.identity_verified_at);
+  b.checked_in = Boolean(b.checkin_at);
+  b.photo_consent = Boolean(b.photo_consent);
+  b.supplies_fee = Math.max(0, Math.round(Number(b.supplies_fee) || 0));
+  b.supplies = suppliesPayload(b);
+  // Insläpp/försening/tidsjustering. Nyckel/kod-instruktioner och
+  // fjärrverifieringsfoto exponeras bara för behöriga (se entryPayload).
+  b.entry = entryPayload(b, viewer, { isAdmin, isCustomer, isAssignedWorker, confirmed });
+  b.entry_mode = b.entry.mode;
+  b.entry_instructions = b.entry.instructions;
+  delete b.remote_photo; delete b.remote_photo_original_name;
+  delete b.remote_lat; delete b.remote_lng;
+  b.delay = delayPayload(b);
+  b.no_access = noAccessPayload(b);
+  b.time_request = pendingTimeRequest(b.id);
+  b.latest_time_request = latestTimeRequest(b.id);
+  b.original_hours = Number(b.original_hours) > 0 ? Number(b.original_hours) : Number(b.hours) || 0;
+  b.hourly_rate_snapshot = Number(b.hourly_rate_snapshot) || 0;
+  b.price_adjustment_amount = Number(b.price_adjustment_amount) || 0;
+  b.actual_worked_minutes = b.actual_worked_minutes ?? null;
+  b.labor_price = Math.max(0, (Number(b.price) || 0) - b.supplies_fee);
+  b.photo_counts = { before: Number(b.before_photos) || 0, after: Number(b.after_photos) || 0 };
+  delete b.before_photos; delete b.after_photos;
+  if (!isAdmin) {
+    delete b.customer_phone; delete b.customer_email;
+    delete b.worker_phone; delete b.worker_email;
+  }
+  // Chatt mellan kund och accepterad arbetare (öppnas efter accept,
+  // stängs efter avslutat + reklamationsfönstret) + olästa meddelanden.
+  b.chat = chatState(b);
+  b.chat_unread = (isCustomer || isAssignedWorker)
+    ? db.prepare(`SELECT COUNT(*) c FROM booking_messages
+        WHERE booking_id=? AND channel='chat' AND recipient_id=? AND is_read=0`)
+        .get(b.id, viewer.id).c
+    : 0;
+  if (!isAdmin && !isCustomer && !isAssignedWorker) {
+    // Ledigt uppdrag före accept: bara område/postnummer, ingen exakt adress.
+    b.address = '';
+    b.notes = '';
+    b.customer_name = String(b.customer_name || '').split(' ')[0];
+    delete b.lat; delete b.lng;
+  }
+  // Avbokningspolicy: gratis >24h före start, annars 50 % avgift om
+  // städaren accepterat (arbetaren får avgiften minus serviceavgift).
+  const startAt = bookingStartAt(b);
+  const hoursUntil = startAt ? (startAt - new Date()) / 3600000 : null;
+  // Avbokningsavgiften räknas på arbetspriset – materialtillägget
+  // återbetalas alltid helt eftersom inget material förbrukats.
+  const lateFee = ['accepted'].includes(b.status) && hoursUntil !== null && hoursUntil < CANCELLATION_FREE_HOURS
+    ? Math.round(b.labor_price * LATE_CANCELLATION_FEE_PCT / 100) : 0;
+  b.cancellation = {
+    free_until: startAt ? new Date(startAt.getTime() - CANCELLATION_FREE_HOURS * 3600000).toISOString() : '',
+    free_hours: CANCELLATION_FREE_HOURS,
+    late_fee_pct: LATE_CANCELLATION_FEE_PCT,
+    fee_if_cancel_now: lateFee,
+    refund_if_cancel_now: b.price - lateFee,
+    worker_compensation_if_cancel_now: lateFee
+      ? lateFee - Math.round(lateFee * (Number(b.commission_pct) || 15) / 100) : 0,
+    is_late: lateFee > 0,
+  };
+  b.is_recurring = Boolean(b.recurring_id);
+  b.tip_amount = Number(b.tip_amount) || 0;
+  // Live-info + integritet: exakt position lämnar aldrig servern.
+  const canSeeLocation = Boolean(isAdmin || isCustomer || isAssignedWorker);
+  b.live = liveInfo(b, canSeeLocation);
+  b.live_lat = b.live.location ? b.live.location.lat : null;
+  b.live_lng = b.live.location ? b.live.location.lng : null;
+  if (b.checkin_lat != null) b.checkin_lat = approxCoord(b.checkin_lat);
+  if (b.checkin_lng != null) b.checkin_lng = approxCoord(b.checkin_lng);
+  return b;
+}
+const decorateBookings = (rows, viewer) => rows.map(r => decorateBooking(r, viewer));
+
+// ---------- Auth ----------
+function maskBank(u) {
+  const acct = (u.bank_account || '').replace(/\D/g, '');
+  const iban = (u.iban || '').replace(/\s/g, '');
+  if (iban) return 'IBAN ••••' + iban.slice(-4);
+  if (acct) return (u.bank_clearing ? u.bank_clearing + '-' : '') + '••••' + acct.slice(-4);
+  return '';
+}
+function safeJsonList(v) { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } }
+function publicUser(u) {
+  if (!u) return null;
+  const { password_hash, bank_account, iban, swish_number, phone_verified_number, id_card_secret, ...rest } = u;
+  return {
+    ...rest,
+    photo_url: u.photo ? '/uploads/photos/' + u.photo : '',
+    bank_masked: maskBank(u),
+    has_bank: Boolean(maskBank(u)),
+    swish_masked: maskSwish(u.swish_number),
+    has_swish: Boolean(u.swish_number),
+    bankid_verified: Boolean(u.bankid_verified),
+    phone_verified: Boolean(u.phone_verified),
+    phone_masked: maskMobile(u.phone),
+    email_verified: Boolean(u.email_verified),
+    email_masked: maskEmail(u.email),
+    has_email: isValidEmail(u.email),
+    account_activated: Boolean(u.phone_verified || u.email_verified),
+    activation_required: ['customer', 'worker'].includes(u.role) && !u.phone_verified && !u.email_verified,
+    sms_verification_required: ['customer', 'worker'].includes(u.role) && !u.phone_verified && !u.email_verified,
+    onboarding_exempt: Boolean(u.onboarding_exempt),
+    profile_completion: profileCompletion(u),
+    needs_completion: Boolean(u.completion_requested_at) && u.status === 'pending',
+    id_card_blocked: u.id_card_status === 'blocked',
+    completion_items: safeJsonList(u.completion_items),
+    supplies_mode: normalizeSuppliesMode(u.supplies_mode),
+    supplies_fee: Math.max(0, Math.round(Number(u.supplies_fee) || 0)),
+    supplies_note: u.supplies_note || '',
+    supplies: u.role === 'worker' ? suppliesInfo(u) : null,
+  };
+}
+function auth(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.replace('Bearer ', '');
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    const user = db.prepare('SELECT * FROM users WHERE id=?').get(payload.id);
+    if (!user) return res.status(401).json({ error: 'Användaren finns inte' });
+    req.user = user;
+    next();
+  } catch { return res.status(401).json({ error: 'Ogiltig eller saknad inloggning' }); }
+}
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!roles.includes(req.user.role)) return res.status(403).json({ error: 'Du har inte behörighet för detta' });
+    next();
+  };
+}
+function validCoord(v, max) {
+  const n = Number(v);
+  return (v === '' || v === null || v === undefined || !Number.isFinite(n) || Math.abs(n) > max) ? null : n;
+}
+function signToken(user) {
+  return jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+}
+
+// ---------- Kontoaktivering med kod (e-post eller SMS) ----------
+// Kund kan inte boka och arbetare kan inte ta jobb förrän kontot aktiverats
+// med en 6-siffrig kod – via e-post (Resend/Brevo) eller SMS (Twilio/46elks).
+// Mobilnumret krävs alltid i profilen, men SMS-verifieringen kan göras
+// senare om kontot aktiverades via e-post. I testläge returneras koden som
+// testkod; med riktig leverantör skickas den endast via e-post/SMS.
+function accountActivated(user) {
+  return Boolean(user && (user.phone_verified || user.email_verified));
+}
+function smsRequired(user) {
+  return ['customer', 'worker'].includes(user?.role) && !accountActivated(user);
+}
+function requireSmsVerified(actionText) {
+  return (req, res, next) => {
+    if (smsRequired(req.user)) {
+      return res.status(403).json({
+        error: `Aktivera kontot med koden som skickades till din e-post eller mobil innan du kan ${actionText}.`,
+        code: 'ACTIVATION_REQUIRED',
+        phone_masked: maskMobile(req.user.phone),
+        email_masked: maskEmail(req.user.email),
+      });
+    }
+    next();
+  };
+}
+
+// ---------- Tvåstegsregistrering (steg 2 efter inloggning) ----------
+// Steg 1: namn, mobil, SMS-kod, lösenord, villkor. Steg 2: checklista med
+// progress % i panelen. Arbetare osynlig/kan inte ta jobb och kund kan inte
+// boka förrän obligatoriskt är klart. Befintliga konton är undantagna.
+function refreshProfileCompletion(userId) {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(userId);
+  if (!user) return { user: null, profile_completion: null };
+  const pc = profileCompletion(user);
+  if (pc.complete && !user.profile_completed_at) {
+    db.prepare("UPDATE users SET profile_completed_at=datetime('now') WHERE id=?").run(user.id);
+    notify(user.id, '🎉 Profilen är 100 % komplett!',
+      user.role === 'worker'
+        ? 'Alla obligatoriska uppgifter är klara. När admin godkänt ansökan syns du i katalogen och kan ta uppdrag.'
+        : 'Alla obligatoriska uppgifter är klara – nu kan du boka städning.');
+  } else if (!pc.complete && user.profile_completed_at && !user.onboarding_exempt) {
+    db.prepare("UPDATE users SET profile_completed_at='' WHERE id=?").run(user.id);
+  }
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(userId);
+  return { user: fresh, profile_completion: profileCompletion(fresh) };
+}
+function sendProfileReminder(user, { force = false } = {}) {
+  if (!user || !['customer', 'worker'].includes(user.role) || user.onboarding_exempt) return false;
+  const pc = profileCompletion(user);
+  if (pc.required_complete) return false;
+  if (!force && user.profile_reminder_last_at) {
+    const last = Date.parse(String(user.profile_reminder_last_at).replace(' ', 'T') + 'Z');
+    if (Number.isFinite(last) && Date.now() - last < 24 * 3600 * 1000) return false;
+  }
+  notify(user.id, `📝 Komplettera din profil (${pc.percent} % klart)`,
+    'Steg 2 återstår innan du kan ' + (user.role === 'worker' ? 'synas i katalogen och ta uppdrag' : 'boka städning') +
+    '. Saknas: ' + pc.missing_labels.join(', ') + '. Öppna din panel och följ checklistan.');
+  db.prepare("UPDATE users SET profile_reminder_last_at=datetime('now') WHERE id=?").run(user.id);
+  return true;
+}
+function processProfileReminders({ force = false } = {}) {
+  const rows = db.prepare(`SELECT * FROM users
+    WHERE role IN ('customer','worker') AND COALESCE(onboarding_exempt,0)=0`).all();
+  let sent = 0;
+  rows.forEach(u => { if (sendProfileReminder(u, { force })) sent++; });
+  return sent;
+}
+setInterval(() => { try { processProfileReminders(); } catch (e) { console.warn('Profilpåminnelser fel:', e.message); } }, 6 * 3600 * 1000).unref?.();
+function requireProfileComplete(actionText) {
+  return (req, res, next) => {
+    const pc = profileCompletion(req.user);
+    if (!pc.required_complete) {
+      return res.status(403).json({
+        error: `Komplettera din profil (steg 2, ${pc.percent} % klart) innan du kan ${actionText}. Saknas: ${pc.missing_labels.join(', ')}.`,
+        code: 'PROFILE_INCOMPLETE',
+        profile_completion: pc,
+      });
+    }
+    next();
+  };
+}
+// Godkänd + aktiverad (e-post/SMS) + steg 2 klart + ID ej spärrat = synlig/bokbar.
+function workerReady(w) {
+  return Boolean(w && w.role === 'worker' && w.status === 'approved' && accountActivated(w) &&
+    w.id_card_status !== 'blocked' && profileCompletion(w).required_complete);
+}
+
+function smsStatusPayload(user) {
+  const latest = db.prepare(
+    'SELECT * FROM sms_verifications WHERE user_id=? ORDER BY id DESC LIMIT 1').get(user.id);
+  const cooldown = smsResendCooldownSeconds();
+  let retryAfter = 0;
+  if (latest && cooldown > 0) {
+    const createdMs = Date.parse(String(latest.created_at).replace(' ', 'T') + 'Z');
+    if (Number.isFinite(createdMs)) {
+      retryAfter = Math.max(0, Math.ceil((createdMs + cooldown * 1000 - Date.now()) / 1000));
+    }
+  }
+  return {
+    required: smsRequired(user),
+    phone_verified: Boolean(user.phone_verified),
+    phone_verified_at: user.phone_verified_at || '',
+    phone_masked: maskMobile(user.phone),
+    provider: smsProvider(),
+    test_mode: smsTestMode(),
+    code_ttl_seconds: smsCodeTtlSeconds(),
+    max_attempts: smsMaxAttempts(),
+    resend_cooldown_seconds: cooldown,
+    retry_after_seconds: retryAfter,
+    latest_status: latest?.status || '',
+    expires_at: latest?.status === 'pending' ? latest.expires_at : '',
+    attempts_left: latest?.status === 'pending'
+      ? Math.max(0, latest.max_attempts - latest.attempts) : null,
+  };
+}
+async function issueSmsCode(user, { enforceCooldown = true } = {}) {
+  const phone = normalizeSwedishMobile(user.phone);
+  if (!isValidSwedishMobile(phone)) {
+    const err = new Error('Ange ett giltigt svenskt mobilnummer (07X…) för SMS-koden');
+    err.status = 400;
+    throw err;
+  }
+  const latest = db.prepare(
+    'SELECT * FROM sms_verifications WHERE user_id=? ORDER BY id DESC LIMIT 1').get(user.id);
+  const cooldown = smsResendCooldownSeconds();
+  if (enforceCooldown && latest && cooldown > 0) {
+    const createdMs = Date.parse(String(latest.created_at).replace(' ', 'T') + 'Z');
+    const retryAfter = Number.isFinite(createdMs)
+      ? Math.ceil((createdMs + cooldown * 1000 - Date.now()) / 1000) : 0;
+    if (retryAfter > 0) {
+      const err = new Error(`Vänta ${retryAfter} sekunder innan du begär en ny SMS-kod.`);
+      err.status = 429;
+      err.retry_after_seconds = retryAfter;
+      throw err;
+    }
+  }
+
+  const code = generateSmsCode();
+  const expiresAt = sqlTime(new Date(Date.now() + smsCodeTtlSeconds() * 1000));
+  db.prepare(`UPDATE sms_verifications SET status='superseded'
+    WHERE user_id=? AND status='pending'`).run(user.id);
+  const info = db.prepare(`INSERT INTO sms_verifications
+      (user_id,phone,code_hash,provider,status,attempts,max_attempts,expires_at)
+    VALUES(?,?,?,?, 'pending',0,?,?)`)
+    .run(user.id, phone, hashSmsCode(user.id, phone, code), smsProvider(),
+      smsMaxAttempts(), expiresAt);
+  try {
+    const delivery = await sendSmsCode(phone, code);
+    return {
+      sent: true,
+      provider: delivery.provider,
+      test_mode: delivery.test_mode,
+      phone_masked: maskMobile(phone),
+      expires_at: expiresAt,
+      code_ttl_seconds: smsCodeTtlSeconds(),
+      max_attempts: smsMaxAttempts(),
+      resend_cooldown_seconds: cooldown,
+      // Endast i testläge: gör det möjligt att testa utan SMS-leverantör.
+      ...(delivery.test_mode ? { test_code: code } : {}),
+    };
+  } catch (e) {
+    db.prepare("UPDATE sms_verifications SET status='failed' WHERE id=?").run(info.lastInsertRowid);
+    e.status = e.status || 502;
+    throw e;
+  }
+}
+
+function emailStatusPayload(user) {
+  const latest = db.prepare(
+    'SELECT * FROM email_verifications WHERE user_id=? ORDER BY id DESC LIMIT 1').get(user.id);
+  const cooldown = emailResendCooldownSeconds();
+  let retryAfter = 0;
+  if (latest && cooldown > 0) {
+    const createdMs = Date.parse(String(latest.created_at).replace(' ', 'T') + 'Z');
+    if (Number.isFinite(createdMs)) {
+      retryAfter = Math.max(0, Math.ceil((createdMs + cooldown * 1000 - Date.now()) / 1000));
+    }
+  }
+  return {
+    required: smsRequired(user),
+    email_verified: Boolean(user.email_verified),
+    email_verified_at: user.email_verified_at || '',
+    email_masked: maskEmail(user.email),
+    has_email: isValidEmail(user.email),
+    account_activated: accountActivated(user),
+    provider: emailProvider(),
+    test_mode: emailTestMode(),
+    code_ttl_seconds: emailCodeTtlSeconds(),
+    max_attempts: emailMaxAttempts(),
+    resend_cooldown_seconds: cooldown,
+    retry_after_seconds: retryAfter,
+    latest_status: latest?.status || '',
+    expires_at: latest?.status === 'pending' ? latest.expires_at : '',
+    attempts_left: latest?.status === 'pending'
+      ? Math.max(0, latest.max_attempts - latest.attempts) : null,
+  };
+}
+async function issueEmailCode(user, { enforceCooldown = true } = {}) {
+  const email = normalizeEmail(user.email);
+  if (!isValidEmail(email)) {
+    const err = new Error('Ange en riktig e-postadress för e-postkoden (eller aktivera med SMS-kod i stället)');
+    err.status = 400;
+    throw err;
+  }
+  const latest = db.prepare(
+    'SELECT * FROM email_verifications WHERE user_id=? ORDER BY id DESC LIMIT 1').get(user.id);
+  const cooldown = emailResendCooldownSeconds();
+  if (enforceCooldown && latest && cooldown > 0) {
+    const createdMs = Date.parse(String(latest.created_at).replace(' ', 'T') + 'Z');
+    const retryAfter = Number.isFinite(createdMs)
+      ? Math.ceil((createdMs + cooldown * 1000 - Date.now()) / 1000) : 0;
+    if (retryAfter > 0) {
+      const err = new Error(`Vänta ${retryAfter} sekunder innan du begär en ny e-postkod.`);
+      err.status = 429;
+      err.retry_after_seconds = retryAfter;
+      throw err;
+    }
+  }
+
+  const code = generateEmailCode();
+  const expiresAt = sqlTime(new Date(Date.now() + emailCodeTtlSeconds() * 1000));
+  db.prepare(`UPDATE email_verifications SET status='superseded'
+    WHERE user_id=? AND status='pending'`).run(user.id);
+  const info = db.prepare(`INSERT INTO email_verifications
+      (user_id,email,code_hash,provider,status,attempts,max_attempts,expires_at)
+    VALUES(?,?,?,?, 'pending',0,?,?)`)
+    .run(user.id, email, hashEmailCode(user.id, email, code), emailProvider(),
+      emailMaxAttempts(), expiresAt);
+  try {
+    const delivery = await sendEmailCode(email, code, user.name);
+    return {
+      sent: true,
+      provider: delivery.provider,
+      test_mode: delivery.test_mode,
+      email_masked: maskEmail(email),
+      expires_at: expiresAt,
+      code_ttl_seconds: emailCodeTtlSeconds(),
+      max_attempts: emailMaxAttempts(),
+      resend_cooldown_seconds: cooldown,
+      // Endast i testläge: gör det möjligt att testa utan e-postleverantör.
+      ...(delivery.test_mode ? { test_code: code } : {}),
+    };
+  } catch (e) {
+    db.prepare("UPDATE email_verifications SET status='failed' WHERE id=?").run(info.lastInsertRowid);
+    e.status = e.status || 502;
+    throw e;
+  }
+}
+
+app.post('/api/auth/register', async (req, res) => {
+  const b = req.body || {};
+  const { name, password, role, phone } = b;
+  // Steg 1 är enkelt: namn, mobil, lösenord och villkor (+ aktiveringskod
+  // direkt efteråt, via e-post eller SMS). Mobilnumret krävs alltid i
+  // profilen; SMS-verifieringen kan göras senare om kontot aktiveras via
+  // e-post. Utan e-post loggar man in med mobilnumret och aktiverar via SMS.
+  // Allt annat (bild, CV, adress, betalning, BankID …) är steg 2 i panelen.
+  const email = normalizeEmail(b.email);
+  const activationMethod = ['email', 'sms'].includes(b.activation_method)
+    ? b.activation_method : (email ? 'email' : 'sms');
+  if (!name || !String(name).trim() || !password) return res.status(400).json({ error: 'Namn och lösenord krävs' });
+  if (email && !isValidEmail(email)) return res.status(400).json({ error: 'E-postadressen verkar felaktig' });
+  if (activationMethod === 'email' && !isValidEmail(email))
+    return res.status(400).json({ error: 'Ange en riktig e-postadress för e-postaktivering, eller välj SMS-kod i stället' });
+  if (!['customer', 'worker'].includes(role)) return res.status(400).json({ error: 'Rollen måste vara kund eller arbetare' });
+  if (password.length < 6) return res.status(400).json({ error: 'Lösenordet måste vara minst 6 tecken' });
+  if (b.accept_terms !== true)
+    return res.status(400).json({ error: 'Du måste godkänna användarvillkoren (bokningar via Dclean i 12 månader) för att skapa konto' });
+  if (detectContactInfo(b.bio) || detectContactInfo(b.supplies_note ?? b.suppliesNote))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  if (!isValidSwedishMobile(phone))
+    return res.status(400).json({ error: 'Mobilnummer krävs i profilen och ska vara ett svenskt nummer (07X…)' });
+  if (b.swish_number && !isValidSwishNumber(b.swish_number))
+    return res.status(400).json({ error: 'Swish-numret ska vara ett svenskt mobilnummer (07X…)' });
+  const normalizedPhone = normalizeSwedishMobile(phone);
+  const accountEmail = email || `${normalizedPhone}@dclean.local`;
+  const exists = db.prepare('SELECT id FROM users WHERE email=?').get(accountEmail);
+  if (exists) return res.status(409).json({ error: 'E-postadressen används redan' });
+  const phoneTaken = db.prepare("SELECT phone FROM users WHERE role IN ('customer','worker')").all()
+    .some(u => normalizeSwedishMobile(u.phone) === normalizedPhone);
+  if (phoneTaken) return res.status(409).json({ error: 'Mobilnumret används redan – logga in med mobilnummer och lösenord i stället' });
+  // Arbetare måste godkännas av admin innan kontot blir aktivt.
+  const status = role === 'worker' ? 'pending' : 'approved';
+  const info = db.prepare(`INSERT INTO users(name,email,password_hash,role,status,phone,address,bio,
+      city,postal_code,area,experience_years,languages,skills,hourly_rate)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(String(name).trim(), accountEmail, bcrypt.hashSync(password, 10), role, status, normalizedPhone,
+      b.address || '', b.bio || '', b.city || '', b.postal_code || '', b.area || b.city || '',
+      Number(b.experience_years) || 0, b.languages || '', b.skills || '',
+      Math.max(0, Math.min(2000, Number(b.hourly_rate) || 0)));
+  if (role === 'worker') {
+    const sup = parseSuppliesInput(b);
+    db.prepare('UPDATE users SET supplies_mode=?, supplies_fee=?, supplies_note=? WHERE id=?')
+      .run(sup.supplies_mode, sup.supplies_fee, sup.supplies_note, info.lastInsertRowid);
+  }
+  if (b.headline || b.lat !== undefined || b.lng !== undefined) {
+    db.prepare('UPDATE users SET headline=?, lat=?, lng=? WHERE id=?')
+      .run(String(b.headline || '').slice(0, 120), validCoord(b.lat, 90), validCoord(b.lng, 180), info.lastInsertRowid);
+  }
+  if (b.swish_number) {
+    db.prepare('UPDATE users SET swish_number=? WHERE id=?')
+      .run(normalizeSwishNumber(b.swish_number), info.lastInsertRowid);
+  }
+  if (b.bank_holder || b.bank_clearing || b.bank_account || b.iban) {
+    db.prepare('UPDATE users SET bank_holder=?, bank_clearing=?, bank_account=?, iban=? WHERE id=?')
+      .run(b.bank_holder || '', String(b.bank_clearing || '').replace(/\D/g, ''),
+        String(b.bank_account || '').replace(/\D/g, ''), String(b.iban || '').replace(/\s/g, '').toUpperCase(),
+        info.lastInsertRowid);
+  }
+  db.prepare("UPDATE users SET terms_accepted_at=datetime('now'), terms_version=? WHERE id=?")
+    .run(TERMS_VERSION, info.lastInsertRowid);
+  // Unikt Dclean-ID direkt vid registrering (visas på ID-kortet och i bokningar).
+  if (role === 'worker') assignWorkerCode(info.lastInsertRowid);
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(info.lastInsertRowid);
+  mirrorUser(user);
+  if (role === 'worker') {
+    const pcAtRegister = profileCompletion(user);
+    db.prepare("SELECT id FROM users WHERE role='admin'").all()
+      .forEach(a => notify(a.id, 'Ny arbetareansökan',
+        `${name} har registrerat sig (steg 1 klart, profil ${pcAtRegister.percent} % komplett) och väntar på godkännande.`));
+  }
+  let smsVerification = null;
+  let emailVerification = null;
+  try {
+    if (activationMethod === 'email') {
+      emailVerification = { required: true, ...(await issueEmailCode(user, { enforceCooldown: false })) };
+    } else {
+      smsVerification = { required: true, ...(await issueSmsCode(user, { enforceCooldown: false })) };
+    }
+  } catch (e) {
+    // Kontot finns, men det är inte aktiverat. Användaren kan begära en ny
+    // kod (e-post eller SMS) direkt i appen när leverantören rättats.
+    console.warn('Aktiveringskod kunde inte skickas vid registrering:', e.message);
+    if (activationMethod === 'email') {
+      emailVerification = {
+        required: true, sent: false, provider: emailProvider(), test_mode: emailTestMode(),
+        email_masked: maskEmail(user.email), error: e.message,
+      };
+    } else {
+      smsVerification = {
+        required: true, sent: false, provider: smsProvider(), test_mode: smsTestMode(),
+        phone_masked: maskMobile(user.phone), error: e.message,
+      };
+    }
+  }
+  sendProfileReminder(user, { force: true });
+  const freshUser = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  res.status(201).json({
+    token: signToken(freshUser), user: publicUser(freshUser),
+    activation_method: activationMethod,
+    sms_verification: smsVerification || smsStatusPayload(freshUser),
+    email_verification: emailVerification || emailStatusPayload(freshUser),
+    profile_completion: profileCompletion(freshUser),
+    onboarding: { step: 1, next_step: 'activation_and_profile',
+      message: activationMethod === 'email'
+        ? 'Steg 1 klart. Bekräfta koden som skickades till din e-post och komplettera sedan profilen (steg 2) i din panel. Mobilnumret kan SMS-verifieras senare.'
+        : 'Steg 1 klart. Bekräfta SMS-koden och komplettera sedan profilen (steg 2) i din panel.' },
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { email, identifier, password } = req.body || {};
+  const id = String(identifier || email || '').trim();
+  let user = db.prepare('SELECT * FROM users WHERE email=? OR username=?')
+    .get(id.toLowerCase(), id);
+  if (!user && isValidSwedishMobile(id)) {
+    const normalized = normalizeSwedishMobile(id);
+    const matches = db.prepare("SELECT * FROM users WHERE role IN ('customer','worker')").all()
+      .filter(u => normalizeSwedishMobile(u.phone) === normalized);
+    if (matches.length === 1) user = matches[0];
+  }
+  if (!user || !bcrypt.compareSync(password || '', user.password_hash))
+    return res.status(401).json({ error: 'Fel mobilnummer/e-post/användarnamn eller lösenord' });
+  sendProfileReminder(user); // påminnelse tills steg 2 är klart (max 1/dygn)
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  res.json({ token: signToken(fresh), user: publicUser(fresh),
+    profile_completion: profileCompletion(fresh) });
+});
+
+app.get('/api/me', auth, (req, res) => res.json({ user: publicUser(req.user),
+  profile_completion: profileCompletion(req.user) }));
+// Steg 2-checklista med progress % för panelen.
+app.get('/api/me/profile-completion', auth, (req, res) => {
+  const { user, profile_completion } = refreshProfileCompletion(req.user.id);
+  res.json({ profile_completion, user: publicUser(user) });
+});
+
+// SMS-aktivering: status, skicka/skicka om kod och verifiera kod.
+app.get('/api/auth/sms/status', auth, (req, res) => {
+  res.json({ sms_verification: smsStatusPayload(req.user), user: publicUser(req.user) });
+});
+app.post('/api/auth/sms/send', auth, async (req, res) => {
+  if (!['customer', 'worker'].includes(req.user.role))
+    return res.status(400).json({ error: 'SMS-aktivering gäller kund- och arbetarkonton' });
+  let user = req.user;
+  const requestedPhone = req.body?.phone;
+  if (requestedPhone !== undefined) {
+    if (!isValidSwedishMobile(requestedPhone))
+      return res.status(400).json({ error: 'Ange ett giltigt svenskt mobilnummer (07X…)' });
+    const normalized = normalizeSwedishMobile(requestedPhone);
+    if (normalized !== normalizeSwedishMobile(user.phone)) {
+      db.prepare(`UPDATE users SET phone=?, phone_verified=0,
+        phone_verified_at='', phone_verified_number='' WHERE id=?`).run(normalized, user.id);
+      user = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+    }
+  }
+  if (user.phone_verified && normalizeSwedishMobile(user.phone) === normalizeSwedishMobile(user.phone_verified_number || user.phone)) {
+    return res.json({ sms_verification: smsStatusPayload(user), user: publicUser(user) });
+  }
+  try {
+    const smsVerification = { required: true, ...(await issueSmsCode(user)) };
+    res.status(201).json({ sms_verification: smsVerification, user: publicUser(user) });
+  } catch (e) {
+    res.status(e.status || 502).json({
+      error: e.message,
+      code: e.status === 429 ? 'SMS_RESEND_COOLDOWN' : 'SMS_SEND_FAILED',
+      retry_after_seconds: e.retry_after_seconds || 0,
+      sms_verification: smsStatusPayload(user),
+    });
+  }
+});
+app.post('/api/auth/sms/verify', auth, (req, res) => {
+  if (!['customer', 'worker'].includes(req.user.role))
+    return res.status(400).json({ error: 'SMS-aktivering gäller kund- och arbetarkonton' });
+  if (req.user.phone_verified)
+    return res.json({ verified: true, sms_verification: smsStatusPayload(req.user), user: publicUser(req.user) });
+  const code = String(req.body?.code || '').replace(/\s/g, '');
+  if (!/^\d{6}$/.test(code))
+    return res.status(400).json({ error: 'SMS-koden ska bestå av 6 siffror', code: 'SMS_CODE_INVALID_FORMAT' });
+  const row = db.prepare(`SELECT * FROM sms_verifications
+    WHERE user_id=? AND status='pending' ORDER BY id DESC LIMIT 1`).get(req.user.id);
+  if (!row) {
+    return res.status(400).json({
+      error: 'Ingen aktiv SMS-kod finns. Begär en ny kod.',
+      code: 'SMS_CODE_NOT_FOUND', sms_verification: smsStatusPayload(req.user),
+    });
+  }
+  if (Date.parse(String(row.expires_at).replace(' ', 'T') + 'Z') <= Date.now()) {
+    db.prepare("UPDATE sms_verifications SET status='expired' WHERE id=?").run(row.id);
+    return res.status(400).json({
+      error: 'SMS-koden har gått ut. Begär en ny kod.',
+      code: 'SMS_CODE_EXPIRED', sms_verification: smsStatusPayload(req.user),
+    });
+  }
+  if (!smsCodeMatches(req.user.id, row.phone, code, row.code_hash)) {
+    const attempts = row.attempts + 1;
+    const locked = attempts >= row.max_attempts;
+    db.prepare('UPDATE sms_verifications SET attempts=?, status=? WHERE id=?')
+      .run(attempts, locked ? 'locked' : 'pending', row.id);
+    return res.status(400).json({
+      error: locked
+        ? 'För många felaktiga försök. Begär en ny SMS-kod.'
+        : `Fel SMS-kod. ${row.max_attempts - attempts} försök kvar.`,
+      code: locked ? 'SMS_CODE_LOCKED' : 'SMS_CODE_INCORRECT',
+      attempts_left: Math.max(0, row.max_attempts - attempts),
+      sms_verification: smsStatusPayload(req.user),
+    });
+  }
+  db.prepare(`UPDATE sms_verifications SET status='verified', verified_at=datetime('now')
+    WHERE id=?`).run(row.id);
+  db.prepare(`UPDATE users SET phone=?, phone_verified=1,
+    phone_verified_at=datetime('now'), phone_verified_number=? WHERE id=?`)
+    .run(row.phone, row.phone, req.user.id);
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  mirrorUser(user);
+  const pcAfterSms = profileCompletion(user);
+  notify(user.id, 'Mobilnumret är verifierat ✅',
+    pcAfterSms.required_complete
+      ? (user.role === 'worker'
+        ? 'Steg 1 och 2 är klara. När admin godkänt ansökan kan du ta uppdrag.'
+        : 'Steg 1 och 2 är klara – du kan nu boka städning.')
+      : `Steg 1 är klart. Komplettera profilen (steg 2, ${pcAfterSms.percent} % klart) innan du kan ` +
+        (user.role === 'worker' ? 'synas i katalogen och ta uppdrag. Saknas: ' : 'boka städning. Saknas: ') +
+        pcAfterSms.missing_labels.join(', ') + '.');
+  if (!pcAfterSms.required_complete)
+    db.prepare("UPDATE users SET profile_reminder_last_at=datetime('now') WHERE id=?").run(user.id);
+  const freshAfterSms = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  res.json({ verified: true, sms_verification: smsStatusPayload(freshAfterSms),
+    user: publicUser(freshAfterSms), profile_completion: profileCompletion(freshAfterSms) });
+});
+
+// E-postaktivering: alternativ till SMS. Status, skicka/skicka om kod och
+// verifiera kod. Mobilnumret krävs kvar i profilen; SMS kan verifieras
+// senare även efter e-postaktivering (och tvärtom).
+app.get('/api/auth/email/status', auth, (req, res) => {
+  res.json({ email_verification: emailStatusPayload(req.user), user: publicUser(req.user) });
+});
+app.post('/api/auth/email/send', auth, async (req, res) => {
+  if (!['customer', 'worker'].includes(req.user.role))
+    return res.status(400).json({ error: 'E-postaktivering gäller kund- och arbetarkonton' });
+  let user = req.user;
+  const requestedEmail = req.body?.email;
+  if (requestedEmail !== undefined) {
+    if (!isValidEmail(requestedEmail))
+      return res.status(400).json({ error: 'Ange en riktig e-postadress för e-postkoden' });
+    const normalized = normalizeEmail(requestedEmail);
+    if (normalized !== normalizeEmail(user.email)) {
+      const taken = db.prepare('SELECT id FROM users WHERE email=? AND id<>?').get(normalized, user.id);
+      if (taken) return res.status(409).json({ error: 'E-postadressen används redan av ett annat konto' });
+      db.prepare(`UPDATE users SET email=?, email_verified=0,
+        email_verified_at='', email_verified_address='' WHERE id=?`).run(normalized, user.id);
+      db.prepare(`UPDATE email_verifications SET status='superseded'
+        WHERE user_id=? AND status='pending'`).run(user.id);
+      user = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+    }
+  }
+  if (user.email_verified && normalizeEmail(user.email) === normalizeEmail(user.email_verified_address || user.email)) {
+    return res.json({ email_verification: emailStatusPayload(user), user: publicUser(user) });
+  }
+  try {
+    const emailVerification = { required: smsRequired(user), ...(await issueEmailCode(user)) };
+    res.status(201).json({ email_verification: emailVerification, user: publicUser(user) });
+  } catch (e) {
+    res.status(e.status || 502).json({
+      error: e.message,
+      code: e.status === 429 ? 'EMAIL_RESEND_COOLDOWN' : 'EMAIL_SEND_FAILED',
+      retry_after_seconds: e.retry_after_seconds || 0,
+      email_verification: emailStatusPayload(user),
+    });
+  }
+});
+app.post('/api/auth/email/verify', auth, (req, res) => {
+  if (!['customer', 'worker'].includes(req.user.role))
+    return res.status(400).json({ error: 'E-postaktivering gäller kund- och arbetarkonton' });
+  if (req.user.email_verified)
+    return res.json({ verified: true, email_verification: emailStatusPayload(req.user), user: publicUser(req.user) });
+  const code = String(req.body?.code || '').replace(/\s/g, '');
+  if (!/^\d{6}$/.test(code))
+    return res.status(400).json({ error: 'E-postkoden ska bestå av 6 siffror', code: 'EMAIL_CODE_INVALID_FORMAT' });
+  const row = db.prepare(`SELECT * FROM email_verifications
+    WHERE user_id=? AND status='pending' ORDER BY id DESC LIMIT 1`).get(req.user.id);
+  if (!row) {
+    return res.status(400).json({
+      error: 'Ingen aktiv e-postkod finns. Begär en ny kod.',
+      code: 'EMAIL_CODE_NOT_FOUND', email_verification: emailStatusPayload(req.user),
+    });
+  }
+  if (Date.parse(String(row.expires_at).replace(' ', 'T') + 'Z') <= Date.now()) {
+    db.prepare("UPDATE email_verifications SET status='expired' WHERE id=?").run(row.id);
+    return res.status(400).json({
+      error: 'E-postkoden har gått ut. Begär en ny kod.',
+      code: 'EMAIL_CODE_EXPIRED', email_verification: emailStatusPayload(req.user),
+    });
+  }
+  if (!emailCodeMatches(req.user.id, row.email, code, row.code_hash)) {
+    const attempts = row.attempts + 1;
+    const locked = attempts >= row.max_attempts;
+    db.prepare('UPDATE email_verifications SET attempts=?, status=? WHERE id=?')
+      .run(attempts, locked ? 'locked' : 'pending', row.id);
+    return res.status(400).json({
+      error: locked
+        ? 'För många felaktiga försök. Begär en ny e-postkod.'
+        : `Fel e-postkod. ${row.max_attempts - attempts} försök kvar.`,
+      code: locked ? 'EMAIL_CODE_LOCKED' : 'EMAIL_CODE_INCORRECT',
+      attempts_left: Math.max(0, row.max_attempts - attempts),
+      email_verification: emailStatusPayload(req.user),
+    });
+  }
+  db.prepare(`UPDATE email_verifications SET status='verified', verified_at=datetime('now')
+    WHERE id=?`).run(row.id);
+  db.prepare(`UPDATE users SET email=?, email_verified=1,
+    email_verified_at=datetime('now'), email_verified_address=? WHERE id=?`)
+    .run(row.email, row.email, req.user.id);
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  mirrorUser(user);
+  const pcAfterEmail = profileCompletion(user);
+  notify(user.id, 'Kontot är aktiverat via e-post ✅',
+    pcAfterEmail.required_complete
+      ? (user.role === 'worker'
+        ? 'Steg 1 och 2 är klara. När admin godkänt ansökan kan du ta uppdrag. Mobilnumret kan SMS-verifieras senare i profilen.'
+        : 'Steg 1 och 2 är klara – du kan nu boka städning. Mobilnumret kan SMS-verifieras senare i profilen.')
+      : `Steg 1 är klart. Komplettera profilen (steg 2, ${pcAfterEmail.percent} % klart) innan du kan ` +
+        (user.role === 'worker' ? 'synas i katalogen och ta uppdrag. Saknas: ' : 'boka städning. Saknas: ') +
+        pcAfterEmail.missing_labels.join(', ') + '.');
+  if (!pcAfterEmail.required_complete)
+    db.prepare("UPDATE users SET profile_reminder_last_at=datetime('now') WHERE id=?").run(user.id);
+  const freshAfterEmail = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  res.json({ verified: true, email_verification: emailStatusPayload(freshAfterEmail),
+    user: publicUser(freshAfterEmail), profile_completion: profileCompletion(freshAfterEmail) });
+});
+
+app.put('/api/me', auth, (req, res) => {
+  const b = req.body || {};
+  const u = req.user;
+  if (b.bio !== undefined && contactViolation(u.id, 'bio', b.bio))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  if ((b.supplies_note !== undefined || b.suppliesNote !== undefined) &&
+      contactViolation(u.id, 'supplies_note', b.supplies_note ?? b.suppliesNote))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  let phone = u.phone;
+  let phoneChanged = false;
+  if (b.phone !== undefined && ['customer', 'worker'].includes(u.role)) {
+    if (!isValidSwedishMobile(b.phone))
+      return res.status(400).json({ error: 'Mobilnummer krävs och ska vara ett svenskt nummer (07X…)' });
+    phone = normalizeSwedishMobile(b.phone);
+    phoneChanged = phone !== normalizeSwedishMobile(u.phone);
+  } else if (b.phone !== undefined) {
+    phone = b.phone;
+  }
+  const pick = (k) => (b[k] !== undefined ? b[k] : u[k]);
+  db.prepare(`UPDATE users SET name=?, phone=?, address=?, bio=?, city=?, postal_code=?, area=?,
+      experience_years=?, languages=?, skills=?, hourly_rate=?, headline=?, lat=?, lng=? WHERE id=?`)
+    .run(pick('name'), phone, pick('address'), pick('bio'), pick('city'), pick('postal_code'),
+      pick('area'), Number(pick('experience_years')) || 0, pick('languages'), pick('skills'),
+      Math.max(0, Math.min(2000, Number(pick('hourly_rate')) || 0)),
+      String(pick('headline') || '').slice(0, 120),
+      b.lat !== undefined ? validCoord(b.lat, 90) : u.lat,
+      b.lng !== undefined ? validCoord(b.lng, 180) : u.lng, u.id);
+  if (phoneChanged) {
+    db.prepare(`UPDATE users SET phone_verified=0, phone_verified_at='',
+      phone_verified_number='' WHERE id=?`).run(u.id);
+    db.prepare(`UPDATE sms_verifications SET status='superseded'
+      WHERE user_id=? AND status='pending'`).run(u.id);
+  }
+  if (b.email !== undefined && ['customer', 'worker'].includes(u.role)) {
+    if (!isValidEmail(b.email))
+      return res.status(400).json({ error: 'Ange en riktig e-postadress' });
+    const newEmail = normalizeEmail(b.email);
+    if (newEmail !== normalizeEmail(u.email)) {
+      const taken = db.prepare('SELECT id FROM users WHERE email=? AND id<>?').get(newEmail, u.id);
+      if (taken) return res.status(409).json({ error: 'E-postadressen används redan av ett annat konto' });
+      db.prepare(`UPDATE users SET email=?, email_verified=0,
+        email_verified_at='', email_verified_address='' WHERE id=?`).run(newEmail, u.id);
+      db.prepare(`UPDATE email_verifications SET status='superseded'
+        WHERE user_id=? AND status='pending'`).run(u.id);
+    }
+  }
+  if (['bank_holder', 'bank_clearing', 'bank_account', 'iban'].some(k => b[k] !== undefined)) {
+    const clearing = String(b.bank_clearing ?? u.bank_clearing ?? '').replace(/\D/g, '');
+    const account = String(b.bank_account ?? u.bank_account ?? '').replace(/\D/g, '');
+    const iban = String(b.iban ?? u.iban ?? '').replace(/\s/g, '').toUpperCase();
+    if (clearing && !/^\d{4,5}$/.test(clearing)) return res.status(400).json({ error: 'Clearingnumret ska vara 4–5 siffror' });
+    if (account && !/^\d{5,15}$/.test(account)) return res.status(400).json({ error: 'Kontonumret verkar felaktigt' });
+    if (iban && !/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return res.status(400).json({ error: 'IBAN verkar felaktigt' });
+    db.prepare('UPDATE users SET bank_holder=?, bank_clearing=?, bank_account=?, iban=? WHERE id=?')
+      .run(b.bank_holder ?? u.bank_holder ?? '', clearing, account, iban, u.id);
+  }
+  if (u.role === 'worker' && ['supplies_mode','suppliesMode','supplies_fee','suppliesFee','supplies_note','suppliesNote']
+      .some(k => b[k] !== undefined)) {
+    const sup = parseSuppliesInput(b, u);
+    db.prepare('UPDATE users SET supplies_mode=?, supplies_fee=?, supplies_note=? WHERE id=?')
+      .run(sup.supplies_mode, sup.supplies_fee, sup.supplies_note, u.id);
+  }
+  if (b.swish_number !== undefined) {
+    if (b.swish_number && !isValidSwishNumber(b.swish_number))
+      return res.status(400).json({ error: 'Swish-numret ska vara ett svenskt mobilnummer (07X…)' });
+    db.prepare('UPDATE users SET swish_number=? WHERE id=?')
+      .run(b.swish_number ? normalizeSwishNumber(b.swish_number) : '', u.id);
+  }
+  const { user: updated, profile_completion } = refreshProfileCompletion(u.id);
+  mirrorUser(updated);
+  res.json({ user: publicUser(updated), sms_verification: smsStatusPayload(updated),
+    email_verification: emailStatusPayload(updated), profile_completion });
+});
+
+// ---------- Mobilt BankID (testläge) ----------
+// Inga personnummer eller BankID-koder tas emot eller lagras.
+app.post('/api/identity/bankid/start', auth, (req, res) => {
+  if (req.body && (req.body.personnummer || req.body.personal_number || req.body.code))
+    return res.status(400).json({ error: 'Skicka aldrig personnummer eller BankID-kod hit. Signering sker i BankID-appen.' });
+  if (!bankIdTestMode())
+    return res.status(501).json({ error: 'Riktig BankID-koppling kräver leverantör (t.ex. Criipto/Signicat) – se README.' });
+  const session = startBankIdSession(req.user.id);
+  db.prepare('INSERT INTO identity_verifications(user_id,provider,status,reference) VALUES(?,?,?,?)')
+    .run(req.user.id, session.provider, 'pending', session.reference);
+  res.status(201).json(session);
+});
+app.post('/api/identity/bankid/complete', auth, (req, res) => {
+  if (!bankIdTestMode())
+    return res.status(501).json({ error: 'Simulering avstängd: riktig BankID-verifiering sker via leverantör.' });
+  const { reference, simulated } = req.body || {};
+  if (!simulated) return res.status(400).json({ error: 'Bekräfta den simulerade BankID-signeringen.' });
+  const row = db.prepare('SELECT * FROM identity_verifications WHERE reference=? AND user_id=? AND status=?')
+    .get(reference || '', req.user.id, 'pending');
+  if (!row) return res.status(404).json({ error: 'BankID-sessionen hittades inte eller är redan klar' });
+  db.prepare("UPDATE identity_verifications SET status='completed', completed_at=datetime('now') WHERE id=?").run(row.id);
+  db.prepare("UPDATE users SET bankid_verified=1, bankid_verified_at=datetime('now') WHERE id=?").run(req.user.id);
+  const { user, profile_completion } = refreshProfileCompletion(req.user.id);
+  mirrorUser(user);
+  res.json({ verified: true, test_mode: true, user: publicUser(user), profile_completion });
+});
+app.get('/api/identity/status', auth, (req, res) => {
+  res.json({
+    bankid_verified: Boolean(req.user.bankid_verified),
+    bankid_verified_at: req.user.bankid_verified_at || '',
+    test_mode: bankIdTestMode(),
+  });
+});
+
+// ---------- Arbetar-ID & digitalt ID-kort ----------
+// Varje arbetare har ett unikt Dclean-ID (DC-ÅÅÅÅ-XXXX). ID-kortet i
+// arbetarpanelen visar foto, namn, ID och en QR-kod med en roterande
+// 6-siffrig engångskod (byter var 30:e sekund) – en skärmdump kan därför
+// inte återanvändas av en ersättare. Kunden verifierar vid dörren.
+const ID_CODE_STEP_MS = 30 * 1000;
+function idOneTimeCode(worker, atMs = Date.now()) {
+  const step = Math.floor(atMs / ID_CODE_STEP_MS);
+  const mac = crypto.createHmac('sha256', worker.id_card_secret || '')
+    .update(`${worker.worker_code}:${step}`).digest();
+  const num = mac.readUInt32BE(0) % 1000000;
+  return String(num).padStart(6, '0');
+}
+function idCodeValid(worker, code) {
+  const clean = String(code || '').replace(/\D/g, '');
+  if (!/^\d{6}$/.test(clean) || !worker.id_card_secret) return false;
+  // Tillåt föregående/nästa tidsfönster för klockskillnader.
+  return [-1, 0, 1].some(off => {
+    const expected = idOneTimeCode(worker, Date.now() + off * ID_CODE_STEP_MS);
+    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(clean));
+  });
+}
+function idCardPayload(worker) {
+  const code = idOneTimeCode(worker);
+  return {
+    worker_code: worker.worker_code,
+    name: worker.name,
+    photo_url: worker.photo ? '/uploads/photos/' + worker.photo : '',
+    status: worker.status,
+    id_card_status: worker.id_card_status || 'active',
+    id_card_blocked: worker.id_card_status === 'blocked',
+    block_reason: worker.id_card_status === 'blocked' ? (worker.id_card_block_reason || '') : '',
+    issued_at: worker.worker_code_issued_at || '',
+    bankid_verified: Boolean(worker.bankid_verified),
+    phone_verified: Boolean(worker.phone_verified),
+    rating_avg: worker.rating_avg, rating_count: worker.rating_count,
+    area: worker.area || worker.city || '',
+    one_time_code: worker.id_card_status === 'blocked' ? '' : code,
+    code_expires_in_seconds: Math.ceil((ID_CODE_STEP_MS - (Date.now() % ID_CODE_STEP_MS)) / 1000),
+    qr_payload: worker.id_card_status === 'blocked' ? ''
+      : `DCLEAN-ID|${worker.worker_code}|${code}`,
+  };
+}
+app.get('/api/worker/id-card', auth, requireRole('worker'), (req, res) => {
+  assignWorkerCode(req.user.id);
+  const worker = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  res.json({ id_card: idCardPayload(worker) });
+});
+
+// ---------- Tjänster & arbetare (publikt) ----------
+app.get('/api/services', (req, res) => {
+  res.json(db.prepare('SELECT * FROM services WHERE active=1 ORDER BY id').all());
+});
+// Arbetarkatalog : profiler med betyg, pris, avstånd och badges.
+// Kontaktuppgifter (e-post/telefon/exakt adress) visas aldrig publikt.
+function workerCard(w, customerPos, favoriteIds) {
+  const suggestion = suggestPrice(w);
+  const from = typeof customerPos === 'string' ? { postal_code: customerPos } : (customerPos || {});
+  const dist = distanceBetween(from, w);
+  const gallery = db.prepare('SELECT filename, caption FROM worker_gallery WHERE user_id=? ORDER BY id DESC').all(w.id);
+  const card = {
+    id: w.id, name: w.name, worker_code: w.worker_code || '', bio: w.bio, city: w.city, postal_code: w.postal_code, area: w.area,
+    bankid_verified: Boolean(w.bankid_verified),
+    experience_years: w.experience_years, languages: w.languages, skills: w.skills,
+    hourly_rate: effectiveRate(w, null), suggested_rate: suggestion.suggested_rate,
+    available: w.available, rating_avg: w.rating_avg, rating_count: w.rating_count,
+    phone_verified: Boolean(w.phone_verified),
+    completed_jobs: w.completed_jobs || 0,
+    level: workerLevel(w),
+    headline: w.headline || '',
+    supplies_mode: normalizeSuppliesMode(w.supplies_mode),
+    supplies_fee: suppliesInfo(w).fee,
+    supplies_note: w.supplies_note || '',
+    supplies: suppliesInfo(w),
+    lat: approxCoord(w.lat), lng: approxCoord(w.lng),
+    distance_km: dist.km, distance_source: dist.source,
+    gallery_count: gallery.length,
+    cover_url: gallery[0] ? '/uploads/gallery/' + gallery[0].filename : '',
+    is_favorite: favoriteIds ? favoriteIds.has(w.id) : false,
+    photo_url: w.photo ? '/uploads/photos/' + w.photo : '',
+  };
+  card.badges = badgesFor({ ...w, completed_jobs: card.completed_jobs });
+  return card;
+}
+const workerSelect = `SELECT u.*,
+  (SELECT COUNT(*) FROM bookings b WHERE b.worker_id=u.id AND b.status IN ('completed','reviewed')) AS completed_jobs
+  FROM users u WHERE u.role='worker' AND u.status='approved' AND (u.phone_verified=1 OR u.email_verified=1) AND COALESCE(u.id_card_status,'active')<>'blocked'`;
+function favoriteIdsFor(req) {
+  const header = req.headers.authorization || '';
+  try {
+    const payload = jwt.verify(header.replace('Bearer ', ''), JWT_SECRET);
+    return new Set(db.prepare('SELECT worker_id FROM favorites WHERE customer_id=?').all(payload.id).map(r => r.worker_id));
+  } catch { return new Set(); }
+}
+app.get('/api/workers', (req, res) => {
+  const { postal, sort, q } = req.query;
+  const customerPos = { postal_code: postal, lat: validCoord(req.query.lat, 90), lng: validCoord(req.query.lng, 180) };
+  let rows = db.prepare(workerSelect).all().filter(workerReady);
+  if (q) {
+    const needle = String(q).toLowerCase();
+    rows = rows.filter(w => [w.name, w.city, w.area, w.skills, w.languages, w.bio, w.supplies_note,
+      SUPPLIES_MODES[normalizeSuppliesMode(w.supplies_mode)]]
+      .join(' ').toLowerCase().includes(needle));
+  }
+  if (['worker', 'customer'].includes(req.query.supplies))
+    rows = rows.filter(w => suppliesCompatible(w, req.query.supplies));
+  const favs = favoriteIdsFor(req);
+  let cards = rows.map(w => workerCard(w, customerPos, favs));
+  // Guld syns först som standard; vid avstånd/pris styr kundens val,
+  // med nivån som skiljedomare vid lika värden.
+  if (sort === 'price') cards.sort((a, b) => a.hourly_rate - b.hourly_rate || b.level.rank - a.level.rank);
+  else if (sort === 'distance') cards.sort((a, b) =>
+    (a.distance_km ?? 9999) - (b.distance_km ?? 9999) || b.level.rank - a.level.rank || b.rating_avg - a.rating_avg);
+  else cards.sort((a, b) => b.level.rank - a.level.rank || b.rating_avg - a.rating_avg || b.rating_count - a.rating_count);
+  res.json(cards);
+});
+app.get('/api/workers/:id', (req, res) => {
+  const w = db.prepare(workerSelect + ' AND u.id=?').get(req.params.id);
+  if (!w || !workerReady(w)) return res.status(404).json({ error: 'Arbetaren finns inte eller är inte godkänd' });
+  const reviews = db.prepare(`SELECT r.id, r.stars, r.text, r.created_at, c.name AS customer_name
+    FROM reviews r JOIN users c ON c.id=r.customer_id WHERE r.worker_id=? ORDER BY r.id DESC`).all(w.id);
+  const breakdown = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  reviews.forEach(r => { breakdown[r.stars] = (breakdown[r.stars] || 0) + 1; });
+  const gallery = db.prepare('SELECT id, filename, caption, created_at FROM worker_gallery WHERE user_id=? ORDER BY id DESC')
+    .all(w.id).map(g => ({ ...g, url: '/uploads/gallery/' + g.filename }));
+  res.json({ ...workerCard(w, { postal_code: req.query.postal, lat: validCoord(req.query.lat, 90),
+    lng: validCoord(req.query.lng, 180) }, favoriteIdsFor(req)), reviews, rating_breakdown: breakdown, gallery });
+});
+
+// Favoriter (kund)
+app.post('/api/favorites/:workerId', auth, requireRole('customer'), (req, res) => {
+  const worker = db.prepare("SELECT * FROM users WHERE id=? AND role='worker' AND status='approved' AND (phone_verified=1 OR email_verified=1) AND COALESCE(id_card_status,'active')<>'blocked'").get(req.params.workerId);
+  if (!workerReady(worker)) return res.status(404).json({ error: 'Arbetaren finns inte' });
+  const existing = db.prepare('SELECT 1 FROM favorites WHERE customer_id=? AND worker_id=?').get(req.user.id, worker.id);
+  if (existing) {
+    db.prepare('DELETE FROM favorites WHERE customer_id=? AND worker_id=?').run(req.user.id, worker.id);
+    return res.json({ is_favorite: false });
+  }
+  db.prepare('INSERT INTO favorites(customer_id,worker_id) VALUES(?,?)').run(req.user.id, worker.id);
+  res.json({ is_favorite: true });
+});
+app.get('/api/favorites', auth, requireRole('customer'), (req, res) => {
+  const rows = db.prepare(workerSelect +
+    ' AND u.id IN (SELECT worker_id FROM favorites WHERE customer_id=?)').all(req.user.id).filter(workerReady);
+  const favs = new Set(rows.map(r => r.id));
+  res.json(rows.map(w => {
+    const card = workerCard(w, req.user, favs);
+    const last = db.prepare(`SELECT id, date, time, hours, service_id FROM bookings
+      WHERE customer_id=? AND (worker_id=? OR requested_worker_id=?)
+        AND status IN ('completed','reviewed') ORDER BY id DESC LIMIT 1`).get(req.user.id, w.id, w.id);
+    card.last_booking = last || null;
+    return card;
+  }));
+});
+
+// RUT-kalkylator (publikt): pris före/efter 50 % RUT-avdrag.
+app.get('/api/rut-calculator', (req, res) => {
+  const hours = Number(req.query.hours) || 3;
+  const rate = Number(req.query.rate || req.query.hourly_rate) || 349;
+  res.json({ ...rutCalculation(hours, rate),
+    note: 'Uppskattning: RUT ger 50 % av arbetskostnaden om du har rätt till avdraget. Priser i appen visas före RUT.' });
+});
+
+// ---------- Återkommande bokning (samma städare, med rabatt) ----------
+app.post('/api/recurring-bookings', auth, requireRole('customer'), requireSmsVerified('boka städning'), requireProfileComplete('boka städning'), (req, res) => {
+  const b = req.body || {};
+  const interval = [1, 2, 4].includes(Number(b.intervalWeeks ?? b.interval_weeks))
+    ? Number(b.intervalWeeks ?? b.interval_weeks) : null;
+  if (!interval) return res.status(400).json({ error: 'Välj intervall: varje vecka, varannan vecka eller var fjärde vecka' });
+  const worker = db.prepare("SELECT * FROM users WHERE id=? AND role='worker' AND status='approved' AND (phone_verified=1 OR email_verified=1) AND COALESCE(id_card_status,'active')<>'blocked'")
+    .get(b.workerId ?? b.worker_id);
+  if (!workerReady(worker)) return res.status(400).json({ error: 'Välj en godkänd städare med komplett profil' });
+  const service = db.prepare('SELECT * FROM services WHERE id=? AND active=1').get(b.serviceId ?? b.service_id);
+  if (!service) return res.status(400).json({ error: 'Ogiltig tjänst' });
+  const startDate = String(b.startDate ?? b.date ?? '');
+  const time = String(b.time || '10:00');
+  const address = String(b.address || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !address)
+    return res.status(400).json({ error: 'Startdatum och adress krävs' });
+  if (startDate < todayStr()) return res.status(400).json({ error: 'Startdatumet har redan passerat' });
+  if (contactViolation(req.user.id, 'recurring_notes', b.notes))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  const hours = Math.max(1, Math.min(12, Number(b.hours) || 2));
+  const paymentMethod = b.paymentMethod === 'swish' ? 'swish' : 'simulated';
+  if (paymentMethod === 'swish') {
+    const payer = b.swishNumber || req.user.swish_number || req.user.phone;
+    if (!isValidSwishNumber(payer))
+      return res.status(400).json({ error: 'Ange ett giltigt Swish-nummer (svenskt mobilnummer 07X…)' });
+    db.prepare('UPDATE users SET swish_number=? WHERE id=?').run(normalizeSwishNumber(payer), req.user.id);
+  }
+  const photoConsent = [true, 1, '1', 'true'].includes(b.photoConsent ?? b.photo_consent) ? 1 : 0;
+  const suppliesChoice = suppliesChoiceFrom(b,
+    normalizeSuppliesMode(worker.supplies_mode) === 'customer' ? 'customer' : 'worker');
+  if (!suppliesCompatible(worker, suppliesChoice))
+    return res.status(400).json({ error: suppliesChoice === 'worker'
+      ? `${worker.name} tar inte med egna medel – välj att du tillhandahåller material, eller välj en annan städare.`
+      : `${worker.name} tar med egna medel – välj det alternativet, eller välj en annan städare.`,
+      code: 'SUPPLIES_INCOMPATIBLE', worker_supplies: suppliesInfo(worker) });
+  const suppliesFee = suppliesChoice === 'worker' ? suppliesInfo(worker).fee : 0;
+  const entry = parseEntryInput(b);
+  const entryError = entryValidationError(entry);
+  if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED' });
+  const discountPct = RECURRING_DISCOUNTS[interval];
+  const info = db.prepare(`INSERT INTO recurring_bookings(customer_id,worker_id,service_id,interval_weeks,
+      start_date,next_date,time,hours,address,postal_code,city,notes,lat,lng,photo_consent,payment_method,discount_pct,
+      supplies_choice,supplies_fee,supplies_note,entry_mode,entry_instructions)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(req.user.id, worker.id, service.id, interval, startDate, startDate, time, hours, address,
+      b.postal_code || req.user.postal_code || '', b.city || req.user.city || '', b.notes || '',
+      validCoord(b.lat, 90), validCoord(b.lng, 180), photoConsent, paymentMethod, discountPct,
+      suppliesChoice, suppliesFee, worker.supplies_note || '',
+      entry.entry_mode, entry.entry_instructions);
+  const seriesId = info.lastInsertRowid;
+  notify(worker.id, 'Ny återkommande kund 🔁',
+    `${req.user.name} har bokat dig ${RECURRING_LABELS[interval].toLowerCase()} från ${startDate} kl ${time} (${discountPct} % rabatt på arbetet för kunden). ` +
+    `Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ? ` (+${suppliesFee} kr/tillfälle oavkortat till dig)` : ''}. Insläpp: ${ENTRY_MODE_SHORT[entry.entry_mode]}.`);
+  processRecurringAndReminders();
+  const series = db.prepare('SELECT * FROM recurring_bookings WHERE id=?').get(seriesId);
+  const firstBooking = db.prepare(
+    'SELECT id FROM bookings WHERE recurring_id=? ORDER BY date, id LIMIT 1').get(seriesId);
+  res.status(201).json({ recurring: recurringPayload(series, req.user),
+    first_booking: firstBooking
+      ? decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(firstBooking.id), req.user) : null });
+});
+app.get('/api/recurring-bookings', auth, (req, res) => {
+  processRecurringAndReminders();
+  let rows;
+  if (req.user.role === 'admin') rows = db.prepare('SELECT * FROM recurring_bookings ORDER BY id DESC').all();
+  else if (req.user.role === 'customer')
+    rows = db.prepare('SELECT * FROM recurring_bookings WHERE customer_id=? ORDER BY status, next_date').all(req.user.id);
+  else rows = db.prepare('SELECT * FROM recurring_bookings WHERE worker_id=? ORDER BY status, next_date').all(req.user.id);
+  res.json(rows.map(r => recurringPayload(r, req.user)));
+});
+function loadOwnSeries(req, res) {
+  const series = db.prepare('SELECT * FROM recurring_bookings WHERE id=?').get(req.params.id);
+  if (!series) { res.status(404).json({ error: 'Den återkommande bokningen finns inte' }); return null; }
+  if (req.user.role !== 'admin' && series.customer_id !== req.user.id) {
+    res.status(403).json({ error: 'Detta är inte din återkommande bokning' }); return null;
+  }
+  return series;
+}
+// Avboka genererade kommande tillfällen utan avgift (paus/avslut/hopp).
+function cancelFutureOccurrences(series, fromDate, actorId) {
+  const rows = db.prepare(`SELECT * FROM bookings WHERE recurring_id=? AND date>=?
+    AND status IN ('pending','accepted')`).all(series.id, fromDate);
+  rows.forEach(bk => {
+    db.prepare(`UPDATE bookings SET status='cancelled', live_phase='cancelled', cancelled_at=datetime('now'),
+      cancelled_by=?, cancellation_refund=price WHERE id=?`).run(actorId, bk.id);
+    db.prepare(`UPDATE payments SET status='refunded', payout_status='refunded', refund_amount=amount
+      WHERE booking_id=? AND payout_status='held'`).run(bk.id);
+    recordEvent(bk.id, actorId, 'cancelled', 'Tillfället avbokades via den återkommande bokningen (utan avgift)');
+  });
+  return rows.length;
+}
+app.post('/api/recurring-bookings/:id/pause', auth, requireRole('customer', 'admin'), (req, res) => {
+  const series = loadOwnSeries(req, res); if (!series) return;
+  if (series.status !== 'active') return res.status(409).json({ error: 'Serien är inte aktiv' });
+  const cancelled = cancelFutureOccurrences(series, todayStr(), req.user.id);
+  db.prepare(`UPDATE recurring_bookings SET status='paused', paused_at=datetime('now'),
+    updated_at=datetime('now') WHERE id=?`).run(series.id);
+  notify(series.worker_id, 'Återkommande bokning pausad ⏸️',
+    'Kunden har pausat den återkommande städningen. Kommande tillfällen är avbokade utan avgift.');
+  res.json({ ok: true, cancelled_occurrences: cancelled,
+    recurring: recurringPayload(db.prepare('SELECT * FROM recurring_bookings WHERE id=?').get(series.id), req.user) });
+});
+app.post('/api/recurring-bookings/:id/resume', auth, requireRole('customer', 'admin'), (req, res) => {
+  const series = loadOwnSeries(req, res); if (!series) return;
+  if (series.status !== 'paused') return res.status(409).json({ error: 'Serien är inte pausad' });
+  // Rulla fram till nästa framtida tillfälle i samma rytm.
+  let next = series.next_date;
+  let guard = 0;
+  while (next < todayStr() && guard++ < 200) next = addDays(next, series.interval_weeks * 7);
+  db.prepare(`UPDATE recurring_bookings SET status='active', next_date=?, paused_at='',
+    updated_at=datetime('now') WHERE id=?`).run(next, series.id);
+  notify(series.worker_id, 'Återkommande bokning återupptagen 🔁',
+    `Den återkommande städningen är aktiv igen. Nästa tillfälle: ${next} kl ${series.time}.`);
+  processRecurringAndReminders();
+  res.json({ ok: true,
+    recurring: recurringPayload(db.prepare('SELECT * FROM recurring_bookings WHERE id=?').get(series.id), req.user) });
+});
+app.post('/api/recurring-bookings/:id/skip-next', auth, requireRole('customer', 'admin'), (req, res) => {
+  const series = loadOwnSeries(req, res); if (!series) return;
+  if (series.status === 'ended') return res.status(409).json({ error: 'Serien är avslutad' });
+  const skipped = series.next_date;
+  cancelFutureOccurrences(series, skipped, req.user.id);
+  // Bara det hoppade tillfället ska bort; senare genererade bokas om vid behov.
+  const next = addDays(skipped, series.interval_weeks * 7);
+  db.prepare(`UPDATE recurring_bookings SET next_date=?, updated_at=datetime('now') WHERE id=?`)
+    .run(next, series.id);
+  notify(series.worker_id, 'Ett tillfälle hoppas över 🔁',
+    `Kunden hoppar över städningen ${skipped}. Nästa tillfälle blir ${next} kl ${series.time}.`);
+  processRecurringAndReminders();
+  res.json({ ok: true, skipped_date: skipped,
+    recurring: recurringPayload(db.prepare('SELECT * FROM recurring_bookings WHERE id=?').get(series.id), req.user) });
+});
+app.post('/api/recurring-bookings/:id/end', auth, requireRole('customer', 'admin'), (req, res) => {
+  const series = loadOwnSeries(req, res); if (!series) return;
+  if (series.status === 'ended') return res.status(409).json({ error: 'Serien är redan avslutad' });
+  const cancelled = cancelFutureOccurrences(series, todayStr(), req.user.id);
+  db.prepare(`UPDATE recurring_bookings SET status='ended', ended_at=datetime('now'),
+    updated_at=datetime('now') WHERE id=?`).run(series.id);
+  notify(series.worker_id, 'Återkommande bokning avslutad 🔁',
+    'Kunden har avslutat den återkommande städningen. Kommande tillfällen är avbokade utan avgift.');
+  res.json({ ok: true, cancelled_occurrences: cancelled,
+    recurring: recurringPayload(db.prepare('SELECT * FROM recurring_bookings WHERE id=?').get(series.id), req.user) });
+});
+
+// Boka igen med ett tryck: samma städare, tjänst, adress och tid,
+// nästa samma veckodag. Betalningen hålls som vanligt (testläge).
+app.post('/api/bookings/:id/rebook', auth, requireRole('customer'), requireSmsVerified('boka städning'), requireProfileComplete('boka städning'), (req, res) => {
+  const old = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!old) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (old.customer_id !== req.user.id) return res.status(403).json({ error: 'Detta är inte din bokning' });
+  const workerId = old.worker_id || old.requested_worker_id;
+  if (!workerId) return res.status(400).json({ error: 'Bokningen hade ingen vald städare att boka igen' });
+  const worker = db.prepare("SELECT * FROM users WHERE id=? AND role='worker' AND status='approved' AND (phone_verified=1 OR email_verified=1) AND COALESCE(id_card_status,'active')<>'blocked'").get(workerId);
+  if (!workerReady(worker)) return res.status(409).json({ error: 'Städaren är inte tillgänglig för nya bokningar just nu' });
+  const service = db.prepare('SELECT * FROM services WHERE id=? AND active=1').get(old.service_id);
+  if (!service) return res.status(400).json({ error: 'Tjänsten finns inte längre' });
+  // Nästa samma veckodag som den gamla bokningen (minst imorgon).
+  const oldDow = new Date(old.date + 'T12:00:00Z').getUTCDay();
+  let date = addDays(todayStr(), 1);
+  while (new Date(date + 'T12:00:00Z').getUTCDay() !== oldDow) date = addDays(date, 1);
+  if (req.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date) && req.body.date >= todayStr())
+    date = req.body.date;
+  const rate = effectiveRate(worker, service);
+  const suppliesChoice = suppliesChoiceFrom(req.body || {}, normalizeSuppliesChoice(old.supplies_choice));
+  if (!suppliesCompatible(worker, suppliesChoice))
+    return res.status(409).json({ error: 'Städarens materialval har ändrats och passar inte längre bokningens materialval – gör en ny bokning och välj material där.',
+      code: 'SUPPLIES_INCOMPATIBLE', worker_supplies: suppliesInfo(worker) });
+  const suppliesFee = suppliesChoice === 'worker' ? suppliesInfo(worker).fee : 0;
+  const calc = priceBreakdown(Math.round(rate * old.hours), suppliesFee);
+  const { price, commission_pct: pct, commission_amount: commission, worker_amount: workerAmount } = calc;
+  const entry = parseEntryInput(req.body || {}, old);
+  const entryError = entryValidationError(entry);
+  if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED' });
+  const info = db.prepare(`INSERT INTO bookings(customer_id,service_id,date,time,hours,address,notes,price,
+      commission_pct,commission_amount,worker_amount,mode,postal_code,city,requested_worker_id,lat,lng,
+      photo_consent,photo_consent_at,base_price,supplies_choice,supplies_fee,supplies_note,
+      entry_mode,entry_instructions,hourly_rate_snapshot,original_hours)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(req.user.id, old.service_id, date, old.time, old.hours, old.address, old.notes || '', price,
+      pct, commission, workerAmount, 'manual', old.postal_code || '', old.city || '', worker.id,
+      old.lat, old.lng, old.photo_consent ? 1 : 0, old.photo_consent ? sqlTime(new Date()) : '', calc.base_price,
+      suppliesChoice, suppliesFee, worker.supplies_note || '',
+      entry.entry_mode, entry.entry_instructions, rate, old.hours);
+  const bookingId = info.lastInsertRowid;
+  let method = 'simulated', swishRef = '', swishStatus = '';
+  const payer = req.user.swish_number || req.user.phone;
+  if (isValidSwishNumber(payer) && swishTestMode()) {
+    const sw = createSwishPayment(bookingId, price, payer);
+    method = 'swish_test'; swishRef = sw.reference; swishStatus = sw.status;
+  }
+  db.prepare(`INSERT INTO payments(booking_id,amount,commission_amount,worker_amount,status,method,payout_status,swish_reference,swish_status,supplies_fee)
+    VALUES(?,?,?,?,'held',?,'held',?,?,?)`)
+    .run(bookingId, price, commission, workerAmount, method, swishRef, swishStatus, suppliesFee);
+  notify(worker.id, 'Kunden bokar dig igen! 🔁',
+    `${req.user.name} bokade dig igen: ${service.name} ${date} kl ${old.time}, ${old.hours} tim. Du får ${workerAmount} kr efter slutfört arbete. Material: ${SUPPLIES_CHOICES[suppliesChoice]}.`);
+  res.status(201).json({ ok: true, rebooked_from: old.id,
+    booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(bookingId), req.user) });
+});
+
+// Dricks efter slutfört arbete: går oavkortat till städaren.
+app.post('/api/bookings/:id/tip', auth, requireRole('customer'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.customer_id !== req.user.id) return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!['completed', 'reviewed'].includes(booking.status) || !booking.worker_id)
+    return res.status(409).json({ error: 'Du kan ge dricks först när städningen är slutförd' });
+  const amount = Math.round(Number(req.body?.amount));
+  if (!(amount >= 10 && amount <= 2000))
+    return res.status(400).json({ error: 'Dricksen måste vara mellan 10 och 2 000 kr' });
+  if (db.prepare('SELECT id FROM tips WHERE booking_id=?').get(booking.id))
+    return res.status(409).json({ error: 'Du har redan gett dricks för denna bokning' });
+  const payInfo = db.prepare(`INSERT INTO payments(booking_id,amount,commission_amount,worker_amount,
+      status,method,payout_status,payout_date,tip_amount)
+    VALUES(?,?,0,?,'released','tip_test','released',?,?)`)
+    .run(booking.id, amount, amount, todayStr(), amount);
+  const tipInfo = db.prepare(`INSERT INTO tips(booking_id,customer_id,worker_id,amount,payment_id,status)
+    VALUES(?,?,?,?,?,'released')`).run(booking.id, req.user.id, booking.worker_id, amount, payInfo.lastInsertRowid);
+  db.prepare('UPDATE bookings SET tip_amount=? WHERE id=?').run(amount, booking.id);
+  recordEvent(booking.id, req.user.id, 'tip', `Kunden gav ${amount} kr i dricks`);
+  notify(booking.worker_id, 'Du fick dricks! 💝',
+    `Kunden gav dig ${amount} kr i dricks för bokning #${booking.id}. Hela dricksen går till dig och betalas ut med din utbetalning (testläge).`);
+  res.status(201).json({ ok: true,
+    tip: db.prepare('SELECT * FROM tips WHERE id=?').get(tipInfo.lastInsertRowid),
+    booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user) });
+});
+
+// Kundens sparade adresser
+app.get('/api/addresses', auth, (req, res) => {
+  res.json(db.prepare('SELECT * FROM addresses WHERE user_id=? ORDER BY is_default DESC, id').all(req.user.id));
+});
+app.post('/api/addresses', auth, (req, res) => {
+  const { label, street, postal_code, city, notes, is_default } = req.body || {};
+  if (!street) return res.status(400).json({ error: 'Gatuadress krävs' });
+  if (contactViolation(req.user.id, 'address_notes', notes))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  if (is_default) db.prepare('UPDATE addresses SET is_default=0 WHERE user_id=?').run(req.user.id);
+  const info = db.prepare('INSERT INTO addresses(user_id,label,street,postal_code,city,notes,is_default) VALUES(?,?,?,?,?,?,?)')
+    .run(req.user.id, label || 'Hem', street, postal_code || '', city || '', notes || '', is_default ? 1 : 0);
+  const { profile_completion } = refreshProfileCompletion(req.user.id);
+  res.status(201).json({ ...db.prepare('SELECT * FROM addresses WHERE id=?').get(info.lastInsertRowid),
+    profile_completion });
+});
+app.put('/api/addresses/:id', auth, (req, res) => {
+  const existing = db.prepare('SELECT * FROM addresses WHERE id=? AND user_id=?').get(req.params.id, req.user.id);
+  if (!existing) return res.status(404).json({ error: 'Adressen finns inte' });
+  const b = req.body || {};
+  if (b.is_default) db.prepare('UPDATE addresses SET is_default=0 WHERE user_id=?').run(req.user.id);
+  db.prepare('UPDATE addresses SET label=?, street=?, postal_code=?, city=?, notes=?, is_default=? WHERE id=?')
+    .run(b.label ?? existing.label, b.street ?? existing.street, b.postal_code ?? existing.postal_code,
+      b.city ?? existing.city, b.notes ?? existing.notes,
+      b.is_default !== undefined ? (b.is_default ? 1 : 0) : existing.is_default, existing.id);
+  const { profile_completion } = refreshProfileCompletion(req.user.id);
+  res.json({ ...db.prepare('SELECT * FROM addresses WHERE id=?').get(existing.id), profile_completion });
+});
+app.delete('/api/addresses/:id', auth, (req, res) => {
+  db.prepare('DELETE FROM addresses WHERE id=? AND user_id=?').run(req.params.id, req.user.id);
+  const { profile_completion } = refreshProfileCompletion(req.user.id);
+  res.json({ ok: true, profile_completion });
+});
+app.get('/api/terms', (req, res) => res.json({ version: TERMS_VERSION, text: TERMS_TEXT }));
+// Hälsokontroll för Render/hosting (ingen inloggning, ingen känslig data).
+app.get('/api/health', (req, res) => {
+  try {
+    db.prepare('SELECT 1 AS ok').get();
+    res.json({ ok: true, database: require('./db').usingPostgres ? 'postgres' : 'sqlite' });
+  } catch (e) {
+    res.status(503).json({ ok: false, error: 'Databasen svarar inte' });
+  }
+});
+app.get('/api/config', (req, res) => {
+  res.json({ brand: 'Dclean', completionItems: COMPLETION_ITEMS, pauseReasons: PAUSE_REASONS, photoRooms: PHOTO_ROOMS, photoReminderRooms: PHOTO_REMINDER_ROOMS,
+    googleMapsEnabled: Boolean(process.env.GOOGLE_MAPS_API_KEY), stripeEnabled: !!stripe, firebaseEnabled: firebaseEnabled(), swishTestMode: swishTestMode(), bankIdTestMode: bankIdTestMode(), smsProvider: smsProvider(), smsTestMode: smsTestMode(), smsCodeTtlSeconds: smsCodeTtlSeconds(), emailProvider: emailProvider(), emailTestMode: emailTestMode(), emailCodeTtlSeconds: emailCodeTtlSeconds(), voiceProvider: voiceProvider(), voiceTestMode: voiceTestMode(), webrtcEnabled: voiceConfig().webrtc.enabled, turnConfigured: voiceConfig().webrtc.turn_configured, commissionPct: Number(getSetting('commission_pct', 15)),
+    recurringDiscounts: RECURRING_DISCOUNTS, recurringLabels: RECURRING_LABELS,
+    cancellationFreeHours: CANCELLATION_FREE_HOURS, lateCancellationFeePct: LATE_CANCELLATION_FEE_PCT,
+    entryModes: ENTRY_MODES, entryModeShort: ENTRY_MODE_SHORT,
+    noAccessWaitMinutes: NO_ACCESS_WAIT_MINUTES, noAccessFeePct: NO_ACCESS_FEE_PCT,
+    remoteAdminAfterMinutes: REMOTE_ADMIN_AFTER_MINUTES, delayOptions: DELAY_OPTIONS,
+    extraTimeOptions: EXTRA_TIME_OPTIONS,
+    suppliesModes: SUPPLIES_MODES, suppliesChoices: SUPPLIES_CHOICES,
+    suppliesFeeDefault: SUPPLIES_FEE_DEFAULT, suppliesFeeMax: SUPPLIES_FEE_MAX,
+    suppliesChecklists: SUPPLIES_CHECKLISTS });
+});
+
+// ---------- Bokningar ----------
+const bookingSelect = `
+  SELECT b.*, s.name AS service_name, s.icon AS service_icon,
+    c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
+    w.name AS worker_name, w.phone AS worker_phone, w.email AS worker_email, w.rating_avg AS worker_rating,
+    w.worker_code, w.photo AS worker_photo, w.id_card_status AS worker_id_card_status,
+    p.payout_status AS payment_status, p.payout_date, p.refund_amount,
+    (SELECT COUNT(*) FROM complaints cp WHERE cp.booking_id=b.id AND cp.status='open') AS open_complaints,
+    (SELECT COUNT(*) FROM booking_photos bp WHERE bp.booking_id=b.id AND bp.phase='before') AS before_photos,
+    (SELECT COUNT(*) FROM booking_photos bp WHERE bp.booking_id=b.id AND bp.phase='after') AS after_photos
+  FROM bookings b
+  JOIN services s ON s.id=b.service_id
+  JOIN users c ON c.id=b.customer_id
+  LEFT JOIN users w ON w.id=b.worker_id
+  LEFT JOIN payments p ON p.id=(SELECT MIN(p2.id) FROM payments p2 WHERE p2.booking_id=b.id)`;
+
+app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('boka städning'), requireProfileComplete('boka städning'), async (req, res) => {
+  const { serviceId, date, time, hours, address, notes, postal_code, city, mode, workerId,
+    paymentMethod, swishNumber } = req.body || {};
+  // Fototillstånd är ett aktivt val vid bokning: bara true/1 betyder ja.
+  // Utan tillstånd får arbetaren inte ladda upp före/efter-bilder.
+  const photoConsent = [true, 1, '1', 'true'].includes(req.body?.photoConsent ?? req.body?.photo_consent) ? 1 : 0;
+  const custLat = validCoord(req.body?.lat, 90), custLng = validCoord(req.body?.lng, 180);
+  const service = db.prepare('SELECT * FROM services WHERE id=? AND active=1').get(serviceId);
+  if (!service) return res.status(400).json({ error: 'Ogiltig tjänst' });
+  if (!date || !time || !address) return res.status(400).json({ error: 'Datum, tid och adress krävs' });
+  if (contactViolation(req.user.id, 'booking_notes', notes))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  const bookingMode = mode === 'manual' ? 'manual' : 'auto';
+  let chosenWorker = null;
+  if (bookingMode === 'manual') {
+    chosenWorker = db.prepare("SELECT * FROM users WHERE id=? AND role='worker' AND status='approved' AND (phone_verified=1 OR email_verified=1) AND COALESCE(id_card_status,'active')<>'blocked'").get(workerId);
+    if (!workerReady(chosenWorker)) return res.status(400).json({ error: 'Välj en godkänd städare med komplett profil' });
+  }
+  const h = Math.max(1, Math.min(12, Number(hours) || 2));
+  // Materialval: kunden väljer städarens egna medel (ev. tillägg) eller
+  // att själv tillhandahålla. Manuellt val måste passa städarens profil;
+  // vid snabbokning skickas uppdraget bara till städare som erbjuder
+  // det valda alternativet, med standardtillägg om städaren tar med eget.
+  const suppliesChoice = suppliesChoiceFrom(req.body || {},
+    bookingMode === 'manual' && normalizeSuppliesMode(chosenWorker?.supplies_mode) === 'customer'
+      ? 'customer' : 'worker');
+  if (bookingMode === 'manual' && !suppliesCompatible(chosenWorker, suppliesChoice))
+    return res.status(400).json({ error: suppliesChoice === 'worker'
+      ? `${chosenWorker.name} tar inte med egna medel – välj att du tillhandahåller material, eller välj en annan städare.`
+      : `${chosenWorker.name} tar med egna medel – välj det alternativet, eller välj en annan städare.`,
+      code: 'SUPPLIES_INCOMPATIBLE', worker_supplies: suppliesInfo(chosenWorker) });
+  const suppliesFee = suppliesChoice !== 'worker' ? 0
+    : bookingMode === 'manual' ? suppliesInfo(chosenWorker).fee : SUPPLIES_FEE_DEFAULT;
+  const suppliesNote = bookingMode === 'manual' ? (chosenWorker.supplies_note || '') : '';
+  // Manuell bokning: arbetarens timpris. Auto: tjänstens pris.
+  // Serviceavgift tas bara på arbetet – materialtillägget går oavkortat
+  // till den självständiga städaren.
+  const entry = parseEntryInput(req.body || {});
+  const entryError = entryValidationError(entry);
+  if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED' });
+  const rate = bookingMode === 'manual' ? effectiveRate(chosenWorker, service) : service.price_per_hour;
+  const calc = priceBreakdown(Math.round(rate * h), suppliesFee);
+  const { price, commission_pct: pct, commission_amount: commission, worker_amount: workerAmount } = calc;
+
+  const info = db.prepare(`INSERT INTO bookings(customer_id,service_id,date,time,hours,address,notes,price,
+      commission_pct,commission_amount,worker_amount,mode,postal_code,city,requested_worker_id,lat,lng,
+      photo_consent,photo_consent_at,base_price,supplies_choice,supplies_fee,supplies_note,
+      entry_mode,entry_instructions,hourly_rate_snapshot,original_hours)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(req.user.id, serviceId, date, time, h, address, notes || '', price, pct, commission, workerAmount,
+      bookingMode, postal_code || req.user.postal_code || '', city || req.user.city || '',
+      chosenWorker ? chosenWorker.id : null, custLat, custLng,
+      photoConsent, photoConsent ? sqlTime(new Date()) : '', calc.base_price,
+      suppliesChoice, suppliesFee, suppliesNote,
+      entry.entry_mode, entry.entry_instructions, rate, h);
+  const bookingId = info.lastInsertRowid;
+
+  // Betalning hålls  och släpps till arbetaren efter slutfört arbete.
+  // Riktig Stripe om nyckel finns, annars tydligt märkt simulering.
+  let payment = { status: 'held', method: 'simulated', stripeId: '', clientSecret: null };
+  let swishInfo = null;
+  if (paymentMethod === 'swish') {
+    const payer = swishNumber || req.user.swish_number || req.user.phone;
+    if (!isValidSwishNumber(payer))
+      return res.status(400).json({ error: 'Ange ett giltigt Swish-nummer (svenskt mobilnummer 07X…)' });
+    if (!swishTestMode())
+      return res.status(501).json({ error: 'Riktig Swish kräver Swish Handel-avtal med bank – se README.' });
+    swishInfo = createSwishPayment(bookingId, price, payer);
+    payment = { status: 'held', method: 'swish_test', stripeId: '', clientSecret: null };
+    db.prepare('UPDATE users SET swish_number=? WHERE id=?')
+      .run(normalizeSwishNumber(payer), req.user.id);
+  } else if (stripe) {
+    try {
+      const intent = await stripe.paymentIntents.create({
+        amount: price * 100, currency: 'sek',
+        metadata: { bookingId: String(bookingId) },
+        automatic_payment_methods: { enabled: true },
+      });
+      payment = { status: 'pending_stripe', method: 'stripe', stripeId: intent.id, clientSecret: intent.client_secret };
+    } catch (e) {
+      return res.status(502).json({ error: 'Stripe-fel: ' + e.message });
+    }
+  }
+  db.prepare(`INSERT INTO payments(booking_id,amount,commission_amount,worker_amount,status,method,stripe_id,payout_status,swish_reference,swish_status,supplies_fee)
+    VALUES(?,?,?,?,?,?,?,'held',?,?,?)`)
+    .run(bookingId, price, commission, workerAmount, payment.status, payment.method, payment.stripeId,
+      swishInfo ? swishInfo.reference : '', swishInfo ? swishInfo.status : '', suppliesFee);
+
+  if (bookingMode === 'manual') {
+    // Endast den valda städaren får förfrågan.
+    notify(chosenWorker.id, 'Personlig bokningsförfrågan! 🧹',
+      `${req.user.name} valde dig: ${service.name} ${date} kl ${time}, ${h} tim. Du får ${workerAmount} kr efter slutfört arbete. ` +
+      `Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ? ` (materialtillägg ${suppliesFee} kr ingår oavkortat)` : ''}. ` +
+      'Dclean levererar inget material – ' +
+      (suppliesChoice === 'worker' ? 'ta med dina egna medel/utrustning.' : 'kunden ställer fram material enligt checklistan.') +
+      ` Insläpp: ${ENTRY_MODE_SHORT[entry.entry_mode]}.` +
+      (entry.entry_mode === 'keybox' ? ' Instruktionerna för nyckel/kod visas i bokningen när du accepterat.' : '') +
+      (photoConsent ? ' Kunden har gett fototillstånd för före/efter-bilder.' : ' Kunden har nekat fototillstånd – inga före/efter-bilder.'));
+  } else {
+    // Snabbokning: närmaste godkända + tillgängliga arbetare först.
+    // Kundens position (geolocation) används om den finns, annars postnummer.
+    const from = { lat: custLat, lng: custLng, postal_code: postal_code || req.user.postal_code };
+    const workers = db.prepare("SELECT * FROM users WHERE role='worker' AND status='approved' AND (phone_verified=1 OR email_verified=1) AND available=1 AND COALESCE(id_card_status,'active')<>'blocked'").all()
+      .filter(w => workerReady(w) && suppliesCompatible(w, suppliesChoice))
+      .map(w => ({ w, d: distanceBetween(from, w) }))
+      .sort((a, b) => (a.d.km ?? 9999) - (b.d.km ?? 9999));
+    workers.forEach(({ w, d }, i) => notify(w.id, 'Nytt städuppdrag nära dig! 🧹',
+      `${service.name} ${date} kl ${time}, ${h} tim, ${city || ''} ${postal_code || ''}.` +
+      (d.km !== null ? ` Ca ${String(d.km).replace('.', ',')} km från dig.` : '') +
+      ` Du får ${workerAmount} kr.` + (i === 0 ? ' Du är närmast kunden!' : '') +
+      ` Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ? ` (standardtillägg ${suppliesFee} kr ingår oavkortat)` : ''}.` +
+      ` Insläpp: ${ENTRY_MODE_SHORT[entry.entry_mode]}.` +
+      (photoConsent ? ' Fototillstånd: ja.' : ' Fototillstånd: nej.')));
+  }
+
+  const booking = decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(bookingId), req.user);
+  res.status(201).json({ booking, price_breakdown: calc, payment: { method: payment.method, clientSecret: payment.clientSecret,
+    simulated: payment.method !== 'stripe', status: 'held',
+    swish: swishInfo ? { reference: swishInfo.reference, payer_masked: swishInfo.payer_masked, message: swishInfo.message, test_mode: true } : null } });
+});
+
+app.get('/api/bookings', auth, (req, res) => {
+  processDueConfirmations();
+  let rows;
+  if (req.user.role === 'admin') rows = db.prepare(bookingSelect + ' ORDER BY b.id DESC').all();
+  else if (req.user.role === 'customer') rows = db.prepare(bookingSelect + ' WHERE b.customer_id=? ORDER BY b.id DESC').all(req.user.id);
+  else rows = db.prepare(bookingSelect + ' WHERE b.worker_id=? ORDER BY b.id DESC').all(req.user.id);
+  res.json(decorateBookings(rows, req.user));
+});
+
+// Lediga uppdrag för arbetare
+app.get('/api/bookings/available', auth, requireRole('worker'), (req, res) => {
+  if (!workerReady(req.user)) return res.json([]);
+  // Manuella bokningar syns bara för den valda städaren; auto för alla godkända.
+  const rows = db.prepare(bookingSelect + ` WHERE b.status='pending' AND b.worker_id IS NULL
+    AND (b.mode='auto' OR b.requested_worker_id=?) ORDER BY b.id DESC`).all(req.user.id)
+    .filter(b => suppliesCompatible(req.user, normalizeSuppliesChoice(b.supplies_choice)));
+  rows.forEach(r => { const d = distanceBetween(req.user, r); r.distance_km = d.km; r.distance_source = d.source; });
+  rows.sort((a, b) => (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
+  res.json(decorateBookings(rows, req.user));
+});
+
+// Första arbetaren som accepterar vinner – atomärt i databasen.
+app.post('/api/bookings/:id/accept', auth, requireRole('worker'), requireSmsVerified('ta städuppdrag'), requireProfileComplete('ta städuppdrag'), (req, res) => {
+  if (req.user.status !== 'approved') return res.status(403).json({ error: 'Ditt konto är inte godkänt av admin ännu' });
+  if (req.user.id_card_status === 'blocked')
+    return res.status(403).json({ error: 'Ditt Dclean-ID är spärrat av admin – kontakta Dclean.', code: 'ID_CARD_BLOCKED' });
+  const pending = db.prepare('SELECT supplies_choice FROM bookings WHERE id=?').get(req.params.id);
+  if (pending && !suppliesCompatible(req.user, normalizeSuppliesChoice(pending.supplies_choice)))
+    return res.status(409).json({ error: 'Uppdragets materialval passar inte din profil (egna medel/kundens). Uppdatera materialvalet i profilen om du vill ta sådana uppdrag.',
+      code: 'SUPPLIES_INCOMPATIBLE', worker_supplies: suppliesInfo(req.user) });
+  const result = db.prepare(`UPDATE bookings SET worker_id=?, status='accepted'
+    WHERE id=? AND status='pending' AND worker_id IS NULL
+    AND (mode='auto' OR requested_worker_id=?)`).run(req.user.id, req.params.id, req.user.id);
+  if (result.changes === 0) return res.status(409).json({ error: 'Uppdraget är redan taget av en annan arbetare' });
+  const booking = decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(req.params.id), req.user);
+  recordEvent(booking.id, req.user.id, 'accepted', `${req.user.name} accepterade uppdraget`);
+  notify(booking.customer_id, 'Din städning är accepterad! ✅',
+    `${req.user.name} kommer ${booking.date} kl ${booking.time}. Du kan följa uppdraget live i appen. ` +
+    `Material: ${booking.supplies.label}. Insläpp: ${booking.entry.short_label}. ` +
+    (booking.entry.mode === 'keybox' ? 'Städaren ser nu dina nyckel-/kodinstruktioner i bokningen. ' : '') +
+    (booking.entry.mode === 'remote' ? 'Städaren checkar in med position och foto och du godkänner insläppet i appen. ' : '') +
+    `Gå igenom förberedelse-checklistan i bokningen före städningen ` +
+    `(${booking.supplies.checklist_done_count}/${booking.supplies.checklist_total} klara).`);
+  emitLive(booking.id);
+  res.json({ booking });
+});
+
+// Kundens förberedelse-checklista före städningen (material m.m.).
+// Kunden bockar av punkterna i bokningen; städaren och admin ser status.
+app.put('/api/bookings/:id/supplies-checklist', auth, requireRole('customer'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.customer_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!['pending', 'accepted'].includes(booking.status))
+    return res.status(409).json({ error: 'Checklistan kan bara ändras före städningen startar' });
+  const validKeys = new Set((SUPPLIES_CHECKLISTS[normalizeSuppliesChoice(booking.supplies_choice)] || [])
+    .map(i => i.key));
+  const requested = Array.isArray(req.body?.items) ? req.body.items
+    : Array.isArray(req.body?.done) ? req.body.done : null;
+  if (!requested) return res.status(400).json({ error: 'Skicka items: [nycklar för klara punkter]' });
+  const done = [...new Set(requested.map(String).filter(k => validKeys.has(k)))];
+  const wasComplete = suppliesPayload(booking).checklist_complete;
+  db.prepare('UPDATE bookings SET supplies_checklist_done=? WHERE id=?')
+    .run(JSON.stringify(done), booking.id);
+  const updated = decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user);
+  if (!wasComplete && updated.supplies.checklist_complete) {
+    recordEvent(booking.id, req.user.id, 'supplies_checklist_complete',
+      'Kunden har bockat av hela förberedelse-checklistan');
+    const workerId = booking.worker_id || booking.requested_worker_id;
+    if (workerId) notify(workerId, 'Kunden är förberedd ✅',
+      `Förberedelse-checklistan för bokning #${booking.id} (${booking.date} kl ${booking.time}) är klar. Material: ${updated.supplies.label}.`);
+  }
+  emitLive(booking.id);
+  res.json({ ok: true, supplies: updated.supplies, booking: updated });
+});
+
+function bookingAction(action, roles, fromStatuses, toStatus, notifyFn) {
+  app.post(`/api/bookings/:id/${action}`, auth, requireRole(...roles), (req, res) => {
+    const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+    if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+    if (req.user.role === 'worker' && booking.worker_id !== req.user.id)
+      return res.status(403).json({ error: 'Detta är inte ditt uppdrag' });
+    if (req.user.role === 'customer' && booking.customer_id !== req.user.id)
+      return res.status(403).json({ error: 'Detta är inte din bokning' });
+    if (!fromStatuses.includes(booking.status))
+      return res.status(409).json({ error: `Kan inte utföra åtgärden när status är "${booking.status}"` });
+    db.prepare(`UPDATE bookings SET status=?, live_phase=?, live_location_consent=0,
+      live_lat=NULL, live_lng=NULL WHERE id=?`).run(toStatus, toStatus, booking.id);
+    recordEvent(booking.id, req.user.id, action, '');
+    const fresh = db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id);
+    if (notifyFn) notifyFn(fresh, req.user);
+    // Hämta igen efter åtgärdens sidoeffekter (t.ex. betalningsstatus).
+    const updated = decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user);
+    emitLive(booking.id);
+    res.json({ booking: updated });
+  });
+}
+// ---------- Live-uppdrag: på väg, pausa, återuppta, starta, avsluta ----------
+function liveBooking(req, res, { workerOnly = false } = {}) {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) { res.status(404).json({ error: 'Bokningen finns inte' }); return null; }
+  if (workerOnly && booking.worker_id !== req.user.id) {
+    res.status(403).json({ error: 'Detta är inte ditt uppdrag' }); return null;
+  }
+  return booking;
+}
+function liveResponse(req, res, bookingId, extra = {}) {
+  emitLive(bookingId);
+  res.json({ ok: true, ...extra,
+    booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(bookingId), req.user) });
+}
+
+// Arbetaren markerar "På väg": ETA + frivillig ungefärlig position som
+// kunden ser på kartvyn. Utan tillstånd delas ingen position.
+app.post('/api/bookings/:id/on-the-way', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (req.user.id_card_status === 'blocked')
+    return res.status(403).json({ error: 'Ditt Dclean-ID är spärrat av admin – kontakta Dclean.', code: 'ID_CARD_BLOCKED' });
+  if (booking.status !== 'accepted' || booking.checkin_at)
+    return res.status(409).json({ error: '”På väg” kan bara markeras för ett accepterat uppdrag innan ankomst' });
+  const firstTime = booking.live_phase !== 'on_the_way';
+  const share = req.body?.share_location === true;
+  const lat = validCoord(req.body?.lat, 90), lng = validCoord(req.body?.lng, 180);
+  const eta = estimateEtaMinutes(lat, lng, booking, req.body?.eta_minutes);
+  db.prepare(`UPDATE bookings SET live_phase='on_the_way',
+      on_the_way_at=CASE WHEN on_the_way_at='' THEN datetime('now') ELSE on_the_way_at END,
+      eta_minutes=COALESCE(?, eta_minutes),
+      live_location_consent=?, live_lat=?, live_lng=?,
+      live_location_at=CASE WHEN ? THEN datetime('now') ELSE live_location_at END
+    WHERE id=?`)
+    .run(eta, share && lat !== null ? 1 : 0,
+      share && lat !== null ? approxCoord(lat) : null,
+      share && lng !== null ? approxCoord(lng) : null,
+      share && lat !== null ? 1 : 0, booking.id);
+  if (firstTime) {
+    recordEvent(booking.id, req.user.id, 'on_the_way',
+      eta ? `${req.user.name} är på väg, beräknad ankomst om ca ${eta} min` : `${req.user.name} är på väg`);
+    notify(booking.customer_id, 'Din städare är på väg 🚗',
+      `${req.user.name} (${req.user.worker_code || ''}) är på väg` +
+      (eta ? ` och beräknas vara framme om ca ${eta} minuter.` : '.') +
+      ' Följ uppdraget live i appen.');
+  }
+  liveResponse(req, res, booking.id);
+});
+
+// Positionsuppdatering under på-väg-fasen (endast med arbetarens tillstånd).
+// share_location:false stoppar delningen direkt.
+app.post('/api/bookings/:id/live-location', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.live_phase !== 'on_the_way' || booking.status !== 'accepted')
+    return res.status(409).json({ error: 'Position delas bara under på-väg-fasen' });
+  if (req.body?.share_location === false) {
+    db.prepare(`UPDATE bookings SET live_location_consent=0, live_lat=NULL, live_lng=NULL WHERE id=?`)
+      .run(booking.id);
+    return liveResponse(req, res, booking.id, { location_shared: false });
+  }
+  const lat = validCoord(req.body?.lat, 90), lng = validCoord(req.body?.lng, 180);
+  if (lat === null || lng === null)
+    return res.status(400).json({ error: 'Position (lat/lng) krävs för att dela live-position' });
+  const eta = estimateEtaMinutes(lat, lng, booking, req.body?.eta_minutes);
+  db.prepare(`UPDATE bookings SET live_location_consent=1, live_lat=?, live_lng=?,
+      live_location_at=datetime('now'), eta_minutes=COALESCE(?, eta_minutes) WHERE id=?`)
+    .run(approxCoord(lat), approxCoord(lng), eta, booking.id);
+  liveResponse(req, res, booking.id, { location_shared: true });
+});
+
+// Starta arbetet – först efter kundens ID-verifiering vid dörren.
+app.post('/api/bookings/:id/start', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (req.user.id_card_status === 'blocked')
+    return res.status(403).json({ error: 'Ditt Dclean-ID är spärrat av admin – kontakta Dclean.', code: 'ID_CARD_BLOCKED' });
+  if (booking.status !== 'accepted')
+    return res.status(409).json({ error: `Kan inte starta när status är "${booking.status}"` });
+  if (booking.no_access_at && !booking.no_access_resolved_at)
+    return res.status(409).json({
+      error: '”Kommer inte in” är aktivt – markera att du kommit in först, eller avbryt efter timern.',
+      code: 'NO_ACCESS_ACTIVE' });
+  if (!booking.identity_verified_at) {
+    const mode = normalizeEntryMode(booking.entry_mode);
+    const messages = {
+      home: 'Kunden måste först verifiera ditt ID-kort vid dörren (QR-kod eller engångskod) innan arbetet kan starta.',
+      keybox: 'Checka in på plats och bekräfta insläppet med nyckel/kod i appen innan arbetet kan starta.',
+      remote: 'Fjärrverifieringen måste godkännas först: checka in med position och foto, och vänta på kundens godkännande (eller admins efter 15 minuter).',
+    };
+    return res.status(409).json({ error: messages[mode],
+      code: mode === 'remote' ? 'REMOTE_VERIFICATION_REQUIRED' : 'IDENTITY_VERIFICATION_REQUIRED',
+      entry_mode: mode });
+  }
+  db.prepare(`UPDATE bookings SET status='in_progress', live_phase='in_progress',
+      started_at=datetime('now'), paused_at='', pause_reason='', pause_note='',
+      total_paused_seconds=0, live_location_consent=0, live_lat=NULL, live_lng=NULL
+    WHERE id=?`).run(booking.id);
+  recordEvent(booking.id, req.user.id, 'started', `${req.user.name} startade städningen`);
+  notify(booking.customer_id, 'Städningen har börjat 🧹',
+    `${req.user.name} är på plats och har börjat. Beräknad tid: ${booking.hours} tim – följ förloppet live i appen.`);
+  const beforeCount = db.prepare(
+    "SELECT COUNT(*) c FROM booking_photos WHERE booking_id=? AND phase='before'").get(booking.id).c;
+  liveResponse(req, res, booking.id, booking.photo_consent && beforeCount === 0
+    ? { photo_reminder: '📸 Påminnelse: kunden har gett fototillstånd men inga före-bilder är uppladdade (kök, badrum, vardagsrum).' }
+    : {});
+});
+
+// Pausa vid hinder på plats, med anledning. Kunden + admin notifieras.
+app.post('/api/bookings/:id/pause', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'in_progress' || booking.live_phase === 'paused')
+    return res.status(409).json({ error: 'Bara ett pågående uppdrag kan pausas' });
+  const reason = String(req.body?.reason || '');
+  const note = String(req.body?.note || '').trim().slice(0, 500);
+  if (!PAUSE_REASONS[reason])
+    return res.status(400).json({ error: 'Välj en anledning till pausen', pause_reasons: PAUSE_REASONS });
+  if (reason === 'other' && note.length < 5)
+    return res.status(400).json({ error: 'Beskriv hindret kort så kunden och admin förstår' });
+  if (contactViolation(req.user.id, 'pause_note', note, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  db.prepare(`UPDATE bookings SET live_phase='paused', paused_at=datetime('now'),
+      pause_reason=?, pause_note=? WHERE id=?`).run(reason, note, booking.id);
+  const text = PAUSE_REASONS[reason] + (note ? ' – ' + note : '');
+  recordEvent(booking.id, req.user.id, 'paused', text);
+  notify(booking.customer_id, 'Städningen är pausad ⏸️',
+    `${req.user.name} har pausat uppdraget: ${text}. Tiden räknas inte under pausen.`);
+  notifyAdmins('⏸️ Uppdrag pausat – hinder på plats',
+    `Bokning #${booking.id} (${req.user.name}): ${text}`);
+  liveResponse(req, res, booking.id);
+});
+
+// Återuppta efter paus; paustiden läggs till totalen och dras från arbetstiden.
+app.post('/api/bookings/:id/resume', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'in_progress' || booking.live_phase !== 'paused')
+    return res.status(409).json({ error: 'Uppdraget är inte pausat' });
+  const pausedAt = parseDbTime(booking.paused_at);
+  const pauseSeconds = pausedAt ? Math.max(0, Math.round((Date.now() - pausedAt.getTime()) / 1000)) : 0;
+  db.prepare(`UPDATE bookings SET live_phase='in_progress', paused_at='',
+      total_paused_seconds=COALESCE(total_paused_seconds,0)+? WHERE id=?`)
+    .run(pauseSeconds, booking.id);
+  recordEvent(booking.id, req.user.id, 'resumed',
+    `${req.user.name} återupptog städningen efter ${Math.round(pauseSeconds / 60)} min paus`);
+  notify(booking.customer_id, 'Städningen fortsätter ▶️',
+    `${req.user.name} har återupptagit uppdraget. Pausen varade ca ${Math.round(pauseSeconds / 60)} minuter.`);
+  liveResponse(req, res, booking.id, { pause_seconds: pauseSeconds });
+});
+
+// Avsluta: betalningen hålls vidare i 48h (bekräftelse/reklamation).
+app.post('/api/bookings/:id/complete', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'in_progress')
+    return res.status(409).json({ error: 'Starta uppdraget först (efter ID-verifiering) innan det kan markeras klart' });
+  if (booking.live_phase === 'paused')
+    return res.status(409).json({ error: 'Uppdraget är pausat – återuppta det först, eller kontakta admin om hindret inte kan lösas' });
+  const pending = pendingTimeRequest(booking.id);
+  if (pending?.type === 'early_finish')
+    return res.status(409).json({ error: '”Klart tidigare” väntar på kundens bekräftelse. Kunden kan bekräfta prisjusteringen i appen, eller så avbryter du förfrågan och avslutar till ordinarie pris.',
+      code: 'EARLY_FINISH_PENDING', time_request: pending });
+  finishBooking(booking, req.user, `${req.user.name} markerade städningen klar`);
+  const afterCount = db.prepare(
+    "SELECT COUNT(*) c FROM booking_photos WHERE booking_id=? AND phase='after'").get(booking.id).c;
+  liveResponse(req, res, booking.id, booking.photo_consent && afterCount === 0
+    ? { photo_reminder: '📸 Påminnelse: ladda upp efter-bilder (kök, badrum, vardagsrum) så kunden ser resultatet – det skyddar dig vid reklamation.' }
+    : {});
+});
+
+// ---------- Insläpp: nyckel/kodlåda & fjärrverifiering ----------
+// Kunden kan ändra insläpp/instruktioner fram till start (t.ex. blir sen
+// och byter till kodlåda). Instruktioner visas bara för accepterad städare.
+app.put('/api/bookings/:id/entry', auth, requireRole('customer'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.customer_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!['pending', 'accepted'].includes(booking.status) || booking.started_at)
+    return res.status(409).json({ error: 'Insläppet kan ändras fram till att städningen startar' });
+  if (booking.identity_verified_at)
+    return res.status(409).json({ error: 'Identiteten är redan verifierad – insläppet kan inte ändras' });
+  const entry = parseEntryInput(req.body || {}, booking);
+  const entryError = entryValidationError(entry);
+  if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED' });
+  const modeChanged = entry.entry_mode !== normalizeEntryMode(booking.entry_mode);
+  db.prepare(`UPDATE bookings SET entry_mode=?, entry_instructions=?,
+      entry_confirmed_at=CASE WHEN ? THEN '' ELSE entry_confirmed_at END,
+      remote_requested_at=CASE WHEN ? THEN '' ELSE remote_requested_at END,
+      remote_rejected_at=CASE WHEN ? THEN '' ELSE remote_rejected_at END,
+      remote_reject_note=CASE WHEN ? THEN '' ELSE remote_reject_note END
+    WHERE id=?`)
+    .run(entry.entry_mode, entry.entry_instructions,
+      modeChanged ? 1 : 0, modeChanged ? 1 : 0, modeChanged ? 1 : 0, modeChanged ? 1 : 0,
+      booking.id);
+  recordEvent(booking.id, req.user.id, 'entry_updated',
+    `Kunden uppdaterade insläppet: ${ENTRY_MODE_SHORT[entry.entry_mode]}`);
+  if (booking.worker_id) notify(booking.worker_id, '🔑 Insläppet har uppdaterats',
+    `Bokning #${booking.id}: insläpp är nu ”${ENTRY_MODE_SHORT[entry.entry_mode]}”.` +
+    (entry.entry_mode === 'keybox' ? ' Instruktionerna för nyckel/kod finns i bokningen.' : ''));
+  liveResponse(req, res, booking.id);
+});
+
+// Nyckel/kodlåda: städaren checkar in och bekräftar att hen kommit in
+// enligt instruktionerna. Det ersätter ID-verifieringen vid dörren.
+app.post('/api/bookings/:id/entry/confirm', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (req.user.id_card_status === 'blocked')
+    return res.status(403).json({ error: 'Ditt Dclean-ID är spärrat av admin – kontakta Dclean.', code: 'ID_CARD_BLOCKED' });
+  if (normalizeEntryMode(booking.entry_mode) !== 'keybox')
+    return res.status(409).json({ error: 'Denna bokning har inte nyckel/kodlåda som insläpp', code: 'ENTRY_MODE_MISMATCH' });
+  if (booking.status !== 'accepted')
+    return res.status(409).json({ error: 'Insläppet bekräftas för ett accepterat uppdrag innan start' });
+  if (!booking.checkin_at)
+    return res.status(409).json({ error: 'Checka in på plats först, bekräfta sedan insläppet med nyckel/kod.', code: 'CHECKIN_REQUIRED' });
+  if (booking.no_access_at && !booking.no_access_resolved_at)
+    return res.status(409).json({ error: '”Kommer inte in” är aktivt – markera först att du kommit in.', code: 'NO_ACCESS_ACTIVE' });
+  db.prepare(`UPDATE bookings SET entry_confirmed_at=datetime('now'),
+      identity_verified_at=datetime('now'), identity_verified_by=?, identity_method='keybox',
+      live_phase='arrived' WHERE id=?`).run(req.user.id, booking.id);
+  db.prepare(`INSERT INTO identity_checks(booking_id,worker_id,worker_code,checked_by,method,result)
+    VALUES(?,?,?,?, 'keybox','verified')`)
+    .run(booking.id, req.user.id, req.user.worker_code || '', req.user.id);
+  recordEvent(booking.id, req.user.id, 'entry_confirmed',
+    `${req.user.name} checkade in och bekräftade insläpp med nyckel/kod`);
+  notify(booking.customer_id, '🔑 Städaren är inne',
+    `${req.user.name} (${req.user.worker_code || ''}) har checkat in och kommit in med nyckel/kod enligt dina instruktioner. Arbetet kan starta.`);
+  liveResponse(req, res, booking.id);
+});
+
+// Fjärrverifiering: städaren checkar in med position + foto vid dörren.
+// Kunden godkänner i appen innan start; admin kan godkänna efter 15 min
+// utan svar. Fotot är privat (kund, tilldelad städare, admin).
+const entryPhotoDir = path.join(__dirname, '..', 'uploads', 'entry-photos');
+fs.mkdirSync(entryPhotoDir, { recursive: true });
+const entryPhotoUpload = multer({
+  storage: multer.diskStorage({
+    destination: entryPhotoDir,
+    filename: (req, file, cb) => cb(null,
+      'entry-' + req.params.id + '-' + req.user.id + '-' + Date.now() + '-' +
+      crypto.randomBytes(4).toString('hex') + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    cb(ok ? null : new Error('Bilden måste vara JPG, PNG eller WEBP'), ok);
+  },
+});
+app.post('/api/bookings/:id/remote-verification', auth, requireRole('worker'),
+  entryPhotoUpload.single('photo'), (req, res) => {
+  const cleanup = () => { if (req.file) fs.unlink(req.file.path, () => {}); };
+  const fail = (status, error, code) => { cleanup(); return res.status(status).json({ error, ...(code ? { code } : {}) }); };
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return fail(404, 'Bokningen finns inte');
+  if (booking.worker_id !== req.user.id)
+    return fail(403, 'Detta är inte ditt uppdrag');
+  if (req.user.id_card_status === 'blocked')
+    return fail(403, 'Ditt Dclean-ID är spärrat av admin – kontakta Dclean.', 'ID_CARD_BLOCKED');
+  if (normalizeEntryMode(booking.entry_mode) !== 'remote')
+    return fail(409, 'Denna bokning har inte fjärrverifiering som insläpp', 'ENTRY_MODE_MISMATCH');
+  if (booking.status !== 'accepted')
+    return fail(409, 'Fjärrverifiering görs för ett accepterat uppdrag innan start');
+  if (booking.identity_verified_at)
+    return fail(409, 'Insläppet är redan godkänt – du kan starta arbetet');
+  if (!req.file)
+    return fail(400, 'Ta ett foto vid dörren (t.ex. port/dörr eller dig själv vid adressen) för fjärrverifieringen.', 'REMOTE_PHOTO_REQUIRED');
+  const lat = validCoord(req.body?.lat, 90), lng = validCoord(req.body?.lng, 180);
+  if (lat === null || lng === null)
+    return fail(400, 'Position krävs för fjärrverifiering – tillåt platsåtkomst och försök igen.', 'REMOTE_POSITION_REQUIRED');
+  const km = (booking.lat != null && booking.lng != null)
+    ? distanceBetween({ lat, lng }, booking).km : null;
+  const oldPhoto = booking.remote_photo;
+  db.prepare(`UPDATE bookings SET checkin_at=COALESCE(NULLIF(checkin_at,''), datetime('now')),
+      checkin_lat=?, checkin_lng=?, checkin_distance_m=?,
+      remote_requested_at=datetime('now'), remote_photo=?, remote_photo_original_name=?,
+      remote_lat=?, remote_lng=?, remote_distance_m=?,
+      remote_approved_at='', remote_approved_by=NULL,
+      remote_rejected_at='', remote_reject_note='',
+      live_phase='arrived', live_location_consent=0, live_lat=NULL, live_lng=NULL
+    WHERE id=?`)
+    .run(approxCoord(lat), approxCoord(lng), km === null ? null : Math.round(km * 1000),
+      req.file.filename, req.file.originalname, approxCoord(lat), approxCoord(lng),
+      km === null ? null : Math.round(km * 1000), booking.id);
+  if (oldPhoto && oldPhoto !== req.file.filename)
+    fs.unlink(path.join(entryPhotoDir, path.basename(oldPhoto)), () => {});
+  recordEvent(booking.id, req.user.id, 'remote_verification_requested',
+    `${req.user.name} checkade in med position och foto för fjärrverifiering` +
+    (km !== null ? ` (ca ${Math.round(km * 1000)} m från adressen)` : ''));
+  notify(booking.customer_id, '📸 Godkänn insläppet i appen',
+    `${req.user.name} (${req.user.worker_code || ''}) är på plats och har checkat in med position och foto. ` +
+    'Öppna bokningen, kontrollera fotot och godkänn insläppet så arbetet kan starta. ' +
+    `Svarar du inte inom ${REMOTE_ADMIN_AFTER_MINUTES} minuter kan Dclean admin godkänna efter kontroll.`);
+  notifyAdmins('📸 Fjärrverifiering väntar',
+    `Bokning #${booking.id}: ${req.user.name} väntar på kundens godkännande. Admin kan godkänna efter ${REMOTE_ADMIN_AFTER_MINUTES} min utan svar.`);
+  liveResponse(req, res, booking.id);
+});
+app.get('/api/bookings/:id/remote-photo', auth, (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const allowed = req.user.role === 'admin' || booking.customer_id === req.user.id ||
+    (booking.worker_id && booking.worker_id === req.user.id);
+  if (!allowed)
+    return res.status(403).json({ error: 'Fjärrverifieringsfotot är privat – bara kunden, den tilldelade städaren och admin kan se det.' });
+  if (!booking.remote_photo) return res.status(404).json({ error: 'Inget fjärrverifieringsfoto finns' });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.sendFile(path.join(entryPhotoDir, path.basename(booking.remote_photo)));
+});
+function loadRemoteBooking(req, res) {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) { res.status(404).json({ error: 'Bokningen finns inte' }); return null; }
+  if (req.user.role === 'customer' && booking.customer_id !== req.user.id) {
+    res.status(403).json({ error: 'Detta är inte din bokning' }); return null;
+  }
+  if (normalizeEntryMode(booking.entry_mode) !== 'remote') {
+    res.status(409).json({ error: 'Denna bokning har inte fjärrverifiering som insläpp' }); return null;
+  }
+  if (!booking.remote_requested_at || booking.remote_approved_at || booking.remote_rejected_at) {
+    res.status(409).json({ error: 'Ingen fjärrverifiering väntar på beslut' }); return null;
+  }
+  return booking;
+}
+app.post('/api/bookings/:id/remote-verification/approve', auth, requireRole('customer', 'admin'), (req, res) => {
+  const booking = loadRemoteBooking(req, res); if (!booking) return;
+  if (req.user.role === 'admin') {
+    const requested = parseDbTime(booking.remote_requested_at);
+    const earliest = requested
+      ? new Date(requested.getTime() + REMOTE_ADMIN_AFTER_MINUTES * 60000) : null;
+    if (earliest && Date.now() < earliest.getTime())
+      return res.status(409).json({
+        error: `Kunden har ${REMOTE_ADMIN_AFTER_MINUTES} minuter på sig att godkänna först. Admin kan godkänna från kl ${earliest.toISOString().slice(11, 16)} UTC om kunden inte svarat.`,
+        code: 'REMOTE_ADMIN_TOO_EARLY', admin_can_approve_at: earliest.toISOString() });
+  }
+  const worker = db.prepare('SELECT * FROM users WHERE id=?').get(booking.worker_id);
+  if (worker?.id_card_status === 'blocked')
+    return res.status(403).json({ error: 'Städarens Dclean-ID är spärrat – insläppet kan inte godkännas.' });
+  const method = req.user.role === 'admin' ? 'remote_admin' : 'remote_customer';
+  db.prepare(`UPDATE bookings SET remote_approved_at=datetime('now'), remote_approved_by=?,
+      identity_verified_at=datetime('now'), identity_verified_by=?, identity_method=?,
+      live_phase='arrived' WHERE id=?`).run(req.user.id, req.user.id, method, booking.id);
+  db.prepare(`INSERT INTO identity_checks(booking_id,worker_id,worker_code,checked_by,method,result)
+    VALUES(?,?,?,?,?,'verified')`)
+    .run(booking.id, booking.worker_id, worker?.worker_code || '', req.user.id, method);
+  recordEvent(booking.id, req.user.id, 'remote_verification_approved',
+    req.user.role === 'admin'
+      ? 'Admin godkände fjärrverifieringen efter kontroll av incheckning och foto (kunden svarade inte)'
+      : 'Kunden godkände fjärrverifieringen i appen');
+  notify(booking.worker_id, '✅ Insläppet godkänt',
+    (req.user.role === 'admin' ? 'Dclean admin har godkänt din fjärrverifiering. ' : 'Kunden har godkänt din fjärrverifiering. ') +
+    'Du kan starta städningen.');
+  if (req.user.role === 'admin') notify(booking.customer_id, 'Insläppet godkänt av Dclean',
+    `Du svarade inte inom ${REMOTE_ADMIN_AFTER_MINUTES} minuter, så Dclean admin kontrollerade städarens incheckning och foto och godkände insläppet för bokning #${booking.id}.`);
+  liveResponse(req, res, booking.id);
+});
+app.post('/api/bookings/:id/remote-verification/reject', auth, requireRole('customer', 'admin'), (req, res) => {
+  const booking = loadRemoteBooking(req, res); if (!booking) return;
+  const note = String(req.body?.note || '').trim().slice(0, 500);
+  if (contactViolation(req.user.id, 'remote_reject_note', note, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  db.prepare(`UPDATE bookings SET remote_rejected_at=datetime('now'), remote_reject_note=?
+    WHERE id=?`).run(note, booking.id);
+  const worker = db.prepare('SELECT worker_code FROM users WHERE id=?').get(booking.worker_id);
+  db.prepare(`INSERT INTO identity_checks(booking_id,worker_id,worker_code,checked_by,method,result,reason)
+    VALUES(?,?,?,?,?,'rejected',?)`)
+    .run(booking.id, booking.worker_id, worker?.worker_code || '', req.user.id,
+      req.user.role === 'admin' ? 'remote_admin' : 'remote_customer',
+      note || 'Fjärrverifieringen avvisades');
+  recordEvent(booking.id, req.user.id, 'remote_verification_rejected',
+    'Fjärrverifieringen avvisades' + (note ? ': ' + note : ''));
+  notify(booking.worker_id, '⚠️ Fjärrverifieringen avvisades',
+    'Insläppet godkändes inte' + (note ? `: ${note}` : '.') +
+    ' Kontrollera att du är vid rätt adress och skicka en ny incheckning med foto, eller skriv i chatten.');
+  notifyAdmins('⚠️ Fjärrverifiering avvisad', `Bokning #${booking.id}` + (note ? `: ${note}` : ''));
+  liveResponse(req, res, booking.id);
+});
+
+// ---------- "Kommer inte in": timer, chatt/samtal, avbryt ----------
+// Städaren trycker när hen är på plats men inte kommer in. Kunden och
+// admin notifieras direkt, chatten/samtalet i appen används för att lösa
+// det, och efter 20 minuter kan uppdraget avbrytas med ersättning.
+app.post('/api/bookings/:id/no-access', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'accepted')
+    return res.status(409).json({ error: '”Kommer inte in” gäller ett accepterat uppdrag innan start' });
+  if (booking.identity_verified_at)
+    return res.status(409).json({ error: 'Insläppet är redan verifierat – arbetet kan starta' });
+  if (booking.no_access_at && !booking.no_access_resolved_at)
+    return liveResponse(req, res, booking.id, { already_reported: true });
+  const note = String(req.body?.note || '').trim().slice(0, 500);
+  if (contactViolation(req.user.id, 'no_access_note', note, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  const lat = validCoord(req.body?.lat, 90), lng = validCoord(req.body?.lng, 180);
+  const km = (lat !== null && lng !== null && booking.lat != null && booking.lng != null)
+    ? distanceBetween({ lat, lng }, booking).km : null;
+  db.prepare(`UPDATE bookings SET no_access_at=datetime('now'), no_access_note=?,
+      no_access_resolved_at='', live_phase='no_access',
+      checkin_at=COALESCE(NULLIF(checkin_at,''), datetime('now')),
+      checkin_lat=COALESCE(?, checkin_lat), checkin_lng=COALESCE(?, checkin_lng),
+      checkin_distance_m=COALESCE(?, checkin_distance_m),
+      live_location_consent=0, live_lat=NULL, live_lng=NULL WHERE id=?`)
+    .run(note, lat === null ? null : approxCoord(lat), lng === null ? null : approxCoord(lng),
+      km === null ? null : Math.round(km * 1000), booking.id);
+  const fresh = db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id);
+  const deadline = noAccessDeadline(fresh);
+  recordEvent(booking.id, req.user.id, 'no_access',
+    `${req.user.name} kommer inte in` + (note ? ': ' + note : '') +
+    ` – ${NO_ACCESS_WAIT_MINUTES}-minuterstimern har startat`);
+  insertChatSystemMessage(fresh, req.user,
+    `🚪 Jag är på plats men kommer inte in${note ? ': ' + note : ''}. ` +
+    `Timern på ${NO_ACCESS_WAIT_MINUTES} minuter har startat – svara här eller ring mig i appen så löser vi det.`);
+  notify(booking.customer_id, '🚪 Städaren kommer inte in!',
+    `${req.user.name} är på plats men kommer inte in (bokning #${booking.id})` +
+    (note ? `: ${note}` : '.') +
+    ` Du har ${NO_ACCESS_WAIT_MINUTES} minuter på dig – svara i chatten, ring i appen eller tryck ”Jag är framme / släpper in”. ` +
+    `Annars kan uppdraget avbrytas med ${NO_ACCESS_FEE_PCT} % avgift på arbetspriset enligt villkoren.`);
+  notifyAdmins('🚪 Städare kommer inte in',
+    `Bokning #${booking.id} (${req.user.name}): ${note || 'ingen beskrivning'}. Timer till ${deadline ? deadline.toISOString() : ''}.`);
+  liveResponse(req, res, booking.id);
+});
+app.post('/api/bookings/:id/no-access/resolve', auth, requireRole('customer', 'worker', 'admin'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isCustomer = req.user.role === 'customer' && booking.customer_id === req.user.id;
+  const isWorker = req.user.role === 'worker' && booking.worker_id === req.user.id;
+  if (!isCustomer && !isWorker && req.user.role !== 'admin')
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!booking.no_access_at || booking.no_access_resolved_at)
+    return res.status(409).json({ error: 'Inget aktivt ”kommer inte in” att lösa' });
+  db.prepare(`UPDATE bookings SET no_access_resolved_at=datetime('now'),
+      live_phase='arrived',
+      customer_arrived_notice_at=CASE WHEN ? THEN datetime('now') ELSE customer_arrived_notice_at END
+    WHERE id=?`).run(isCustomer ? 1 : 0, booking.id);
+  recordEvent(booking.id, req.user.id, 'no_access_resolved',
+    isCustomer ? 'Kunden är framme / släpper in städaren – timern stoppad'
+      : isWorker ? 'Städaren kom in – timern stoppad' : 'Admin markerade insläppet löst');
+  const fresh = db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id);
+  insertChatSystemMessage(fresh, req.user.role === 'admin'
+    ? { ...req.user, role: 'customer' } : req.user,
+    isCustomer ? '✅ Jag är framme nu och släpper in dig!' : '✅ Jag kom in nu, tack!');
+  if (isCustomer && booking.worker_id) notify(booking.worker_id, '✅ Kunden släpper in dig',
+    'Kunden är framme – ”kommer inte in”-timern är stoppad.');
+  if (isWorker) notify(booking.customer_id, '✅ Städaren kom in',
+    `${req.user.name} har kommit in och timern är stoppad.`);
+  liveResponse(req, res, booking.id);
+});
+app.post('/api/bookings/:id/no-access/cancel', auth, requireRole('worker', 'admin'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (req.user.role === 'worker' && booking.worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte ditt uppdrag' });
+  if (booking.status !== 'accepted' || !booking.no_access_at || booking.no_access_resolved_at)
+    return res.status(409).json({ error: 'Inget aktivt ”kommer inte in” att avbryta' });
+  const deadline = noAccessDeadline(booking);
+  if (deadline && Date.now() < deadline.getTime())
+    return res.status(409).json({
+      error: `Vänta tills timern gått ut (${NO_ACCESS_WAIT_MINUTES} minuter) innan uppdraget kan avbrytas. Försök under tiden nå kunden via chatt/samtal i appen.`,
+      code: 'NO_ACCESS_TIMER_RUNNING', deadline_at: deadline.toISOString(),
+      seconds_left: Math.max(0, Math.round((deadline.getTime() - Date.now()) / 1000)) });
+  const result = cancelForNoAccess(booking, req.user);
+  emitLive(booking.id);
+  res.json({ ok: true, cancellation: { ...result, reason: 'no_access',
+      fee_pct: NO_ACCESS_FEE_PCT, wait_minutes: NO_ACCESS_WAIT_MINUTES },
+    booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user) });
+});
+
+// ---------- Försening: snabbknappar + "Jag är framme" ----------
+// Båda parter kan meddela försening direkt i appen; det syns i livechatten
+// och som notis. Kunden som blir sen till insläppet använder detta, och
+// städaren som blir sen på vägen likaså. Privata nummer byts aldrig.
+app.post('/api/bookings/:id/delay', auth, requireRole('customer', 'worker'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isCustomer = req.user.role === 'customer' && booking.customer_id === req.user.id;
+  const isWorker = req.user.role === 'worker' && booking.worker_id === req.user.id;
+  if (!isCustomer && !isWorker)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!['accepted', 'in_progress'].includes(booking.status))
+    return res.status(409).json({ error: 'Försening meddelas för en accepterad bokning – chatten öppnas när städaren accepterat.' });
+  const minutes = Math.round(Number(req.body?.minutes));
+  if (!DELAY_OPTIONS.includes(minutes))
+    return res.status(400).json({ error: `Välj försening: ${DELAY_OPTIONS.join(', ')} minuter`, delay_options: DELAY_OPTIONS });
+  const note = String(req.body?.note || '').trim().slice(0, 300);
+  if (contactViolation(req.user.id, 'delay_note', note, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  if (isWorker) {
+    db.prepare(`UPDATE bookings SET worker_delay_minutes=?, worker_delay_at=datetime('now'),
+        worker_delay_note=?, worker_arrived_notice_at='',
+        eta_minutes=CASE WHEN live_phase='on_the_way' AND eta_minutes IS NOT NULL
+          THEN eta_minutes+? ELSE eta_minutes END WHERE id=?`)
+      .run(minutes, note, minutes, booking.id);
+  } else {
+    db.prepare(`UPDATE bookings SET customer_delay_minutes=?, customer_delay_at=datetime('now'),
+        customer_delay_note=?, customer_arrived_notice_at='' WHERE id=?`)
+      .run(minutes, note, booking.id);
+  }
+  const fresh = db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id);
+  const who = isWorker ? 'Städaren' : 'Kunden';
+  recordEvent(booking.id, req.user.id, 'delay', `${who} blir ca ${minutes} min sen` + (note ? ': ' + note : ''));
+  insertChatSystemMessage(fresh, req.user,
+    `⏰ Jag blir ca ${minutes} minuter sen${note ? ': ' + note : ''}.`);
+  const otherId = isWorker ? booking.customer_id : booking.worker_id;
+  notify(otherId, `⏰ ${who} blir ca ${minutes} min sen`,
+    `Bokning #${booking.id} (${booking.date} kl ${booking.time})` + (note ? `: ${note}` : '.') +
+    ' Svara i chatten i appen vid behov – privata nummer byts aldrig.');
+  if (booking.no_access_at && !booking.no_access_resolved_at)
+    notifyAdmins('⏰ Försening under ”kommer inte in”',
+      `Bokning #${booking.id}: ${who.toLowerCase()} blir ca ${minutes} min sen.`);
+  liveResponse(req, res, booking.id);
+});
+app.post('/api/bookings/:id/arrived-notice', auth, requireRole('customer', 'worker'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isCustomer = req.user.role === 'customer' && booking.customer_id === req.user.id;
+  const isWorker = req.user.role === 'worker' && booking.worker_id === req.user.id;
+  if (!isCustomer && !isWorker)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!['accepted', 'in_progress'].includes(booking.status))
+    return res.status(409).json({ error: '”Jag är framme” gäller en accepterad bokning' });
+  if (isWorker) {
+    const lat = validCoord(req.body?.lat, 90), lng = validCoord(req.body?.lng, 180);
+    const km = (lat !== null && lng !== null && booking.lat != null && booking.lng != null)
+      ? distanceBetween({ lat, lng }, booking).km : null;
+    db.prepare(`UPDATE bookings SET worker_arrived_notice_at=datetime('now'),
+        checkin_at=COALESCE(NULLIF(checkin_at,''), datetime('now')),
+        checkin_lat=COALESCE(?, checkin_lat), checkin_lng=COALESCE(?, checkin_lng),
+        checkin_distance_m=COALESCE(?, checkin_distance_m),
+        live_phase=CASE WHEN status='accepted' AND live_phase<>'no_access' THEN 'arrived' ELSE live_phase END,
+        live_location_consent=0, live_lat=NULL, live_lng=NULL WHERE id=?`)
+      .run(lat === null ? null : approxCoord(lat), lng === null ? null : approxCoord(lng),
+        km === null ? null : Math.round(km * 1000), booking.id);
+  } else {
+    db.prepare(`UPDATE bookings SET customer_arrived_notice_at=datetime('now'),
+        no_access_resolved_at=CASE WHEN no_access_at<>'' AND no_access_resolved_at=''
+          THEN datetime('now') ELSE no_access_resolved_at END,
+        live_phase=CASE WHEN live_phase='no_access' THEN 'arrived' ELSE live_phase END
+      WHERE id=?`).run(booking.id);
+  }
+  const fresh = db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id);
+  recordEvent(booking.id, req.user.id, 'arrived_notice',
+    isWorker ? `${req.user.name} är framme` : 'Kunden är framme / släpper in');
+  insertChatSystemMessage(fresh, req.user, isWorker
+    ? '📍 Jag är framme nu!'
+    : '📍 Jag är framme nu och släpper in dig!');
+  notify(isWorker ? booking.customer_id : booking.worker_id,
+    isWorker ? '📍 Städaren är framme' : '📍 Kunden är framme',
+    isWorker
+      ? `${req.user.name} är framme vid adressen (bokning #${booking.id}).`
+      : 'Kunden är framme och släpper in dig – timern är stoppad om den var igång.');
+  liveResponse(req, res, booking.id);
+});
+
+// ---------- Klart tidigare & extra tid ----------
+// Städaren trycker "Klart tidigare": kunden bekräftar och priset justeras
+// till faktisk tid. Extra tid begärs av ena parten och godkänns av den
+// andra innan priset höjs. Allt loggas och syns i livechatten.
+app.post('/api/bookings/:id/time-requests', auth, requireRole('customer', 'worker'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isCustomer = req.user.role === 'customer' && booking.customer_id === req.user.id;
+  const isWorker = req.user.role === 'worker' && booking.worker_id === req.user.id;
+  if (!isCustomer && !isWorker)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  const type = String(req.body?.type || '');
+  if (!['early_finish', 'extra_time'].includes(type))
+    return res.status(400).json({ error: 'Välj typ: early_finish (klart tidigare) eller extra_time (extra tid)' });
+  const note = String(req.body?.note || '').trim().slice(0, 300);
+  if (contactViolation(req.user.id, 'time_request_note', note, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  const pending = pendingTimeRequest(booking.id);
+  if (pending)
+    return res.status(409).json({ error: 'En tidsförfrågan väntar redan på svar – den måste avgöras först.',
+      code: 'TIME_REQUEST_PENDING', time_request: pending });
+  let minutes, billedMinutes = 0, calc, newHours;
+  if (type === 'early_finish') {
+    if (!isWorker)
+      return res.status(403).json({ error: 'Det är städaren som markerar ”Klart tidigare” – kunden bekräftar prisjusteringen.' });
+    if (booking.status !== 'in_progress' || booking.live_phase === 'paused')
+      return res.status(409).json({ error: '”Klart tidigare” kan bara användas under pågående städning (inte pausad).' });
+    const worked = workedSeconds(booking);
+    minutes = Math.max(1, Math.round((worked || 0) / 60));
+    if (minutes < 15)
+      return res.status(409).json({ error: 'Städningen har just börjat – ”Klart tidigare” kan användas efter minst 15 minuters arbete.' });
+    billedMinutes = Math.max(EARLY_FINISH_MIN_BILLED_MINUTES, Math.ceil(minutes / 15) * 15);
+    const plannedMinutes = Math.round((Number(booking.hours) || 0) * 60);
+    if (billedMinutes >= plannedMinutes)
+      return res.status(409).json({ error: 'Den bokade tiden är i princip slut – avsluta uppdraget som vanligt till ordinarie pris.' });
+    newHours = billedMinutes / 60;
+    calc = priceForHours(booking, newHours).calc;
+  } else {
+    if (!['accepted', 'in_progress'].includes(booking.status))
+      return res.status(409).json({ error: 'Extra tid kan begäras för en accepterad eller pågående bokning.' });
+    minutes = Math.round(Number(req.body?.minutes));
+    if (!EXTRA_TIME_OPTIONS.includes(minutes))
+      return res.status(400).json({ error: `Välj extra tid: ${EXTRA_TIME_OPTIONS.join(', ')} minuter`,
+        extra_time_options: EXTRA_TIME_OPTIONS });
+    billedMinutes = minutes;
+    newHours = (Number(booking.hours) || 0) + minutes / 60;
+    calc = priceForHours(booking, newHours).calc;
+  }
+  const priceDelta = calc.price - booking.price;
+  const info = db.prepare(`INSERT INTO booking_time_requests
+      (booking_id,type,requested_by,requested_role,minutes,billed_minutes,price_delta,note)
+    VALUES(?,?,?,?,?,?,?,?)`)
+    .run(booking.id, type, req.user.id, req.user.role, minutes, billedMinutes, priceDelta, note);
+  const request = timeRequestRow(db.prepare('SELECT * FROM booking_time_requests WHERE id=?')
+    .get(info.lastInsertRowid));
+  const otherId = isWorker ? booking.customer_id : booking.worker_id;
+  if (type === 'early_finish') {
+    recordEvent(booking.id, req.user.id, 'early_finish_requested',
+      `${req.user.name} är klar tidigare efter ${minutes} min – priset justeras med ${priceDelta} kr vid kundens bekräftelse`);
+    insertChatSystemMessage(booking, req.user,
+      `✨ Jag är klar tidigare! Faktisk tid ${minutes} min (debiteras ${billedMinutes} min). ` +
+      `Priset sänks med ${Math.abs(priceDelta)} kr till ${calc.price} kr – bekräfta i appen så avslutas uppdraget.`);
+    notify(otherId, '✨ Klart tidigare – bekräfta prisjusteringen',
+      `${req.user.name} är klar efter ${minutes} minuter i stället för bokade ${booking.hours} tim. ` +
+      `Bekräfta i appen så justeras priset från ${booking.price} kr till ${calc.price} kr (du får ${Math.abs(priceDelta)} kr tillbaka, testläge) och uppdraget avslutas.`);
+  } else {
+    recordEvent(booking.id, req.user.id, 'extra_time_requested',
+      `${req.user.name} begär ${minutes} min extra tid (+${priceDelta} kr)`);
+    insertChatSystemMessage(booking, req.user,
+      `⏱️ Jag föreslår ${minutes} minuter extra tid. Priset ökar med ${priceDelta} kr till ${calc.price} kr – godkänn i appen om det passar.`);
+    notify(otherId, '⏱️ Förslag om extra tid',
+      `${req.user.name} föreslår ${minutes} minuter extra städning för bokning #${booking.id}. ` +
+      `Priset ökar med ${priceDelta} kr till ${calc.price} kr. Godkänn eller avvisa i appen – utan godkännande debiteras inget extra.`);
+  }
+  liveResponse(req, res, booking.id, { time_request: request });
+});
+function loadTimeRequest(req, res) {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) { res.status(404).json({ error: 'Bokningen finns inte' }); return null; }
+  const request = timeRequestRow(db.prepare(
+    'SELECT * FROM booking_time_requests WHERE id=? AND booking_id=?')
+    .get(req.params.requestId, booking.id));
+  if (!request) { res.status(404).json({ error: 'Tidsförfrågan finns inte' }); return null; }
+  if (request.status !== 'pending') {
+    res.status(409).json({ error: 'Tidsförfrågan är redan avgjord' }); return null;
+  }
+  return { booking, request };
+}
+app.post('/api/bookings/:id/time-requests/:requestId/approve', auth,
+  requireRole('customer', 'worker', 'admin'), (req, res) => {
+  const ctx = loadTimeRequest(req, res); if (!ctx) return;
+  const { booking, request } = ctx;
+  const isCustomer = req.user.role === 'customer' && booking.customer_id === req.user.id;
+  const isWorker = req.user.role === 'worker' && booking.worker_id === req.user.id;
+  if (req.user.role !== 'admin' && !isCustomer && !isWorker)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (req.user.id === request.requested_by)
+    return res.status(403).json({ error: 'Motparten måste godkänna tidsförfrågan – du kan inte godkänna din egen.' });
+  if (request.type === 'early_finish' && req.user.role === 'worker')
+    return res.status(403).json({ error: 'Kunden bekräftar ”Klart tidigare” och prisjusteringen.' });
+  let calc, newHours;
+  if (request.type === 'early_finish') {
+    if (booking.status !== 'in_progress')
+      return res.status(409).json({ error: 'Uppdraget pågår inte längre' });
+    newHours = request.billed_minutes / 60;
+    calc = priceForHours(booking, newHours).calc;
+  } else {
+    if (!['accepted', 'in_progress'].includes(booking.status))
+      return res.status(409).json({ error: 'Extra tid kan bara läggas till en accepterad eller pågående bokning' });
+    newHours = (Number(booking.hours) || 0) + request.minutes / 60;
+    calc = priceForHours(booking, newHours).calc;
+  }
+  const delta = applyPriceCalc(booking, calc, newHours);
+  db.prepare(`UPDATE booking_time_requests SET status='approved', price_delta=?,
+      decided_at=datetime('now'), decided_by=? WHERE id=?`)
+    .run(delta, req.user.id, request.id);
+  if (request.type === 'early_finish') {
+    db.prepare('UPDATE bookings SET actual_worked_minutes=? WHERE id=?')
+      .run(request.minutes, booking.id);
+    recordEvent(booking.id, req.user.id, 'early_finish_approved',
+      `Klart tidigare bekräftat: faktisk tid ${request.minutes} min, debiteras ${request.billed_minutes} min, pris ${calc.price} kr (${delta} kr)`);
+    insertChatSystemMessage(booking, req.user.role === 'admin'
+      ? { ...req.user, role: 'customer' } : req.user,
+      `✅ Klart tidigare bekräftat. Nytt pris ${calc.price} kr – ${Math.abs(delta)} kr återbetalas. Tack för idag!`);
+    const workerUser = db.prepare('SELECT * FROM users WHERE id=?').get(booking.worker_id);
+    finishBooking(db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id),
+      workerUser || req.user,
+      `${workerUser?.name || 'Städaren'} blev klar tidigare (${request.minutes} min) – priset justerades till ${calc.price} kr`);
+    notify(booking.worker_id, '✅ Klart tidigare bekräftat',
+      `Kunden bekräftade. Du får ${calc.worker_amount} kr för ${request.billed_minutes} debiterade minuter (släpps efter 48h/bekräftelse som vanligt).`);
+    notify(booking.customer_id, 'Priset har justerats ✨',
+      `Städningen blev klar på ${request.minutes} minuter. Nytt pris ${calc.price} kr – ${Math.abs(delta)} kr återbetalas till dig (testläge).`);
+  } else {
+    recordEvent(booking.id, req.user.id, 'extra_time_approved',
+      `${request.minutes} min extra tid godkänd – nytt pris ${calc.price} kr (+${delta} kr), total tid ${newHours} tim`);
+    insertChatSystemMessage(booking, req.user.role === 'admin'
+      ? { ...req.user, role: 'customer' } : req.user,
+      `✅ Extra tid godkänd: +${request.minutes} min. Nytt pris ${calc.price} kr.`);
+    notify(request.requested_by, '✅ Extra tid godkänd',
+      `${request.minutes} minuter extra är godkänt för bokning #${booking.id}. Nytt pris ${calc.price} kr, total tid ${newHours} tim.`);
+    const otherId = request.requested_by === booking.customer_id
+      ? booking.worker_id : booking.customer_id;
+    if (otherId && otherId !== req.user.id) notify(otherId, '⏱️ Extra tid tillagd',
+      `Bokning #${booking.id} förlängdes med ${request.minutes} minuter. Nytt pris ${calc.price} kr.`);
+  }
+  liveResponse(req, res, booking.id, {
+    time_request: timeRequestRow(db.prepare('SELECT * FROM booking_time_requests WHERE id=?').get(request.id)),
+    price_delta: delta, new_price: calc.price });
+});
+app.post('/api/bookings/:id/time-requests/:requestId/reject', auth,
+  requireRole('customer', 'worker', 'admin'), (req, res) => {
+  const ctx = loadTimeRequest(req, res); if (!ctx) return;
+  const { booking, request } = ctx;
+  const isCustomer = req.user.role === 'customer' && booking.customer_id === req.user.id;
+  const isWorker = req.user.role === 'worker' && booking.worker_id === req.user.id;
+  if (req.user.role !== 'admin' && !isCustomer && !isWorker)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (req.user.id === request.requested_by)
+    return res.status(403).json({ error: 'Du kan avbryta din egen förfrågan i stället för att avvisa den.' });
+  db.prepare(`UPDATE booking_time_requests SET status='rejected',
+      decided_at=datetime('now'), decided_by=? WHERE id=?`).run(req.user.id, request.id);
+  recordEvent(booking.id, req.user.id, request.type + '_rejected',
+    request.type === 'early_finish'
+      ? 'Kunden bekräftade inte ”Klart tidigare” – ordinarie pris/tid gäller'
+      : 'Extra tid avvisades – ordinarie pris/tid gäller');
+  insertChatSystemMessage(booking, req.user.role === 'admin'
+    ? { ...req.user, role: 'customer' } : req.user,
+    request.type === 'early_finish'
+      ? 'Jag bekräftar inte klart tidigare just nu – fortsätt gärna den bokade tiden eller skriv här.'
+      : 'Extra tid passar inte just nu – vi kör på bokad tid.');
+  notify(request.requested_by, 'Tidsförfrågan avvisades',
+    request.type === 'early_finish'
+      ? 'Kunden bekräftade inte ”Klart tidigare”. Ordinarie pris gäller om du avslutar nu – skriv i chatten vid behov.'
+      : 'Extra tid avvisades. Ordinarie bokad tid och pris gäller.');
+  liveResponse(req, res, booking.id, {
+    time_request: timeRequestRow(db.prepare('SELECT * FROM booking_time_requests WHERE id=?').get(request.id)) });
+});
+app.post('/api/bookings/:id/time-requests/:requestId/cancel', auth,
+  requireRole('customer', 'worker'), (req, res) => {
+  const ctx = loadTimeRequest(req, res); if (!ctx) return;
+  const { booking, request } = ctx;
+  if (request.requested_by !== req.user.id)
+    return res.status(403).json({ error: 'Bara den som skapade förfrågan kan avbryta den' });
+  db.prepare(`UPDATE booking_time_requests SET status='cancelled',
+      decided_at=datetime('now'), decided_by=? WHERE id=?`).run(req.user.id, request.id);
+  recordEvent(booking.id, req.user.id, request.type + '_cancelled', 'Tidsförfrågan avbröts');
+  const otherId = req.user.id === booking.customer_id ? booking.worker_id : booking.customer_id;
+  if (otherId) notify(otherId, 'Tidsförfrågan avbröts',
+    `Förfrågan om ${request.type === 'early_finish' ? 'klart tidigare' : 'extra tid'} för bokning #${booking.id} avbröts. Ordinarie tid/pris gäller.`);
+  liveResponse(req, res, booking.id, {
+    time_request: timeRequestRow(db.prepare('SELECT * FROM booking_time_requests WHERE id=?').get(request.id)) });
+});
+
+// Kontakta admin direkt från uppdraget (arbetare eller kund).
+app.post('/api/bookings/:id/contact-admin', auth, requireRole('worker', 'customer'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isWorker = req.user.role === 'worker' && booking.worker_id === req.user.id;
+  const isCustomer = req.user.role === 'customer' && booking.customer_id === req.user.id;
+  if (!isWorker && !isCustomer)
+    return res.status(403).json({ error: 'Du kan bara kontakta admin om dina egna uppdrag/bokningar' });
+  if (['cancelled'].includes(booking.status))
+    return res.status(409).json({ error: 'Bokningen är avbokad' });
+  const body = String(req.body?.message || '').trim().slice(0, 1000);
+  if (body.length < 3) return res.status(400).json({ error: 'Skriv ett meddelande till admin' });
+  if (contactViolation(req.user.id, 'admin_message', body, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  const info = db.prepare(`INSERT INTO booking_messages(booking_id,sender_id,sender_role,body)
+    VALUES(?,?,?,?)`).run(booking.id, req.user.id, req.user.role, body);
+  recordEvent(booking.id, req.user.id, 'admin_message',
+    `${req.user.name} (${req.user.role === 'worker' ? 'arbetare' : 'kund'}) kontaktade admin`);
+  notifyAdmins('💬 Meddelande om pågående uppdrag',
+    `Bokning #${booking.id} – ${req.user.name} (${req.user.role === 'worker' ? 'arbetare' : 'kund'}): ${body}`);
+  emitLive(booking.id);
+  res.status(201).json({ ok: true,
+    message: db.prepare('SELECT * FROM booking_messages WHERE id=?').get(info.lastInsertRowid) });
+});
+
+// Live-vy för en bokning: status, händelselogg och meddelandetråd.
+app.get('/api/bookings/:id/live', auth, (req, res) => {
+  const booking = db.prepare(bookingSelect + ' WHERE b.id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isAdmin = req.user.role === 'admin';
+  if (!isAdmin && booking.customer_id !== req.user.id && booking.worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  const events = db.prepare(`SELECT e.*, u.name actor_name FROM booking_events e
+    LEFT JOIN users u ON u.id=e.actor_id WHERE e.booking_id=? ORDER BY e.id`).all(booking.id);
+  let messages = db.prepare(`SELECT m.*, u.name sender_name FROM booking_messages m
+    JOIN users u ON u.id=m.sender_id WHERE m.booking_id=? AND m.channel='admin' ORDER BY m.id`).all(booking.id);
+  if (!isAdmin) {
+    // Kund ser bara sin egen tråd med admin, arbetare bara sin egen.
+    messages = messages.filter(m => m.sender_id === req.user.id || m.recipient_id === req.user.id);
+  }
+  res.json({ booking: decorateBooking(booking, req.user), events, messages, pause_reasons: PAUSE_REASONS });
+});
+
+// Chatt + samtal mellan kund och accepterad arbetare (se chat.js).
+registerChatRoutes(app, { auth, requireRole, notify, io, contactViolation, CONTACT_WARNING });
+
+// Avbokning med regler: gratis >24h före start (och alltid om uppdraget
+// ännu inte accepterats eller admin avbokar). Sen avbokning av accepterat
+// uppdrag: 50 % avgift, arbetaren får avgiften minus serviceavgift,
+// resten återbetalas till kunden.
+app.post('/api/bookings/:id/cancel', auth, requireRole('customer', 'admin'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (req.user.role === 'customer' && booking.customer_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!['pending', 'accepted'].includes(booking.status))
+    return res.status(409).json({ error: 'Bokningen kan inte avbokas i detta läge – kontakta Dclean' });
+  const startAt = bookingStartAt(booking);
+  const hoursUntil = startAt ? (startAt - new Date()) / 3600000 : null;
+  const isLate = req.user.role === 'customer' && booking.status === 'accepted' && booking.worker_id
+    && hoursUntil !== null && hoursUntil < CANCELLATION_FREE_HOURS;
+  const laborPrice = Math.max(0, booking.price - (Number(booking.supplies_fee) || 0));
+  const fee = isLate ? Math.round(laborPrice * LATE_CANCELLATION_FEE_PCT / 100) : 0;
+  const platformAmount = fee ? Math.round(fee * (Number(booking.commission_pct) || 15) / 100) : 0;
+  const workerComp = fee - platformAmount;
+  const refund = booking.price - fee;
+  db.prepare(`UPDATE bookings SET status='cancelled', live_phase='cancelled',
+      live_location_consent=0, live_lat=NULL, live_lng=NULL,
+      cancelled_at=datetime('now'), cancelled_by=?, cancellation_fee=?,
+      cancellation_worker_amount=?, cancellation_platform_amount=?, cancellation_refund=?
+    WHERE id=?`).run(req.user.id, fee, workerComp, platformAmount, refund, booking.id);
+  const pay = db.prepare('SELECT * FROM payments WHERE booking_id=? ORDER BY id LIMIT 1').get(booking.id);
+  if (pay) {
+    if (fee > 0) {
+      db.prepare(`UPDATE payments SET status='partially_refunded', payout_status='released',
+          refund_amount=?, cancellation_fee=?, commission_amount=?, worker_amount=?,
+          payout_date=?, released_at=datetime('now') WHERE id=?`)
+        .run(refund, fee, platformAmount, workerComp, todayStr(), pay.id);
+    } else {
+      db.prepare(`UPDATE payments SET status='refunded', payout_status='refunded',
+          refund_amount=amount WHERE id=?`).run(pay.id);
+    }
+  }
+  recordEvent(booking.id, req.user.id, 'cancelled',
+    fee > 0 ? `Sen avbokning: avgift ${fee} kr, städaren får ${workerComp} kr, ${refund} kr återbetalas`
+      : 'Avbokad utan avgift, hela beloppet återbetalas');
+  if (booking.worker_id) notify(booking.worker_id,
+    fee > 0 ? 'Sen avbokning – du får ersättning' : 'Bokning avbokad',
+    fee > 0
+      ? `Bokning #${booking.id} (${booking.date} kl ${booking.time}) avbokades mindre än 24 timmar före start. Du får ${workerComp} kr i ersättning för den reserverade tiden.`
+      : `Bokning #${booking.id} (${booking.date} kl ${booking.time}) har avbokats utan avgift.`);
+  else if (booking.requested_worker_id) notify(booking.requested_worker_id, 'Bokning avbokad',
+    `Förfrågan om bokning #${booking.id} (${booking.date} kl ${booking.time}) har avbokats.`);
+  if (req.user.role === 'admin') notify(booking.customer_id, 'Din bokning har avbokats',
+    `Bokning #${booking.id} avbokades av Dclean. Hela beloppet (${refund} kr) återbetalas (testläge).`);
+  emitLive(booking.id);
+  res.json({ ok: true,
+    cancellation: { fee, worker_compensation: workerComp, platform_amount: platformAmount,
+      refund, late: Boolean(isLate), free_hours: CANCELLATION_FREE_HOURS },
+    booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user) });
+});
+
+// Arbetaren checkar in vid ankomst: tid + ungefärlig position sparas.
+// Positionen används bara för att visa avstånd till bokningsadressen.
+app.post('/api/bookings/:id/checkin', auth, requireRole('worker'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte ditt uppdrag – endast den bokade arbetaren kan checka in' });
+  if (req.user.id_card_status === 'blocked')
+    return res.status(403).json({ error: 'Ditt Dclean-ID är spärrat av admin – kontakta Dclean.', code: 'ID_CARD_BLOCKED' });
+  if (booking.status !== 'accepted')
+    return res.status(409).json({ error: 'Incheckning kan bara göras för ett accepterat uppdrag' });
+  const lat = validCoord(req.body?.lat, 90), lng = validCoord(req.body?.lng, 180);
+  const km = (lat !== null && lng !== null && booking.lat != null && booking.lng != null)
+    ? distanceBetween({ lat, lng }, booking).km : null;
+  db.prepare(`UPDATE bookings SET checkin_at=datetime('now'), checkin_lat=?, checkin_lng=?,
+    checkin_distance_m=?, live_phase='arrived', live_location_consent=0,
+    live_lat=NULL, live_lng=NULL WHERE id=?`)
+    .run(lat === null ? null : approxCoord(lat), lng === null ? null : approxCoord(lng),
+      km === null ? null : Math.round(km * 1000), booking.id);
+  recordEvent(booking.id, req.user.id, 'arrived', `${req.user.name} checkade in på plats`);
+  const entryMode = normalizeEntryMode(booking.entry_mode);
+  notify(booking.customer_id, 'Din städare har checkat in 📍',
+    `${req.user.name} (${req.user.worker_code || ''}) är på plats. ` +
+    (entryMode === 'home' ? 'Kontrollera ID-kortet vid dörren innan arbetet startar.'
+      : entryMode === 'keybox' ? 'Städaren använder nyckel/kod enligt dina instruktioner och bekräftar insläppet i appen.'
+      : 'Städaren skickar position och foto för fjärrverifiering – godkänn insläppet i appen.'));
+  emitLive(booking.id);
+  res.json({ ok: true, booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user) });
+});
+
+// Kunden verifierar vid dörren att rätt person kommit: skannar QR-koden
+// (klistrar in QR-innehållet) eller skriver arbetar-ID + engångskod.
+// Fel ID/kod loggas och admin + arbetare notifieras (möjlig ersättare).
+app.post('/api/bookings/:id/verify-identity', auth, requireRole('customer', 'admin'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (req.user.role === 'customer' && booking.customer_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!booking.worker_id)
+    return res.status(409).json({ error: 'Ingen städare är tilldelad bokningen ännu' });
+  if (!['accepted', 'in_progress'].includes(booking.status))
+    return res.status(409).json({ error: 'Identiteten verifieras vid ankomst, innan arbetet startar' });
+  if (normalizeEntryMode(booking.entry_mode) !== 'home' && req.body?.admin_override !== true)
+    return res.status(409).json({
+      error: normalizeEntryMode(booking.entry_mode) === 'keybox'
+        ? 'Denna bokning har nyckel/kodlåda – städaren bekräftar insläppet i appen efter incheckning.'
+        : 'Denna bokning har fjärrverifiering – godkänn städarens incheckning med position och foto i appen.',
+      code: 'ENTRY_MODE_MISMATCH', entry_mode: normalizeEntryMode(booking.entry_mode) });
+  const worker = db.prepare('SELECT * FROM users WHERE id=?').get(booking.worker_id);
+  let givenCode = String(req.body?.worker_code || '').trim().toUpperCase();
+  let givenOtp = String(req.body?.one_time_code || '').trim();
+  const qr = String(req.body?.qr_payload || '').trim();
+  let method = 'code';
+  if (qr) {
+    method = 'qr';
+    const parts = qr.split('|');
+    if (parts[0] === 'DCLEAN-ID' && parts.length >= 3) { givenCode = parts[1].toUpperCase(); givenOtp = parts[2]; }
+    else return res.status(400).json({ error: 'QR-koden känns inte igen som ett Dclean ID-kort' });
+  }
+  if (req.user.role === 'admin' && req.body?.admin_override === true) method = 'admin';
+  const reject = (status, error, reason) => {
+    db.prepare(`INSERT INTO identity_checks(booking_id,worker_id,worker_code,checked_by,method,result,reason)
+      VALUES(?,?,?,?,?,'rejected',?)`).run(booking.id, worker.id, givenCode, req.user.id, method, reason);
+    db.prepare("SELECT id FROM users WHERE role='admin'").all()
+      .forEach(a => notify(a.id, '⚠️ Misslyckad ID-verifiering',
+        `Bokning #${booking.id}: ${reason} Förväntat ${worker.worker_code}, angivet ${givenCode || '(tomt)'}.`));
+    return res.status(status).json({ error, code: 'IDENTITY_REJECTED',
+      expected_worker: { name: worker.name, worker_code: worker.worker_code,
+        photo_url: worker.photo ? '/uploads/photos/' + worker.photo : '' } });
+  };
+  if (worker.id_card_status === 'blocked')
+    return reject(403, 'Denna städares Dclean-ID är spärrat. Släpp inte in personen – kontakta Dclean.', 'Spärrat arbetar-ID');
+  if (method !== 'admin') {
+    if (!givenCode || givenCode !== String(worker.worker_code || '').toUpperCase())
+      return reject(400, `Fel arbetar-ID. Personen vid dörren ska vara ${worker.name} med ID ${worker.worker_code}. Släpp inte in någon annan.`, 'Fel arbetar-ID angivet');
+    if (!idCodeValid(worker, givenOtp))
+      return reject(400, 'Engångskoden är fel eller har gått ut. Be städaren öppna sitt ID-kort i appen och visa en ny kod.', 'Fel/utgången engångskod');
+  }
+  db.prepare(`UPDATE bookings SET identity_verified_at=datetime('now'), identity_verified_by=?,
+    identity_method=?, live_phase=CASE WHEN status='accepted' THEN 'arrived' ELSE live_phase END
+    WHERE id=?`).run(req.user.id, method, booking.id);
+  recordEvent(booking.id, req.user.id, 'identity_verified', `Kunden verifierade ${worker.name} (${worker.worker_code}) vid dörren`);
+  db.prepare(`INSERT INTO identity_checks(booking_id,worker_id,worker_code,checked_by,method,result)
+    VALUES(?,?,?,?,?,'verified')`).run(booking.id, worker.id, worker.worker_code, req.user.id, method);
+  notify(worker.id, 'Identitet verifierad ✅',
+    `Kunden har verifierat ditt ID-kort (${worker.worker_code}) för bokning #${booking.id}. Du kan börja städa.`);
+  emitLive(booking.id);
+  res.json({ ok: true, verified: true, method,
+    worker: { name: worker.name, worker_code: worker.worker_code,
+      photo_url: worker.photo ? '/uploads/photos/' + worker.photo : '' },
+    booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user) });
+});
+
+// ---------- Före/efter-bilder (privata, kräver kundens tillstånd) ----------
+// Arbetaren fotograferar kök/badrum/vardagsrum före start och efter
+// avslutat arbete. Bilderna ligger i en privat mapp (ingen statisk
+// servering) och hämtas bara via autentiserad endpoint av kunden, den
+// tilldelade arbetaren eller admin – t.ex. som bevis vid reklamation.
+// De visas aldrig publikt och hamnar aldrig i arbetarens galleri.
+const bookingPhotoDir = path.join(__dirname, '..', 'uploads', 'booking-photos');
+fs.mkdirSync(bookingPhotoDir, { recursive: true });
+const bookingPhotoUpload = multer({
+  storage: multer.diskStorage({
+    destination: bookingPhotoDir,
+    filename: (req, file, cb) => cb(null,
+      'booking-' + req.params.id + '-' + req.user.id + '-' + Date.now() + '-' +
+      crypto.randomBytes(4).toString('hex') + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    cb(ok ? null : new Error('Bilden måste vara JPG, PNG eller WEBP'), ok);
+  },
+});
+const MAX_PHOTOS_PER_PHASE = 12;
+function bookingPhotoRow(r) {
+  return {
+    id: r.id, booking_id: r.booking_id, worker_id: r.worker_id,
+    phase: r.phase, room: r.room, room_label: PHOTO_ROOMS[r.room] || r.room,
+    caption: r.caption || '', original_name: r.original_name || '',
+    created_at: r.created_at,
+    photo_url: `/api/bookings/${r.booking_id}/photos/${r.id}/file`,
+  };
+}
+function bookingPhotosPayload(bookingId) {
+  const booking = db.prepare('SELECT photo_consent FROM bookings WHERE id=?').get(bookingId);
+  const photos = db.prepare(
+    'SELECT * FROM booking_photos WHERE booking_id=? ORDER BY phase DESC, id').all(bookingId)
+    .map(bookingPhotoRow);
+  const missing = (phase) => PHOTO_REMINDER_ROOMS.filter(room =>
+    !photos.some(ph => ph.phase === phase && ph.room === room));
+  return {
+    photo_consent: Boolean(booking?.photo_consent),
+    rooms: PHOTO_ROOMS,
+    reminder_rooms: PHOTO_REMINDER_ROOMS,
+    max_per_phase: MAX_PHOTOS_PER_PHASE,
+    counts: {
+      before: photos.filter(ph => ph.phase === 'before').length,
+      after: photos.filter(ph => ph.phase === 'after').length,
+    },
+    // Påminnelse: vilka av kök/badrum/vardagsrum som saknar bild.
+    missing_rooms: { before: missing('before'), after: missing('after') },
+    photos,
+  };
+}
+// Vem får se bilderna? Admin, bokningens kund, tilldelad arbetare. Ingen annan.
+function canAccessBookingPhotos(user, booking) {
+  return user.role === 'admin' || booking.customer_id === user.id ||
+    (booking.worker_id && booking.worker_id === user.id);
+}
+function loadBookingForPhotos(req, res) {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) { res.status(404).json({ error: 'Bokningen finns inte' }); return null; }
+  if (!canAccessBookingPhotos(req.user, booking)) {
+    res.status(403).json({ error: 'Före/efter-bilder är privata – bara kunden, den tilldelade städaren och admin kan se dem.' });
+    return null;
+  }
+  return booking;
+}
+
+app.get('/api/bookings/:id/photos', auth, (req, res) => {
+  const booking = loadBookingForPhotos(req, res); if (!booking) return;
+  res.json(bookingPhotosPayload(booking.id));
+});
+
+app.get('/api/bookings/:id/photos/:photoId/file', auth, (req, res) => {
+  const booking = loadBookingForPhotos(req, res); if (!booking) return;
+  const photo = db.prepare('SELECT * FROM booking_photos WHERE id=? AND booking_id=?')
+    .get(req.params.photoId, booking.id);
+  if (!photo) return res.status(404).json({ error: 'Bilden finns inte' });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.sendFile(path.join(bookingPhotoDir, path.basename(photo.filename)));
+});
+
+// Kunden kan ge/återkalla fototillstånd även efter bokning (t.ex. ångra
+// sig). Återkallande stoppar nya uppladdningar direkt; redan uppladdade
+// bilder förblir synliga för kund/admin som dokumentation.
+app.put('/api/bookings/:id/photo-consent', auth, requireRole('customer'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.customer_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (['cancelled', 'completed', 'reviewed'].includes(booking.status))
+    return res.status(409).json({ error: 'Fototillståndet kan ändras fram till att städningen är slutförd' });
+  const consent = [true, 1, '1', 'true'].includes(req.body?.photoConsent ?? req.body?.photo_consent) ? 1 : 0;
+  db.prepare('UPDATE bookings SET photo_consent=?, photo_consent_at=? WHERE id=?')
+    .run(consent, consent ? sqlTime(new Date()) : '', booking.id);
+  recordEvent(booking.id, req.user.id, consent ? 'photo_consent_given' : 'photo_consent_revoked',
+    consent ? 'Kunden gav fototillstånd för före/efter-bilder'
+      : 'Kunden återkallade fototillståndet – inga fler bilder får laddas upp');
+  if (booking.worker_id) notify(booking.worker_id,
+    consent ? '📸 Fototillstånd givet' : '🚫 Fototillstånd återkallat',
+    consent
+      ? `Kunden tillåter före/efter-bilder för bokning #${booking.id} (kök, badrum, vardagsrum).`
+      : `Kunden har återkallat fototillståndet för bokning #${booking.id}. Ta inga fler bilder.`);
+  emitLive(booking.id);
+  res.json({ ok: true, ...bookingPhotosPayload(booking.id),
+    booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user) });
+});
+
+// Arbetaren laddar upp en före- eller efter-bild.
+// Före: på plats + ID-verifierad, innan start. Efter: under pågående
+// arbete (innan Avsluta) eller inom 48h-fönstret efter slutförande.
+app.post('/api/bookings/:id/photos', auth, requireRole('worker'),
+  bookingPhotoUpload.single('photo'), (req, res) => {
+  const cleanup = () => { if (req.file) fs.unlink(req.file.path, () => {}); };
+  const fail = (status, error, code) => { cleanup(); return res.status(status).json({ error, ...(code ? { code } : {}) }); };
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return fail(404, 'Bokningen finns inte');
+  if (booking.worker_id !== req.user.id)
+    return fail(403, 'Detta är inte ditt uppdrag – bara den tilldelade städaren kan ladda upp bilder');
+  if (!req.file) return fail(400, 'Ingen bild mottagen');
+  if (!booking.photo_consent)
+    return fail(403, 'Kunden har inte gett fototillstånd för denna bokning. Inga före/efter-bilder får tas eller laddas upp.', 'PHOTO_CONSENT_DENIED');
+  const phase = String(req.body?.phase || '');
+  if (!['before', 'after'].includes(phase))
+    return fail(400, 'Ange om bilden är före (before) eller efter (after) städningen');
+  const room = PHOTO_ROOMS[req.body?.room] ? req.body.room : 'other';
+  const caption = String(req.body?.caption || '').trim().slice(0, 140);
+  if (contactViolation(req.user.id, 'booking_photo_caption', caption, booking.id))
+    return fail(400, CONTACT_WARNING);
+  if (phase === 'before') {
+    if (booking.status !== 'accepted' || booking.started_at)
+      return fail(409, 'Före-bilder laddas upp på plats innan städningen startar.');
+    if (!booking.checkin_at || !booking.identity_verified_at)
+      return fail(409, 'Checka in och låt kunden verifiera ditt ID-kort vid dörren innan du tar före-bilder.');
+  } else if (!['in_progress', 'completed', 'reviewed'].includes(booking.status)) {
+    return fail(409, 'Efter-bilder laddas upp när arbetet är påbörjat eller avslutat.');
+  }
+  const count = db.prepare(
+    'SELECT COUNT(*) c FROM booking_photos WHERE booking_id=? AND phase=?').get(booking.id, phase).c;
+  if (count >= MAX_PHOTOS_PER_PHASE)
+    return fail(400, `Max ${MAX_PHOTOS_PER_PHASE} ${phase === 'before' ? 'före' : 'efter'}-bilder per bokning`);
+  const info = db.prepare(`INSERT INTO booking_photos(booking_id,worker_id,phase,room,filename,original_name,caption)
+    VALUES(?,?,?,?,?,?,?)`).run(booking.id, req.user.id, phase, room,
+    req.file.filename, req.file.originalname, caption);
+  const photo = bookingPhotoRow(db.prepare('SELECT * FROM booking_photos WHERE id=?').get(info.lastInsertRowid));
+  recordEvent(booking.id, req.user.id, phase + '_photo',
+    `${req.user.name} laddade upp en ${phase === 'before' ? 'före' : 'efter'}-bild (${PHOTO_ROOMS[room]})`);
+  notify(booking.customer_id, phase === 'before' ? '📸 Före-bild uppladdad' : '📸 Efter-bild uppladdad',
+    `${req.user.name} har laddat upp en ${phase === 'before' ? 'före' : 'efter'}-bild på ${PHOTO_ROOMS[room].toLowerCase()} för bokning #${booking.id}. Se bilderna i din bokning.`);
+  emitLive(booking.id);
+  res.status(201).json({ ok: true, photo, ...bookingPhotosPayload(booking.id) });
+});
+
+// Arbetaren kan ta bort sin egen bild fram till slutförande; därefter är
+// bilderna låsta som dokumentation (t.ex. vid reklamation).
+app.delete('/api/bookings/:id/photos/:photoId', auth, requireRole('worker'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte ditt uppdrag' });
+  if (['completed', 'reviewed'].includes(booking.status))
+    return res.status(409).json({ error: 'Bilderna är låsta efter slutförd städning som dokumentation' });
+  const photo = db.prepare('SELECT * FROM booking_photos WHERE id=? AND booking_id=? AND worker_id=?')
+    .get(req.params.photoId, booking.id, req.user.id);
+  if (!photo) return res.status(404).json({ error: 'Bilden finns inte' });
+  db.prepare('DELETE FROM booking_photos WHERE id=?').run(photo.id);
+  fs.unlink(path.join(bookingPhotoDir, path.basename(photo.filename)), () => {});
+  emitLive(booking.id);
+  res.json({ ok: true, ...bookingPhotosPayload(booking.id) });
+});
+
+// Kund bekräftar nöjdhet -> betalningen släpps direkt till arbetaren.
+app.post('/api/bookings/:id/confirm-satisfaction', auth, requireRole('customer'), (req, res) => {
+  processDueConfirmations();
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.customer_id !== req.user.id) return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (!['completed', 'reviewed'].includes(booking.status))
+    return res.status(409).json({ error: 'Städningen är inte slutförd ännu' });
+  if (booking.dispute_status === 'open')
+    return res.status(409).json({ error: 'En reklamation är öppen – admin avgör ärendet' });
+  const pay = db.prepare('SELECT * FROM payments WHERE booking_id=?').get(booking.id);
+  if (pay?.payout_status !== 'awaiting_confirmation')
+    return res.status(409).json({ error: 'Betalningen är redan släppt' });
+  const now = new Date();
+  db.prepare("UPDATE bookings SET customer_confirmed_at=? WHERE id=?").run(sqlTime(now), booking.id);
+  db.prepare(`UPDATE payments SET status='released', payout_status='released', released_at=?, payout_date=?
+    WHERE booking_id=?`).run(sqlTime(now), sqlTime(now).slice(0, 10), booking.id);
+  if (booking.worker_id) notify(booking.worker_id, 'Kunden är nöjd! 🎉',
+    `${booking.worker_amount} kr för bokning #${booking.id} har släppts till ditt saldo.`);
+  res.json({ ok: true, booking: decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(booking.id), req.user) });
+});
+
+// Reklamation inom 48h: beskrivning + valfri bild. Utbetalningen fryses
+// tills admin beslutat (omstädning / prisavdrag / full utbetalning).
+const complaintDir = path.join(__dirname, '..', 'uploads', 'complaints');
+fs.mkdirSync(complaintDir, { recursive: true });
+const complaintUpload = multer({
+  storage: multer.diskStorage({
+    destination: complaintDir,
+    filename: (req, file, cb) => cb(null, 'complaint-' + req.user.id + '-' + Date.now() + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    cb(ok ? null : new Error('Reklamationsbilden måste vara JPG, PNG eller WEBP'), ok);
+  },
+});
+app.post('/api/bookings/:id/complaint', auth, requireRole('customer'), complaintUpload.single('photo'), (req, res) => {
+  processDueConfirmations();
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.customer_id !== req.user.id) return res.status(403).json({ error: 'Detta är inte din bokning' });
+  const description = String(req.body?.description || '').trim();
+  if (description.length < 10)
+    return res.status(400).json({ error: 'Beskriv vad som inte blev bra (minst 10 tecken)' });
+  if (contactViolation(req.user.id, 'complaint', description, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  if (!['completed', 'reviewed'].includes(booking.status))
+    return res.status(409).json({ error: 'Du kan reklamera först när städningen är slutförd' });
+  if (booking.dispute_status === 'open')
+    return res.status(409).json({ error: 'En reklamation för denna bokning är redan öppen' });
+  const pay = db.prepare('SELECT * FROM payments WHERE booking_id=?').get(booking.id);
+  if (pay?.payout_status !== 'awaiting_confirmation')
+    return res.status(409).json({ error: 'Reklamationstiden (48 timmar) har gått ut eller betalningen är redan släppt – kontakta Dclean' });
+  const info = db.prepare(`INSERT INTO complaints(booking_id,customer_id,worker_id,description,photo,photo_original_name)
+    VALUES(?,?,?,?,?,?)`).run(booking.id, req.user.id, booking.worker_id, description,
+    req.file ? req.file.filename : '', req.file ? req.file.originalname : '');
+  db.prepare("UPDATE bookings SET dispute_status='open' WHERE id=?").run(booking.id);
+  db.prepare(`UPDATE payments SET status='disputed', payout_status='disputed', frozen_at=datetime('now')
+    WHERE booking_id=?`).run(booking.id);
+  if (booking.worker_id) notify(booking.worker_id, 'Reklamation mottagen ⚠️',
+    `Kunden har reklamerat bokning #${booking.id}. Utbetalningen är fryst tills admin granskat ärendet.`);
+  db.prepare("SELECT id FROM users WHERE role='admin'").all()
+    .forEach(a => notify(a.id, 'Ny reklamation', `Bokning #${booking.id} har reklamerats och väntar på beslut.`));
+  res.status(201).json({ ok: true, complaint: db.prepare('SELECT * FROM complaints WHERE id=?').get(info.lastInsertRowid) });
+});
+app.get('/api/bookings/:id/complaints', auth, (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (req.user.role !== 'admin' && booking.customer_id !== req.user.id && booking.worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Du har inte behörighet till detta ärende' });
+  res.json(db.prepare('SELECT * FROM complaints WHERE booking_id=? ORDER BY id DESC').all(booking.id));
+});
+app.get('/api/complaints/:id/photo', auth, (req, res) => {
+  const c = db.prepare('SELECT * FROM complaints WHERE id=?').get(req.params.id);
+  if (!c || !c.photo) return res.status(404).json({ error: 'Ingen bild finns' });
+  if (req.user.role !== 'admin' && c.customer_id !== req.user.id && c.worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Du har inte behörighet till denna bild' });
+  res.sendFile(path.join(complaintDir, c.photo));
+});
+
+// Recension – endast efter slutförd bokning, en gång.
+app.post('/api/bookings/:id/review', auth, requireRole('customer'), (req, res) => {
+  const { stars, text } = req.body || {};
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.customer_id !== req.user.id) return res.status(403).json({ error: 'Detta är inte din bokning' });
+  if (booking.status !== 'completed') return res.status(409).json({ error: 'Du kan bara betygsätta efter slutförd städning' });
+  const s = Number(stars);
+  if (!(s >= 1 && s <= 5)) return res.status(400).json({ error: 'Betyget måste vara 1–5 stjärnor' });
+  if (contactViolation(req.user.id, 'review', text, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  db.prepare('INSERT INTO reviews(booking_id,customer_id,worker_id,stars,text) VALUES(?,?,?,?,?)')
+    .run(booking.id, req.user.id, booking.worker_id, s, text || '');
+  db.prepare("UPDATE bookings SET status='reviewed' WHERE id=?").run(booking.id);
+  const agg = db.prepare('SELECT AVG(stars) avg, COUNT(*) c FROM reviews WHERE worker_id=?').get(booking.worker_id);
+  db.prepare('UPDATE users SET rating_avg=?, rating_count=? WHERE id=?')
+    .run(Math.round(agg.avg * 10) / 10, agg.c, booking.worker_id);
+  notify(booking.worker_id, 'Ny recension ⭐', `Du fick ${s} av 5 stjärnor.`);
+  res.status(201).json({ ok: true });
+});
+
+// ---------- Arbetare ----------
+app.put('/api/worker/availability', auth, requireRole('worker'), (req, res) => {
+  if (req.body.available && !profileCompletion(req.user).required_complete) {
+    const pc = profileCompletion(req.user);
+    return res.status(403).json({
+      error: `Komplettera din profil (steg 2, ${pc.percent} % klart) innan du kan bli tillgänglig för uppdrag. Saknas: ${pc.missing_labels.join(', ')}.`,
+      code: 'PROFILE_INCOMPLETE', profile_completion: pc,
+    });
+  }
+  if (req.body.available && !accountActivated(req.user)) {
+    return res.status(403).json({
+      error: 'Aktivera kontot med koden via e-post eller SMS innan du kan bli tillgänglig för uppdrag.',
+      code: 'ACTIVATION_REQUIRED', phone_masked: maskMobile(req.user.phone),
+      email_masked: maskEmail(req.user.email),
+    });
+  }
+  const available = req.body.available ? 1 : 0;
+  db.prepare('UPDATE users SET available=? WHERE id=?').run(available, req.user.id);
+  res.json({ available: !!available });
+});
+app.get('/api/worker/level', auth, requireRole('worker'), (req, res) => {
+  const completedJobs = db.prepare(
+    "SELECT COUNT(*) c FROM bookings WHERE worker_id=? AND status IN ('completed','reviewed')")
+    .get(req.user.id).c;
+  res.json({ level: workerLevel({ ...req.user, completed_jobs: completedJobs }) });
+});
+app.get('/api/worker/price-suggestion', auth, requireRole('worker'), (req, res) => {
+  res.json({ ...suggestPrice(req.user), current_rate: req.user.hourly_rate || null });
+});
+app.get('/api/worker/income', auth, requireRole('worker'), (req, res) => {
+  processDueConfirmations();
+  const rows = db.prepare(`SELECT b.id, b.date, b.price, b.commission_amount,
+      CASE WHEN b.status='cancelled' THEN b.cancellation_worker_amount
+           ELSE COALESCE(p.worker_amount, b.worker_amount) END AS worker_amount, b.status,
+      b.confirmation_deadline, b.dispute_status, b.tip_amount, b.cancellation_fee,
+      b.cancellation_worker_amount,
+      s.name service_name, p.payout_status, p.payout_date, p.refund_amount
+    FROM bookings b JOIN services s ON s.id=b.service_id
+    LEFT JOIN payments p ON p.id=(SELECT MIN(p2.id) FROM payments p2 WHERE p2.booking_id=b.id)
+    WHERE b.worker_id=? AND (b.status IN ('completed','reviewed')
+      OR (b.status='cancelled' AND b.cancellation_worker_amount>0)) ORDER BY b.id DESC`).all(req.user.id);
+  const tipRows = db.prepare(`SELECT t.*, p.payout_status, p.payout_date FROM tips t
+    LEFT JOIN payments p ON p.id=t.payment_id WHERE t.worker_id=? ORDER BY t.id DESC`).all(req.user.id);
+  const tipsReleased = tipRows.filter(t => t.payout_status === 'released')
+    .reduce((sum, t) => sum + t.amount, 0);
+  const tipsPaid = tipRows.filter(t => t.payout_status === 'paid')
+    .reduce((sum, t) => sum + t.amount, 0);
+  const tipsTotal = tipRows.reduce((sum, t) => sum + t.amount, 0);
+  const completedJobs = db.prepare(
+    "SELECT COUNT(*) c FROM bookings WHERE worker_id=? AND status IN ('completed','reviewed')")
+    .get(req.user.id).c;
+  const today = new Date().toISOString().slice(0, 10);
+  const sum = (list) => list.reduce((s, r) => s + r.worker_amount, 0);
+  // Tillgängligt saldo: släppt och utbetalningsdatum passerat (eller redan utbetalt räknas separat)
+  const available = rows.filter(r => r.payout_status === 'released' && r.payout_date && r.payout_date <= today);
+  const awaiting = rows.filter(r => r.payout_status === 'awaiting_confirmation');
+  const frozen = rows.filter(r => r.payout_status === 'disputed');
+  const pending = [...awaiting, ...frozen,
+    ...rows.filter(r => r.payout_status === 'released' && (!r.payout_date || r.payout_date > today))];
+  const paid = rows.filter(r => r.payout_status === 'paid');
+  // Bokade men ej slutförda jobb = kommande intäkt
+  const upcomingJobs = db.prepare(`SELECT COALESCE(SUM(worker_amount),0) c FROM bookings
+    WHERE worker_id=? AND status IN ('accepted','in_progress')`).get(req.user.id).c;
+  const reviews = db.prepare(`SELECT r.*, c.name customer_name FROM reviews r JOIN users c ON c.id=r.customer_id
+    WHERE r.worker_id=? ORDER BY r.id DESC`).all(req.user.id);
+  res.json({
+    level: workerLevel({ ...req.user, completed_jobs: completedJobs }),
+    completed_jobs: completedJobs,
+    tips_total: tipsTotal, tips_released: tipsReleased, tips_paid: tipsPaid, tips: tipRows,
+    cancellation_compensation_total: rows
+      .filter(r => r.status === 'cancelled')
+      .reduce((sum, r) => sum + (r.cancellation_worker_amount || 0), 0),
+    balance_available: sum(available) + tipsReleased,
+    balance_pending: sum(pending),
+    balance_awaiting_confirmation: sum(awaiting),
+    balance_frozen_dispute: sum(frozen),
+    total_earned: sum(rows) + tipsTotal,
+    total_paid_out: sum(paid) + tipsPaid,
+    upcoming_jobs_amount: upcomingJobs,
+    upcoming_payouts: pending.map(r => ({ booking_id: r.id, amount: r.worker_amount, payout_date: r.payout_date,
+      status: r.payout_status, confirmation_deadline: r.confirmation_deadline })),
+    bank_masked: maskBank(req.user),
+    swish_masked: maskSwish(req.user.swish_number),
+    has_swish: Boolean(req.user.swish_number),
+    bankid_verified: Boolean(req.user.bankid_verified),
+    has_bank: Boolean(maskBank(req.user)),
+    payout_mode: 'test', // riktiga banköverföringar kräver bank-/Stripeavtal
+    total: sum(rows) + tipsTotal, // bakåtkompatibilitet
+    bookings: rows, reviews,
+  });
+});
+
+const uploadDir = path.join(__dirname, '..', 'uploads');
+fs.mkdirSync(uploadDir, { recursive: true });
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: uploadDir,
+    filename: (req, file, cb) => cb(null, req.user.id + '-' + Date.now() + path.extname(file.originalname)),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    cb(ok ? null : new Error('Endast PDF, JPG, PNG eller WEBP tillåts'), ok);
+  },
+});
+app.post('/api/worker/documents', auth, requireRole('worker'), upload.single('document'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Ingen fil mottagen' });
+  const docType = ['cv', 'id', 'certificate', 'other'].includes(req.body.doc_type) ? req.body.doc_type : 'other';
+  const info = db.prepare('INSERT INTO documents(user_id,filename,original_name,mime,size,doc_type) VALUES(?,?,?,?,?,?)')
+    .run(req.user.id, req.file.filename, req.file.originalname, req.file.mimetype, req.file.size, docType);
+  const { user: docUser, profile_completion } = refreshProfileCompletion(req.user.id);
+  res.status(201).json({ ...db.prepare('SELECT * FROM documents WHERE id=?').get(info.lastInsertRowid),
+    profile_completion, user: publicUser(docUser) });
+});
+app.get('/api/worker/documents', auth, requireRole('worker', 'admin'), (req, res) => {
+  const userId = req.user.role === 'admin' && req.query.userId ? req.query.userId : req.user.id;
+  res.json(db.prepare('SELECT * FROM documents WHERE user_id=? ORDER BY id DESC').all(userId));
+});
+
+// Profilbild (kund, arbetare och admin)
+const photoDir = path.join(uploadDir, 'photos');
+fs.mkdirSync(photoDir, { recursive: true });
+const photoUpload = multer({
+  storage: multer.diskStorage({
+    destination: photoDir,
+    filename: (req, file, cb) => cb(null, 'user-' + req.user.id + '-' + Date.now() + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    cb(ok ? null : new Error('Profilbilden måste vara JPG, PNG eller WEBP'), ok);
+  },
+});
+app.post('/api/me/photo', auth, photoUpload.single('photo'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Ingen bild mottagen' });
+  db.prepare('UPDATE users SET photo=? WHERE id=?').run(req.file.filename, req.user.id);
+  const { user, profile_completion } = refreshProfileCompletion(req.user.id);
+  mirrorUser(user);
+  res.status(201).json({ user: publicUser(user), profile_completion });
+});
+app.use('/uploads/photos', express.static(photoDir));
+
+// Jobbgalleri: arbetaren visar bilder från utförda jobb på profilen.
+const galleryDir = path.join(uploadDir, 'gallery');
+fs.mkdirSync(galleryDir, { recursive: true });
+const galleryUpload = multer({
+  storage: multer.diskStorage({
+    destination: galleryDir,
+    filename: (req, file, cb) => cb(null, 'job-' + req.user.id + '-' + Date.now() + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    cb(ok ? null : new Error('Galleribilden måste vara JPG, PNG eller WEBP'), ok);
+  },
+});
+const galleryRow = (g) => ({ ...g, url: '/uploads/gallery/' + g.filename });
+app.post('/api/worker/gallery', auth, requireRole('worker'), galleryUpload.single('photo'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Ingen bild mottagen' });
+  const caption = String(req.body?.caption || '').slice(0, 140);
+  if (contactViolation(req.user.id, 'gallery_caption', caption))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  const count = db.prepare('SELECT COUNT(*) c FROM worker_gallery WHERE user_id=?').get(req.user.id).c;
+  if (count >= 24) return res.status(400).json({ error: 'Max 24 bilder i galleriet – ta bort en bild först' });
+  const info = db.prepare('INSERT INTO worker_gallery(user_id,filename,original_name,caption) VALUES(?,?,?,?)')
+    .run(req.user.id, req.file.filename, req.file.originalname, caption);
+  res.status(201).json(galleryRow(db.prepare('SELECT * FROM worker_gallery WHERE id=?').get(info.lastInsertRowid)));
+});
+app.get('/api/worker/gallery', auth, requireRole('worker'), (req, res) => {
+  res.json(db.prepare('SELECT * FROM worker_gallery WHERE user_id=? ORDER BY id DESC').all(req.user.id).map(galleryRow));
+});
+app.delete('/api/worker/gallery/:id', auth, requireRole('worker'), (req, res) => {
+  const row = db.prepare('SELECT * FROM worker_gallery WHERE id=? AND user_id=?').get(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: 'Bilden finns inte' });
+  db.prepare('DELETE FROM worker_gallery WHERE id=?').run(row.id);
+  fs.unlink(path.join(galleryDir, row.filename), () => {});
+  res.json({ ok: true });
+});
+app.use('/uploads/gallery', express.static(galleryDir));
+
+// Dokumentnedladdning – endast ägaren eller admin
+app.get('/api/documents/:id/download', auth, (req, res) => {
+  const doc = db.prepare('SELECT * FROM documents WHERE id=?').get(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'Dokumentet finns inte' });
+  if (req.user.role !== 'admin' && doc.user_id !== req.user.id)
+    return res.status(403).json({ error: 'Du har inte behörighet till detta dokument' });
+  res.download(path.join(uploadDir, doc.filename), doc.original_name);
+});
+
+// ---------- Notifikationer ----------
+app.get('/api/notifications', auth, (req, res) => {
+  res.json(db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50').all(req.user.id));
+});
+app.put('/api/notifications/read-all', auth, (req, res) => {
+  db.prepare('UPDATE notifications SET is_read=1 WHERE user_id=?').run(req.user.id);
+  res.json({ ok: true });
+});
+
+// ---------- Admin ----------
+app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
+  const one = (sql) => db.prepare(sql).get();
+  res.json({
+    customers: one("SELECT COUNT(*) c FROM users WHERE role='customer'").c,
+    workers: one("SELECT COUNT(*) c FROM users WHERE role='worker' AND status='approved'").c,
+    pendingWorkers: one("SELECT COUNT(*) c FROM users WHERE role='worker' AND status='pending'").c,
+    bookings: one('SELECT COUNT(*) c FROM bookings').c,
+    completedBookings: one("SELECT COUNT(*) c FROM bookings WHERE status IN ('completed','reviewed')").c,
+    revenue: one('SELECT COALESCE(SUM(amount),0) c FROM payments').c,
+    commission: one('SELECT COALESCE(SUM(commission_amount),0) c FROM payments').c,
+    avgRating: one('SELECT COALESCE(AVG(stars),0) c FROM reviews').c,
+    commissionPct: Number(getSetting('commission_pct', 15)),
+    pendingCustomers: one("SELECT COUNT(*) c FROM users WHERE role='customer' AND status='pending'").c,
+    awaitingCompletion: one("SELECT COUNT(*) c FROM users WHERE status='pending' AND completion_requested_at<>''").c,
+    resubmitted: one("SELECT COUNT(*) c FROM users WHERE status='pending' AND resubmitted_at<>''").c,
+    smsUnverified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer','worker') AND phone_verified=0").c,
+    incompleteProfiles: db.prepare("SELECT * FROM users WHERE role IN ('customer','worker')").all()
+      .filter(u => !profileCompletion(u).required_complete).length,
+    completeProfiles: db.prepare("SELECT * FROM users WHERE role IN ('customer','worker')").all()
+      .filter(u => profileCompletion(u).complete).length,
+    smsVerified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer','worker') AND phone_verified=1").c,
+    emailVerified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer','worker') AND email_verified=1").c,
+    emailUnverified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer','worker') AND email_verified=0").c,
+    notActivated: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer','worker') AND phone_verified=0 AND email_verified=0").c,
+    heldAmount: one("SELECT COALESCE(SUM(amount),0) c FROM payments WHERE payout_status='held'").c,
+    payoutsDue: one("SELECT COALESCE(SUM(worker_amount),0) c FROM payments WHERE payout_status='released'").c,
+    openComplaints: one("SELECT COUNT(*) c FROM complaints WHERE status='open'").c,
+    frozenAmount: one("SELECT COALESCE(SUM(worker_amount),0) c FROM payments WHERE payout_status='disputed'").c,
+    awaitingConfirmation: one("SELECT COUNT(*) c FROM payments WHERE payout_status='awaiting_confirmation'").c,
+    contactWarnings: one('SELECT COUNT(*) c FROM contact_warnings').c,
+    autoBookings: one("SELECT COUNT(*) c FROM bookings WHERE mode='auto'").c,
+    manualBookings: one("SELECT COUNT(*) c FROM bookings WHERE mode='manual'").c,
+    blockedIdCards: one("SELECT COUNT(*) c FROM users WHERE role='worker' AND id_card_status='blocked'").c,
+    identityChecks: one("SELECT COUNT(*) c FROM identity_checks WHERE result='verified'").c,
+    identityRejections: one("SELECT COUNT(*) c FROM identity_checks WHERE result='rejected'").c,
+    liveOnTheWay: one("SELECT COUNT(*) c FROM bookings WHERE live_phase='on_the_way'").c,
+    liveInProgress: one("SELECT COUNT(*) c FROM bookings WHERE status='in_progress' AND live_phase<>'paused'").c,
+    livePaused: one("SELECT COUNT(*) c FROM bookings WHERE live_phase='paused'").c,
+    unreadAdminMessages: one("SELECT COUNT(*) c FROM booking_messages WHERE channel='admin' AND sender_role<>'admin' AND is_read=0").c,
+    chatMessages: one("SELECT COUNT(*) c FROM booking_messages WHERE channel='chat'").c,
+    bookingCalls: one('SELECT COUNT(*) c FROM booking_calls').c,
+    bookingPhotos: one('SELECT COUNT(*) c FROM booking_photos').c,
+    photoConsentBookings: one('SELECT COUNT(*) c FROM bookings WHERE photo_consent=1').c,
+    activeRecurring: one("SELECT COUNT(*) c FROM recurring_bookings WHERE status='active'").c,
+    pausedRecurring: one("SELECT COUNT(*) c FROM recurring_bookings WHERE status='paused'").c,
+    tipsTotal: one('SELECT COALESCE(SUM(amount),0) c FROM tips').c,
+    cancellationFees: one('SELECT COALESCE(SUM(cancellation_fee),0) c FROM bookings').c,
+    lateCancellations: one('SELECT COUNT(*) c FROM bookings WHERE cancellation_fee>0').c,
+    suppliesWorkerBookings: one("SELECT COUNT(*) c FROM bookings WHERE supplies_choice='worker'").c,
+    suppliesCustomerBookings: one("SELECT COUNT(*) c FROM bookings WHERE supplies_choice='customer'").c,
+    suppliesFeesTotal: one('SELECT COALESCE(SUM(supplies_fee),0) c FROM bookings WHERE status<>\'cancelled\'').c,
+    workersOwnSupplies: one("SELECT COUNT(*) c FROM users WHERE role='worker' AND supplies_mode IN ('own','both')").c,
+    entryHomeBookings: one("SELECT COUNT(*) c FROM bookings WHERE entry_mode='home'").c,
+    entryKeyboxBookings: one("SELECT COUNT(*) c FROM bookings WHERE entry_mode='keybox'").c,
+    entryRemoteBookings: one("SELECT COUNT(*) c FROM bookings WHERE entry_mode='remote'").c,
+    remotePending: one("SELECT COUNT(*) c FROM bookings WHERE remote_requested_at<>'' AND remote_approved_at='' AND remote_rejected_at=''").c,
+    noAccessActive: one("SELECT COUNT(*) c FROM bookings WHERE status='accepted' AND no_access_at<>'' AND no_access_resolved_at=''").c,
+    noAccessCancellations: one("SELECT COUNT(*) c FROM bookings WHERE cancellation_reason='no_access'").c,
+    delayNotices: one("SELECT COUNT(*) c FROM bookings WHERE worker_delay_minutes>0 OR customer_delay_minutes>0").c,
+    pendingTimeRequests: one("SELECT COUNT(*) c FROM booking_time_requests WHERE status='pending'").c,
+    earlyFinishes: one("SELECT COUNT(*) c FROM booking_time_requests WHERE type='early_finish' AND status='approved'").c,
+    extraTimeApproved: one("SELECT COUNT(*) c FROM booking_time_requests WHERE type='extra_time' AND status='approved'").c,
+  });
+});
+app.post('/api/admin/profile-reminders/process', auth, requireRole('admin'), (req, res) => {
+  res.json({ ok: true, reminders_sent: processProfileReminders({ force: Boolean(req.body?.force) }) });
+});
+// Ansökningar med automatiserad analys (kompletthet, risk, rekommendation).
+// Admin fattar alltid beslutet själv.
+app.get('/api/admin/applications', auth, requireRole('admin'), (req, res) => {
+  const pending = db.prepare(`SELECT * FROM users WHERE status='pending'
+    ORDER BY (resubmitted_at<>'') DESC, id DESC`).all();
+  res.json(pending.map(u => {
+    const analysis = analyzeApplication(u);
+    const messages = db.prepare('SELECT * FROM application_messages WHERE user_id=? ORDER BY id DESC LIMIT 10')
+      .all(u.id).map(m => ({ ...m, items: safeJsonList(m.items) }));
+    return { user: { ...publicUser(u), documents: analysis.documents }, analysis,
+      profile_completion: analysis.profile_completion,
+      completionItems: COMPLETION_ITEMS, messages };
+  }));
+});
+// Admin begär komplettering: meddelande + snabbval på vad som saknas.
+// Personen får notis + meddelande i appen och kan komplettera och
+// skicka in igen – ansökan ligger kvar i kön som "väntar på komplettering".
+app.post('/api/admin/users/:id/request-completion', auth, requireRole('admin'), (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Användaren finns inte' });
+  if (user.role === 'admin') return res.status(400).json({ error: 'Admin-konton granskas inte' });
+  const items = [...new Set((Array.isArray(req.body?.items) ? req.body.items : [])
+    .filter(i => COMPLETION_ITEMS[i]))];
+  const message = String(req.body?.message || '').trim();
+  if (!items.length && message.length < 5)
+    return res.status(400).json({ error: 'Kryssa i vad som saknas eller skriv ett meddelande till personen' });
+  const itemText = items.map(i => '• ' + COMPLETION_ITEMS[i]).join('\n');
+  const fullMessage = [message, itemText].filter(Boolean).join('\n');
+  db.prepare(`UPDATE users SET status='pending', completion_message=?, completion_items=?,
+    completion_requested_at=datetime('now'), resubmitted_at='', admin_note=? WHERE id=?`)
+    .run(fullMessage, JSON.stringify(items), fullMessage, user.id);
+  db.prepare('INSERT INTO application_messages(user_id,admin_id,type,message,items) VALUES(?,?,?,?,?)')
+    .run(user.id, req.user.id, 'completion_request', fullMessage, JSON.stringify(items));
+  notify(user.id, '📝 Komplettera din ansökan',
+    'Admin behöver mer information innan ditt konto kan godkännas:\n' + fullMessage +
+    '\n\nKomplettera i appen och tryck sedan på ”Skicka in igen”.');
+  const updated = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  mirrorUser(updated);
+  res.json({ ok: true, user: publicUser(updated) });
+});
+// Personen ser sin ansökningsstatus + meddelanden från admin.
+app.get('/api/me/application', auth, (req, res) => {
+  const messages = db.prepare('SELECT * FROM application_messages WHERE user_id=? ORDER BY id DESC LIMIT 20')
+    .all(req.user.id).map(m => ({ ...m, items: safeJsonList(m.items) }));
+  res.json({ status: req.user.status, profile_completion: profileCompletion(req.user),
+    needs_completion: Boolean(req.user.completion_requested_at) && req.user.status === 'pending',
+    completion_message: req.user.completion_message || '',
+    completion_items: safeJsonList(req.user.completion_items),
+    completion_item_labels: COMPLETION_ITEMS,
+    resubmitted_at: req.user.resubmitted_at || '', application_round: req.user.application_round || 1,
+    admin_note: req.user.admin_note || '', messages });
+});
+// Skicka in igen efter komplettering -> tillbaka i admin-kön.
+app.post('/api/me/resubmit-application', auth, (req, res) => {
+  if (!['customer', 'worker'].includes(req.user.role))
+    return res.status(400).json({ error: 'Bara kund-/arbetarkonton har ansökningar' });
+  if (req.user.status === 'approved')
+    return res.status(409).json({ error: 'Ditt konto är redan godkänt' });
+  const note = String(req.body?.message || '').trim().slice(0, 500);
+  db.prepare(`UPDATE users SET status='pending', completion_requested_at='',
+    resubmitted_at=datetime('now'), application_round=COALESCE(application_round,1)+1 WHERE id=?`)
+    .run(req.user.id);
+  db.prepare('INSERT INTO application_messages(user_id,type,message) VALUES(?,?,?)')
+    .run(req.user.id, 'resubmission', note || 'Ansökan kompletterad och inskickad igen.');
+  db.prepare("SELECT id FROM users WHERE role='admin'").all()
+    .forEach(a => notify(a.id, '🔁 Kompletterad ansökan',
+      `${req.user.name} har kompletterat sin ansökan och skickat in den igen för granskning.` +
+      (note ? ' Meddelande: ' + note : '')));
+  const updated = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  mirrorUser(updated);
+  res.json({ ok: true, user: publicUser(updated) });
+});
+// Live-översikt för admin: på väg / på plats / pågående / pausade uppdrag
+// plus olästa meddelanden från arbetare och kunder.
+app.get('/api/admin/live', auth, requireRole('admin'), (req, res) => {
+  const rows = db.prepare(bookingSelect + ` WHERE b.status IN ('accepted','in_progress')
+    ORDER BY CASE b.live_phase WHEN 'no_access' THEN 0 WHEN 'paused' THEN 1 WHEN 'in_progress' THEN 2
+      WHEN 'on_the_way' THEN 3 WHEN 'arrived' THEN 4 ELSE 5 END, b.id DESC`).all();
+  const messages = db.prepare(`SELECT m.*, u.name sender_name, b.date, b.time,
+      s.name service_name, c.name customer_name, w.name worker_name
+    FROM booking_messages m
+    JOIN users u ON u.id=m.sender_id
+    JOIN bookings b ON b.id=m.booking_id
+    JOIN services s ON s.id=b.service_id
+    JOIN users c ON c.id=b.customer_id
+    LEFT JOIN users w ON w.id=b.worker_id
+    WHERE m.channel='admin'
+    ORDER BY m.is_read ASC, m.id DESC LIMIT 100`).all();
+  res.json({
+    active: decorateBookings(rows, req.user),
+    messages,
+    counts: {
+      on_the_way: rows.filter(r => r.live_phase === 'on_the_way').length,
+      arrived: rows.filter(r => r.live_phase === 'arrived').length,
+      in_progress: rows.filter(r => r.status === 'in_progress' && r.live_phase !== 'paused').length,
+      paused: rows.filter(r => r.live_phase === 'paused').length,
+      no_access: rows.filter(r => r.live_phase === 'no_access').length,
+      remote_pending: rows.filter(r => r.remote_requested_at && !r.remote_approved_at && !r.remote_rejected_at).length,
+      pending_time_requests: rows.filter(r => pendingTimeRequest(r.id)).length,
+      unread_messages: messages.filter(m => m.sender_role !== 'admin' && !m.is_read).length,
+    },
+    pause_reasons: PAUSE_REASONS,
+  });
+});
+// Admin svarar arbetaren/kunden direkt i uppdragets meddelandetråd.
+app.post('/api/admin/bookings/:id/message', auth, requireRole('admin'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const body = String(req.body?.message || '').trim().slice(0, 1000);
+  if (body.length < 3) return res.status(400).json({ error: 'Skriv ett svar till personen' });
+  // Standard: svara arbetaren; recipient:'customer' svarar kunden.
+  const toCustomer = req.body?.recipient === 'customer';
+  const recipientId = toCustomer ? booking.customer_id : booking.worker_id;
+  if (!recipientId) return res.status(409).json({ error: 'Ingen mottagare är kopplad till bokningen ännu' });
+  const info = db.prepare(`INSERT INTO booking_messages(booking_id,sender_id,sender_role,recipient_id,body,is_read)
+    VALUES(?,?,?,?,?,1)`).run(booking.id, req.user.id, 'admin', recipientId, body);
+  db.prepare(`UPDATE booking_messages SET is_read=1 WHERE booking_id=? AND channel='admin' AND sender_id=? AND is_read=0`)
+    .run(booking.id, recipientId);
+  recordEvent(booking.id, req.user.id, 'admin_reply', 'Admin svarade i uppdragets meddelandetråd');
+  notify(recipientId, '💬 Svar från Dclean admin', `Bokning #${booking.id}: ${body}`);
+  emitLive(booking.id);
+  res.status(201).json({ ok: true,
+    message: db.prepare('SELECT * FROM booking_messages WHERE id=?').get(info.lastInsertRowid) });
+});
+app.post('/api/admin/messages/:id/read', auth, requireRole('admin'), (req, res) => {
+  db.prepare('UPDATE booking_messages SET is_read=1 WHERE id=?').run(req.params.id);
+  res.json({ ok: true });
+});
+// Reklamationskö: admin avgör omstädning, prisavdrag eller full utbetalning.
+app.get('/api/admin/complaints', auth, requireRole('admin'), (req, res) => {
+  processDueConfirmations();
+  const rows = db.prepare(`SELECT cp.*, b.date, b.time, b.price, b.worker_amount, b.commission_amount,
+      b.address, b.postal_code, b.city, b.confirmation_deadline,
+      c.name customer_name, c.phone customer_phone, c.email customer_email,
+      w.name worker_name, w.phone worker_phone, w.email worker_email,
+      s.name service_name, p.payout_status, p.amount
+    FROM complaints cp
+    JOIN bookings b ON b.id=cp.booking_id
+    JOIN users c ON c.id=cp.customer_id
+    LEFT JOIN users w ON w.id=cp.worker_id
+    JOIN services s ON s.id=b.service_id
+    LEFT JOIN payments p ON p.booking_id=b.id
+    ORDER BY cp.status='open' DESC, cp.id DESC`).all();
+  res.json(rows.map(r => ({ ...r, photo_url: r.photo ? `/api/complaints/${r.id}/photo` : '',
+    booking_photos: bookingPhotosPayload(r.booking_id).photos })));
+});
+app.post('/api/admin/complaints/:id/decide', auth, requireRole('admin'), (req, res) => {
+  const { resolution, discount_pct, note } = req.body || {};
+  if (!['recleaning', 'discount', 'full_payout'].includes(resolution))
+    return res.status(400).json({ error: 'Beslutet måste vara omstädning, prisavdrag eller full utbetalning' });
+  const complaint = db.prepare('SELECT * FROM complaints WHERE id=?').get(req.params.id);
+  if (!complaint) return res.status(404).json({ error: 'Reklamationen finns inte' });
+  if (complaint.status !== 'open') return res.status(409).json({ error: 'Reklamationen är redan avgjord' });
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(complaint.booking_id);
+  const payment = db.prepare('SELECT * FROM payments WHERE booking_id=?').get(booking.id);
+  const now = new Date();
+  let refund = 0, pct = 0;
+
+  if (resolution === 'full_payout') {
+    db.prepare(`UPDATE payments SET status='released', payout_status='released', released_at=?, payout_date=?
+      WHERE booking_id=?`).run(sqlTime(now), sqlTime(now).slice(0, 10), booking.id);
+  } else if (resolution === 'discount') {
+    pct = Number(discount_pct);
+    if (!(pct > 0 && pct <= 100)) return res.status(400).json({ error: 'Prisavdraget måste vara 1–100 %' });
+    refund = Math.min(payment.worker_amount, Math.round(booking.price * pct / 100));
+    db.prepare(`UPDATE payments SET status='partially_refunded', payout_status='released',
+      worker_amount=worker_amount-?, refund_amount=?, released_at=?, payout_date=? WHERE booking_id=?`)
+      .run(refund, refund, sqlTime(now), sqlTime(now).slice(0, 10), booking.id);
+  } else { // recleaning: jobbet görs om, pengarna hålls tills nytt slutförande + 48h
+    db.prepare(`UPDATE bookings SET status='accepted', completed_at='', confirmation_deadline='',
+      customer_confirmed_at='', live_phase='', on_the_way_at='', eta_minutes=NULL,
+      checkin_at='', started_at='', paused_at='', pause_reason='', pause_note='',
+      total_paused_seconds=0, live_location_consent=0, live_lat=NULL, live_lng=NULL
+      WHERE id=?`).run(booking.id);
+    recordEvent(booking.id, req.user.id, 'recleaning', 'Admin beslutade omstädning – uppdraget görs om');
+    db.prepare(`UPDATE payments SET status='held', payout_status='held', frozen_at='' WHERE booking_id=?`)
+      .run(booking.id);
+  }
+  db.prepare(`UPDATE bookings SET dispute_status='resolved' WHERE id=?`).run(booking.id);
+  db.prepare(`UPDATE complaints SET status='resolved', resolution=?, discount_pct=?, refund_amount=?,
+    admin_note=?, resolved_at=datetime('now'), resolved_by=? WHERE id=?`)
+    .run(resolution, pct, refund, note || '', req.user.id, complaint.id);
+
+  const texts = {
+    full_payout: ['Reklamationen avgjord', `Admin har beslutat full utbetalning för bokning #${booking.id}.`],
+    discount: ['Reklamationen avgjord', `Admin har beslutat ${pct} % prisavdrag (${refund} kr tillbaka) för bokning #${booking.id}.`],
+    recleaning: ['Omstädning beslutad', `Städaren kommer tillbaka och gör om bokning #${booking.id}. Betalningen släpps efter nytt slutförande och bekräftelse.`],
+  };
+  notify(booking.customer_id, texts[resolution][0], texts[resolution][1] + (note ? ' ' + note : ''));
+  if (booking.worker_id) notify(booking.worker_id, texts[resolution][0], texts[resolution][1] + (note ? ' ' + note : ''));
+  res.json({ ok: true, resolution, refund_amount: refund,
+    complaint: db.prepare('SELECT * FROM complaints WHERE id=?').get(complaint.id) });
+});
+// Kör auto-släppningen direkt. Tiden kan simuleras endast när
+// DCLEAN_ALLOW_TIME_SIMULATION=1 (test) – aldrig i skarp drift.
+app.post('/api/admin/payments/process-due', auth, requireRole('admin'), (req, res) => {
+  let now = new Date();
+  if (req.body?.simulate_now) {
+    if (process.env.DCLEAN_ALLOW_TIME_SIMULATION !== '1')
+      return res.status(403).json({ error: 'Tidssimulering är avstängd (endast test)' });
+    now = new Date(req.body.simulate_now);
+    if (Number.isNaN(now.getTime())) return res.status(400).json({ error: 'Ogiltig simulate_now-tid' });
+  }
+  res.json({ ok: true, released: processDueConfirmations(now) });
+});
+app.get('/api/admin/contact-warnings', auth, requireRole('admin'), (req, res) => {
+  res.json(db.prepare(`SELECT cw.*, u.name user_name, u.email user_email, u.role user_role
+    FROM contact_warnings cw LEFT JOIN users u ON u.id=cw.user_id ORDER BY cw.id DESC LIMIT 100`).all());
+});
+app.post('/api/admin/payouts/:bookingId/pay', auth, requireRole('admin'), (req, res) => {
+  const wanted = (req.body || {}).payout_method;
+  const bookingRow = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.bookingId);
+  const worker = bookingRow?.worker_id
+    ? db.prepare('SELECT * FROM users WHERE id=?').get(bookingRow.worker_id) : null;
+  let payoutMethod = wanted === 'test_swish' ? 'test_swish' : 'test_bank_transfer';
+  if (payoutMethod === 'test_swish' && !worker?.swish_number)
+    return res.status(400).json({ error: 'Arbetaren har inget Swish-nummer sparat' });
+  if (payoutMethod === 'test_bank_transfer' && worker && !maskBank(worker) && worker.swish_number)
+    payoutMethod = 'test_swish';
+  // TESTLÄGE: markerar utbetalning som banköverföring i test. Riktiga
+  // överföringar kräver avtal med bank/betaltjänst (t.ex. Stripe Connect).
+  const due = db.prepare(`SELECT COALESCE(SUM(worker_amount),0) total,
+      COALESCE(SUM(tip_amount),0) tips FROM payments
+    WHERE booking_id=? AND payout_status='released'`).get(req.params.bookingId);
+  const result = db.prepare(`UPDATE payments SET payout_status='paid', status='paid',
+    payout_method=?, paid_at=datetime('now')
+    WHERE booking_id=? AND payout_status='released'`).run(payoutMethod, req.params.bookingId);
+  if (result.changes === 0) return res.status(409).json({ error: 'Ingen släppt utbetalning för denna bokning' });
+  db.prepare("UPDATE tips SET status='paid' WHERE booking_id=?").run(req.params.bookingId);
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.bookingId);
+  if (booking?.worker_id) notify(booking.worker_id, 'Utbetalning gjord 💸',
+    `${due.total} kr har betalats ut via ${payoutMethod === 'test_swish' ? 'Swish' : 'banköverföring'} (testläge)` +
+    (due.tips ? `, varav ${due.tips} kr dricks.` : '.'));
+  res.json({ ok: true, payout_method: payoutMethod, test_mode: true,
+    amount: due.total, tip_amount: due.tips });
+});
+app.get('/api/admin/users', auth, requireRole('admin'), (req, res) => {
+  const rows = db.prepare('SELECT * FROM users ORDER BY id DESC').all();
+  res.json(rows.map(u => ({ ...publicUser(u), has_bank: Boolean(maskBank(u)),
+    profile_completion: profileCompletion(u) })));
+});
+app.put('/api/admin/users/:id/status', auth, requireRole('admin'), (req, res) => {
+  const { status } = req.body || {};
+  const note = String(req.body?.note || req.body?.message || '').trim();
+  if (!['approved', 'rejected', 'pending'].includes(status)) return res.status(400).json({ error: 'Ogiltig status' });
+  const before = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!before) return res.status(404).json({ error: 'Användaren finns inte' });
+  if (status === 'rejected' && note.length < 5)
+    return res.status(400).json({ error: 'Skriv en motivering till avslaget så personen vet varför (eller använd Begär komplettering)' });
+  db.prepare(`UPDATE users SET status=?, admin_note=?,
+    completion_requested_at=CASE WHEN ? IN ('approved','rejected') THEN '' ELSE completion_requested_at END,
+    completion_message=CASE WHEN ?='approved' THEN '' ELSE completion_message END,
+    completion_items=CASE WHEN ?='approved' THEN '[]' ELSE completion_items END
+    WHERE id=?`).run(status, note, status, status, status, req.params.id);
+  if (status === 'approved' || status === 'rejected') {
+    db.prepare('INSERT INTO application_messages(user_id,admin_id,type,message) VALUES(?,?,?,?)')
+      .run(before.id, req.user.id, status === 'approved' ? 'approval' : 'rejection', note);
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (user) mirrorUser(user);
+  if (user) notify(user.id,
+    status === 'approved' ? 'Du är godkänd! 🎉' : status === 'rejected' ? 'Din ansökan avslogs' : 'Ansökan uppdaterad',
+    (status === 'approved'
+      ? (user.role === 'worker'
+        ? (profileCompletion(user).required_complete
+          ? 'Du kan nu ta emot städuppdrag.'
+          : `Komplettera profilen (steg 2, ${profileCompletion(user).percent} % klart) så syns du i katalogen och kan ta uppdrag. Saknas: ${profileCompletion(user).missing_labels.join(', ')}.`)
+        : 'Ditt konto är aktivt – välkommen!')
+      : status === 'rejected'
+        ? 'Motivering från admin: ' + note + ' Du kan komplettera profilen och skicka in ansökan igen i appen.'
+        : 'Din status har ändrats av admin.') +
+    (status === 'approved' && note ? ' Meddelande från admin: ' + note : ''));
+  res.json({ user: publicUser(user) });
+});
+// Admin spärrar/aktiverar ett arbetar-ID. Spärrad arbetare syns inte i
+// katalogen, kan inte acceptera/checka in/starta och kundverifiering nekas.
+app.post('/api/admin/users/:id/id-card/block', auth, requireRole('admin'), (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Användaren finns inte' });
+  if (user.role !== 'worker') return res.status(400).json({ error: 'Endast arbetare har Dclean-ID' });
+  const reason = String(req.body?.reason || '').trim();
+  if (reason.length < 5)
+    return res.status(400).json({ error: 'Skriv en anledning till spärren (t.ex. skickade ersättare utan godkännande)' });
+  assignWorkerCode(user.id);
+  db.prepare(`UPDATE users SET id_card_status='blocked', id_card_blocked_at=datetime('now'),
+    id_card_block_reason=?, available=0 WHERE id=?`).run(reason, user.id);
+  const updated = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  mirrorUser(updated);
+  notify(user.id, '⛔ Ditt Dclean-ID har spärrats',
+    `Admin har spärrat ditt ID-kort (${updated.worker_code}). Anledning: ${reason} Kontakta Dclean om du tror att det är ett misstag.`);
+  res.json({ ok: true, user: publicUser(updated) });
+});
+app.post('/api/admin/users/:id/id-card/unblock', auth, requireRole('admin'), (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Användaren finns inte' });
+  if (user.role !== 'worker') return res.status(400).json({ error: 'Endast arbetare har Dclean-ID' });
+  db.prepare(`UPDATE users SET id_card_status='active', id_card_blocked_at='',
+    id_card_block_reason='' WHERE id=?`).run(user.id);
+  const updated = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  mirrorUser(updated);
+  notify(user.id, '✅ Ditt Dclean-ID är aktivt igen',
+    `Ditt ID-kort (${updated.worker_code}) har aktiverats av admin.`);
+  res.json({ ok: true, user: publicUser(updated) });
+});
+app.get('/api/admin/identity-checks', auth, requireRole('admin'), (req, res) => {
+  res.json(db.prepare(`SELECT ic.*, w.name worker_name, c.name checked_by_name
+    FROM identity_checks ic
+    LEFT JOIN users w ON w.id=ic.worker_id
+    LEFT JOIN users c ON c.id=ic.checked_by
+    ORDER BY ic.id DESC LIMIT 100`).all());
+});
+app.get('/api/admin/payments', auth, requireRole('admin'), (req, res) => {
+  const rows = db.prepare(`SELECT p.*, b.date, c.name customer_name, w.name worker_name,
+      w.bank_clearing, w.bank_account, w.iban, w.bank_holder, w.swish_number, w.bankid_verified AS worker_bankid_verified,
+      w.phone_verified AS worker_phone_verified, w.worker_code
+    FROM payments p
+    JOIN bookings b ON b.id=p.booking_id JOIN users c ON c.id=b.customer_id
+    LEFT JOIN users w ON w.id=b.worker_id ORDER BY p.id DESC`).all();
+  res.json(rows.map(r => {
+    const { bank_account, iban, swish_number, ...rest } = r;
+    return { ...rest, worker_bank_masked: maskBank(r), worker_has_bank: Boolean(maskBank(r)),
+      worker_swish_masked: maskSwish(r.swish_number), worker_has_swish: Boolean(r.swish_number) };
+  }));
+});
+app.get('/api/admin/reviews', auth, requireRole('admin'), (req, res) => {
+  res.json(db.prepare(`SELECT r.*, c.name customer_name, w.name worker_name FROM reviews r
+    JOIN users c ON c.id=r.customer_id JOIN users w ON w.id=r.worker_id ORDER BY r.id DESC`).all());
+});
+app.delete('/api/admin/reviews/:id', auth, requireRole('admin'), (req, res) => {
+  db.prepare('DELETE FROM reviews WHERE id=?').run(req.params.id);
+  res.json({ ok: true });
+});
+app.put('/api/admin/settings', auth, requireRole('admin'), (req, res) => {
+  const pct = Number(req.body.commissionPct);
+  if (!(pct >= 0 && pct <= 50)) return res.status(400).json({ error: 'Provisionen måste vara 0–50 %' });
+  setSetting('commission_pct', pct);
+  res.json({ commissionPct: pct });
+});
+app.post('/api/admin/services', auth, requireRole('admin'), (req, res) => {
+  const { name, description, pricePerHour, icon } = req.body || {};
+  if (!name || !pricePerHour) return res.status(400).json({ error: 'Namn och pris krävs' });
+  const info = db.prepare('INSERT INTO services(name,description,price_per_hour,icon) VALUES(?,?,?,?)')
+    .run(name, description || '', Number(pricePerHour), icon || '🧹');
+  res.status(201).json(db.prepare('SELECT * FROM services WHERE id=?').get(info.lastInsertRowid));
+});
+app.delete('/api/admin/services/:id', auth, requireRole('admin'), (req, res) => {
+  db.prepare('UPDATE services SET active=0 WHERE id=?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// Statisk frontend i produktion (om byggd)
+const clientDist = path.join(__dirname, '..', '..', 'client', 'dist');
+if (fs.existsSync(clientDist)) {
+  app.use(express.static(clientDist));
+  app.get('*', (req, res) => {
+    // Privata uppladdningar (dokument, före/efter-bilder, chatt) serveras
+    // aldrig statiskt/publikt – bara via autentiserade API-endpoints.
+    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/'))
+      return res.status(404).json({ error: 'Hittades inte' });
+    res.sendFile(path.join(clientDist, 'index.html'));
+  });
+}
+app.use((err, req, res, next) => res.status(400).json({ error: err.message }));
+
+server.listen(PORT, () => console.log(`Dclean backend körs på http://localhost:${PORT} (Stripe: ${stripe ? 'på' : 'av – simulerade betalningar'})`));

@@ -1,0 +1,509 @@
+// Affärslogik: avstånd via postnummer, prisförslag och
+// automatiserad ansökningsanalys för admin. Ren logik utan databasberoenden
+// där det går, så den är lätt att testa och byta ut (t.ex. riktig geokodning).
+
+const { db } = require('./db');
+
+// ---------- Avstånd ----------
+// Utan geokodning uppskattas avstånd från postnummer: samma postnummer = nära,
+// skillnad i nummer ger grov distans. Byt mot riktig geokodning (lat/lng) vid lansering.
+function normalizePostal(p) {
+  const digits = String(p || '').replace(/\D/g, '');
+  return digits.length >= 3 ? digits.slice(0, 5).padEnd(5, '0') : '';
+}
+function distanceKm(postalA, postalB) {
+  const a = normalizePostal(postalA), b = normalizePostal(postalB);
+  if (!a || !b) return null;
+  if (a === b) return 1;
+  const diff = Math.abs(Number(a) - Number(b));
+  if (a.slice(0, 3) === b.slice(0, 3)) return Math.max(2, Math.round(diff / 8));   // samma område
+  if (a.slice(0, 2) === b.slice(0, 2)) return Math.max(8, Math.round(diff / 25));  // samma stad/region
+  if (a[0] === b[0]) return Math.max(40, Math.round(diff / 60));
+  return Math.max(120, Math.round(diff / 45));
+}
+
+// Riktig avståndsberäkning när position finns (kundens geolocation +
+// arbetarens arbetsområde). Faller tillbaka på postnummeruppskattning.
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const nums = [lat1, lng1, lat2, lng2].map(Number);
+  if (nums.some(n => !Number.isFinite(n))) return null;
+  const [a1, o1, a2, o2] = nums;
+  if (Math.abs(a1) > 90 || Math.abs(a2) > 90 || Math.abs(o1) > 180 || Math.abs(o2) > 180) return null;
+  const rad = (d) => d * Math.PI / 180;
+  const dLat = rad(a2 - a1), dLng = rad(o2 - o1);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a1)) * Math.cos(rad(a2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 10) / 10;
+}
+// from/to: {lat, lng, postal_code}. Returnerar {km, source: 'position'|'postal'|null}
+function distanceBetween(from, to) {
+  const geo = haversineKm(from?.lat, from?.lng, to?.lat, to?.lng);
+  if (geo !== null) return { km: geo, source: 'position' };
+  const postal = distanceKm(from?.postal_code, to?.postal_code);
+  return { km: postal, source: postal === null ? null : 'postal' };
+}
+// Avrunda position till ~1 km innan den visas publikt (integritet).
+function approxCoord(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+// Snabbval admin kan kryssa i vid kompletteringsbegäran.
+const COMPLETION_ITEMS = {
+  cv: 'CV saknas – ladda upp ditt CV',
+  id: 'ID-handling saknas – ladda upp giltig ID-handling',
+  photo: 'Profilbild saknas – lägg till en tydlig profilbild',
+  bank: 'Bank-/Swish-uppgifter saknas för utbetalning',
+  experience: 'Beskriv din erfarenhet mer (år, typ av städning)',
+  bio: 'Profiltexten är för kort – berätta mer om dig själv',
+  skills: 'Färdigheter/språk saknas i profilen',
+  sms: 'Kontot är inte aktiverat – bekräfta koden via e-post eller SMS (mobilnumret kan SMS-verifieras senare)',
+  bankid: 'Verifiera dig med Mobilt BankID',
+  address: 'Adress/postnummer saknas eller är ofullständig',
+  price: 'Timpriset behöver ses över',
+};
+
+// ---------- Prisförslag ----------
+// Plattformen föreslår ett rimligt timpris utifrån område,
+// erfarenhet, betyg och efterfrågan. Arbetaren kan alltid sätta eget pris.
+const AREA_BASE = { // kr/tim, ungefärlig marknadsnivå för hemstädning
+  stockholm: 380, göteborg: 350, malmö: 330, uppsala: 350, lund: 330,
+  helsingborg: 320, linköping: 320, örebro: 310, västerås: 320, umeå: 320,
+};
+function suggestPrice(worker) {
+  const factors = [];
+  const cityKey = String(worker.city || worker.area || '').trim().toLowerCase();
+  let price = AREA_BASE[cityKey] || 320;
+  factors.push({ label: `Baspris för ${worker.city || 'området'}`, effect: price });
+
+  const exp = Number(worker.experience_years) || 0;
+  const expBonus = Math.min(60, Math.round(exp * 8));
+  if (expBonus) { price += expBonus; factors.push({ label: `Erfarenhet ${exp} år`, effect: expBonus }); }
+
+  const rating = Number(worker.rating_avg) || 0;
+  const count = Number(worker.rating_count) || 0;
+  if (count >= 5 && rating >= 4.8) { price += 30; factors.push({ label: `Topprankad (${rating.toFixed(1)}★, ${count} recensioner)`, effect: 30 }); }
+  else if (count >= 5 && rating >= 4.5) { price += 15; factors.push({ label: `Bra betyg (${rating.toFixed(1)}★)`, effect: 15 }); }
+  else if (count >= 5 && rating > 0 && rating < 4.0) { price -= 20; factors.push({ label: `Lägre betyg (${rating.toFixed(1)}★) – lägre pris ger fler bokningar`, effect: -20 }); }
+  else if (count === 0) { price -= 15; factors.push({ label: 'Ny på plattformen – introduktionspris ger första bokningarna', effect: -15 }); }
+
+  // Efterfrågan: många väntande bokningar i arbetarens postnummerområde höjer förslaget.
+  const prefix = normalizePostal(worker.postal_code).slice(0, 3);
+  if (prefix) {
+    const demand = db.prepare(
+      "SELECT COUNT(*) c FROM bookings WHERE status='pending' AND substr(replace(postal_code,' ',''),1,3)=?"
+    ).get(prefix).c;
+    if (demand >= 3) { price += 20; factors.push({ label: `Hög efterfrågan i ditt område (${demand} väntande uppdrag)`, effect: 20 }); }
+  }
+
+  price = Math.max(220, Math.min(650, Math.round(price / 5) * 5));
+  return {
+    suggested_rate: price,
+    range: { min: Math.round(price * 0.85 / 5) * 5, max: Math.round(price * 1.2 / 5) * 5 },
+    factors,
+    tip: 'Pris inom det rekommenderade spannet ger oftast flest bokningar. Lägre pris = fler uppdrag, högre pris = mer per uppdrag men färre bokningar.',
+  };
+}
+function effectiveRate(worker, service) {
+  if (worker && Number(worker.hourly_rate) > 0) return Number(worker.hourly_rate);
+  if (worker) return suggestPrice(worker).suggested_rate;
+  return service ? service.price_per_hour : 349;
+}
+
+// ---------- Badges ----------
+function badgesFor(w) {
+  const badges = [];
+  const lvl = workerLevel(w);
+  if (lvl.key !== 'bronze') badges.push(`${lvl.icon} ${lvl.name}-städare`);
+  if (w.rating_count >= 20 && w.rating_avg >= 4.8) badges.push('🏆 Topprankad');
+  else if (w.rating_count >= 5 && w.rating_avg >= 4.7) badges.push('⭐ Mycket omtyckt');
+  if ((w.completed_jobs || 0) >= 50) badges.push('💪 Erfaren proffs');
+  if (Number(w.experience_years) >= 5) badges.push('🎓 5+ års erfarenhet');
+  if (w.available) badges.push('🟢 Tillgänglig nu');
+  if (!w.rating_count) badges.push('🆕 Ny städare');
+  return badges;
+}
+
+// ---------- Arbetarnivåer: Brons / Silver / Guld ----------
+// Nivån räknas från verkliga slutförda jobb + betyg/recensioner.
+// Guld visas först i katalogen; kraven för nästa nivå visas i profilen.
+const WORKER_LEVELS = [
+  { key: 'gold', name: 'Guld', icon: '🥇', rank: 3, minJobs: 50, minRating: 4.7, minReviews: 25 },
+  { key: 'silver', name: 'Silver', icon: '🥈', rank: 2, minJobs: 20, minRating: 4.5, minReviews: 10 },
+  { key: 'bronze', name: 'Brons', icon: '🥉', rank: 1, minJobs: 0, minRating: 0, minReviews: 0 },
+];
+function workerLevel(w) {
+  const jobs = Number(w?.completed_jobs) || 0;
+  const rating = Number(w?.rating_avg) || 0;
+  const reviews = Number(w?.rating_count) || 0;
+  const meets = (l) => jobs >= l.minJobs && reviews >= l.minReviews &&
+    (l.minReviews === 0 || rating >= l.minRating);
+  const level = WORKER_LEVELS.find(meets) || WORKER_LEVELS[2];
+  const next = WORKER_LEVELS.filter(l => l.rank === level.rank + 1)[0] || null;
+  return {
+    key: level.key, name: level.name, icon: level.icon, rank: level.rank,
+    label: `${level.icon} ${level.name}`,
+    completed_jobs: jobs, rating_avg: rating, rating_count: reviews,
+    requirements: { min_jobs: level.minJobs, min_rating: level.minRating, min_reviews: level.minReviews },
+    next_level: next ? {
+      key: next.key, name: next.name, icon: next.icon, label: `${next.icon} ${next.name}`,
+      min_jobs: next.minJobs, min_rating: next.minRating, min_reviews: next.minReviews,
+      jobs_left: Math.max(0, next.minJobs - jobs),
+      reviews_left: Math.max(0, next.minReviews - reviews),
+      rating_needed: rating >= next.minRating ? 0 : next.minRating,
+      text: [
+        next.minJobs > jobs ? `${next.minJobs - jobs} jobb kvar` : null,
+        next.minReviews > reviews ? `${next.minReviews - reviews} recensioner kvar` : null,
+        rating < next.minRating ? `betyg minst ${String(next.minRating).replace('.', ',')}★ (nu ${rating ? String(rating).replace('.', ',') : '–'}★)` : null,
+      ].filter(Boolean).join(' · ') || 'Kraven är uppfyllda',
+    } : null,
+  };
+}
+
+// ---------- Återkommande bokning, RUT, avbokning ----------
+// Rabatt per intervall: varje vecka 10 %, varannan 5 %, var fjärde 3 %.
+const RECURRING_DISCOUNTS = { 1: 10, 2: 5, 4: 3 };
+const RECURRING_LABELS = { 1: 'Varje vecka', 2: 'Varannan vecka', 4: 'Var fjärde vecka' };
+// Gratis avbokning fram till 24h före start. Senare (accepterat uppdrag):
+// 50 % av priset i avgift, arbetaren får avgiften minus serviceavgift.
+const CANCELLATION_FREE_HOURS = 24;
+const LATE_CANCELLATION_FEE_PCT = 50;
+// RUT: 50 % av arbetskostnaden för hushållsnära tjänster (om kunden har
+// rätt till avdraget och företaget hanterar ansökan hos Skatteverket).
+function rutCalculation(hours, hourlyRate) {
+  const h = Math.max(0, Math.min(24, Number(hours) || 0));
+  const rate = Math.max(0, Math.min(2000, Number(hourlyRate) || 0));
+  const gross = Math.round(h * rate);
+  const rut = Math.round(gross * 0.5);
+  return {
+    hours: h, hourly_rate: rate, gross_amount: gross,
+    rut_amount: rut, net_amount: gross - rut,
+    net_per_hour: h ? Math.round((gross - rut) / h) : 0,
+    rut_pct: 50,
+  };
+}
+
+
+// ---------- Tvåstegsregistrering: steg 2-checklista ----------
+// Steg 1 vid registrering är enkelt: namn, mobil, e-post, aktiveringskod (e-post/SMS), lösenord och
+// villkor. Efter inloggning kompletteras profilen (steg 2) med checklista
+// och progress %. Arbetaren är osynlig i katalogen och kan inte ta jobb,
+// och kunden kan inte boka, förrän alla obligatoriska punkter är klara.
+// Konton som fanns före funktionen (onboarding_exempt) låses inte ute.
+function profileCompletion(user) {
+  if (!user || !['customer', 'worker'].includes(user.role)) {
+    return { role: user?.role || '', percent: 100, complete: true, required_complete: true,
+      legacy_exempt: false, items: [], missing: [], missing_labels: [], next_step: null,
+      completed_at: user?.profile_completed_at || '' };
+  }
+  const docs = db.prepare('SELECT doc_type FROM documents WHERE user_id=?').all(user.id);
+  const savedAddress = db.prepare(
+    "SELECT COUNT(*) c FROM addresses WHERE user_id=? AND TRIM(street)<>'' AND TRIM(postal_code)<>'' AND TRIM(city)<>''"
+  ).get(user.id).c > 0;
+  const profileAddress = Boolean(String(user.address || '').trim() &&
+    normalizePostal(user.postal_code) && String(user.city || '').trim());
+  const hasBank = Boolean((user.bank_clearing && user.bank_account) || user.iban);
+  const hasSwish = /^07\d{8}$/.test(String(user.swish_number || '').replace(/\D/g, '')
+    .replace(/^0046/, '0').replace(/^46(?=\d{9}$)/, '0'));
+  const items = [];
+  const add = (key, label, done, hint) => items.push({ key, label, done: !!done, required: true, hint });
+  add('activation', 'Konto aktiverat med e-post- eller SMS-kod',
+    user.phone_verified || user.email_verified,
+    'Bekräfta den 6-siffriga koden som skickades till din e-post eller mobil. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare.');
+  if (user.role === 'worker') {
+    add('photo', 'Profilbild', user.photo, 'Ladda upp en tydlig profilbild – kunderna ser vem som kommer.');
+    add('cv', 'CV uppladdat', docs.some(d => d.doc_type === 'cv'),
+      'Ladda upp ditt CV (PDF/JPG/PNG) under Dokument.');
+    add('address', 'Adress, postnummer och stad/område',
+      profileAddress && String(user.area || user.city || '').trim(),
+      'Fyll i adress, postnummer, stad och området där du helst jobbar.');
+    add('experience', 'Erfarenhet beskriven',
+      Number(user.experience_years) > 0 && String(user.bio || '').trim().length >= 30,
+      'Ange erfarenhet i år och skriv minst 30 tecken om dig själv.');
+    add('skills', 'Färdigheter', String(user.skills || '').trim(),
+      'Ange färdigheter, t.ex. Hemstädning, Kök, Badrum, Fönsterputs.');
+    add('price', 'Timpris satt (220–650 kr)',
+      Number(user.hourly_rate) >= 220 && Number(user.hourly_rate) <= 650,
+      'Sätt ditt timpris – använd gärna prisförslaget i panelen.');
+    add('payout', 'Bankkonto eller Swish för utbetalning', hasBank || hasSwish,
+      'Lägg till bankkonto (clearing + kontonummer/IBAN) eller Swish-nummer. Visas alltid maskerat.');
+  } else {
+    add('address', 'Adress, postnummer och stad', profileAddress || savedAddress,
+      'Fyll i din adress i profilen eller spara den under Adresser.');
+    add('payment', 'Betalning/Swish sparad', hasSwish,
+      'Spara ditt Swish-nummer för betalning i appen. Visas alltid maskerat.');
+  }
+  add('bankid', 'Identitet verifierad med Mobilt BankID', user.bankid_verified,
+    'Verifiera dig med Mobilt BankID (testläge i demo).');
+  const doneCount = items.filter(i => i.done).length;
+  const percent = Math.round(doneCount / items.length * 100);
+  const complete = doneCount === items.length;
+  const legacyExempt = Boolean(user.onboarding_exempt);
+  const missingItems = complete || legacyExempt ? [] : items.filter(i => !i.done);
+  return {
+    role: user.role,
+    percent,
+    complete,
+    // Befintliga konton (legacy) får fortsätta även om checklistan inte är 100 %.
+    required_complete: complete || legacyExempt,
+    legacy_exempt: legacyExempt,
+    items,
+    missing: missingItems.map(i => i.key),
+    missing_labels: missingItems.map(i => i.label),
+    next_step: missingItems[0] || null,
+    completed_at: user.profile_completed_at || '',
+  };
+}
+
+// ---------- Automatiserad ansökningsanalys (AI-stöd för admin) ----------
+// Räknar kompletthet och riskpoäng, ger rekommendation med motivering.
+// Admin fattar alltid det slutliga beslutet – analysen godkänner aldrig själv.
+function analyzeApplication(user) {
+  const docs = db.prepare('SELECT id, original_name, doc_type FROM documents WHERE user_id=?').all(user.id);
+  const isWorker = user.role === 'worker';
+  const checklist = [];
+  const add = (label, ok) => checklist.push({ label, ok: !!ok });
+
+  add('Namn angivet', user.name && user.name.trim().length >= 2);
+  add('E-post angiven', /.+@.+\..+/.test(user.email || ''));
+  add('Telefonnummer angivet', (user.phone || '').replace(/\D/g, '').length >= 7);
+  add('Konto aktiverat (e-post- eller SMS-kod)', !!(user.phone_verified || user.email_verified));
+  add('Stad angiven', user.city);
+  add('Postnummer angivet', normalizePostal(user.postal_code));
+  if (isWorker) {
+    add('Presentation (bio) minst 30 tecken', (user.bio || '').trim().length >= 30);
+    add('Erfarenhet angiven', Number(user.experience_years) > 0);
+    add('Språk angivna', user.languages);
+    add('Färdigheter angivna', user.skills);
+    add('CV uppladdat', docs.some(d => d.doc_type === 'cv') || docs.length > 0);
+    add('ID-handling uppladdad', docs.some(d => d.doc_type === 'id'));
+    add('Timpris inom rimligt spann (220–650 kr)', Number(user.hourly_rate) >= 220 && Number(user.hourly_rate) <= 650);
+    add('Profilbild uppladdad', user.photo);
+    add('Materialval angivet (egna medel/kundens/båda)', normalizeSuppliesMode(user.supplies_mode, '') !== '');
+    add('Bankkonto eller Swish för utbetalning',
+      (user.bank_clearing && user.bank_account) || user.iban || user.swish_number);
+  } else {
+    add('Adress angiven', user.address);
+    add('Betalning/Swish sparad', user.swish_number);
+  }
+  add('Mobilt BankID verifierat', user.bankid_verified);
+
+  const done = checklist.filter(c => c.ok).length;
+  const completeness = Math.round(done / checklist.length * 100);
+
+  // Riskpoäng 0–100 (högre = mer att granska)
+  let risk = 0; const reasons = [];
+  const missing = checklist.filter(c => !c.ok).map(c => c.label);
+  if (missing.length) { risk += missing.length * 8; reasons.push(`Saknas: ${missing.join(', ')}.`); }
+  if (isWorker && docs.length === 0) { risk += 25; reasons.push('Inga dokument uppladdade – begär CV och ID innan godkännande.'); }
+  if (!user.phone_verified && !user.email_verified) { risk += 20; reasons.push('Kontot är inte aktiverat ännu (varken e-post- eller SMS-kod bekräftad) – kan inte användas för bokning/jobb.'); }
+  else if (!user.phone_verified) { risk += 5; reasons.push('Aktiverad via e-postkod; mobilnumret är ännu inte SMS-verifierat (kan verifieras senare).'); }
+  // Dubbletter: samma telefon på annat konto
+  if (user.phone) {
+    const dup = db.prepare('SELECT COUNT(*) c FROM users WHERE phone=? AND id<>?').get(user.phone, user.id).c;
+    if (dup > 0) { risk += 20; reasons.push('Telefonnumret används av ett annat konto – kontrollera dubbletter.'); }
+  }
+  // Tidigare nekad med samma e-post/telefon
+  const rejectedBefore = db.prepare(
+    "SELECT COUNT(*) c FROM users WHERE status='rejected' AND id<>? AND (email=? OR (phone<>'' AND phone=?))"
+  ).get(user.id, user.email, user.phone || '').c;
+  if (rejectedBefore > 0) { risk += 30; reasons.push('Tidigare nekad ansökan med samma e-post/telefon.'); }
+  if (isWorker && user.hourly_rate && (user.hourly_rate < 180 || user.hourly_rate > 800)) {
+    risk += 15; reasons.push(`Ovanligt timpris (${user.hourly_rate} kr) – kontrollera rimlighet.`);
+  }
+  if (completeness === 100 && docs.length > 0) reasons.push('Komplett ansökan med dokument – redo för snabb granskning.');
+  risk = Math.min(100, risk);
+
+  let recommendation;
+  if (completeness >= 85 && risk < 25) recommendation = 'approve';
+  else if (risk >= 60 || completeness < 40) recommendation = 'reject';
+  else recommendation = 'review';
+  if (recommendation === 'approve') reasons.unshift('Rekommendation: godkänn – komplett profil och låg risk.');
+  else if (recommendation === 'reject') reasons.unshift('Rekommendation: avslå eller begär komplettering – hög risk/ofullständig ansökan.');
+  else reasons.unshift('Rekommendation: granska manuellt – vissa uppgifter saknas eller behöver kontrolleras.');
+
+  return { completeness, risk_score: risk, recommendation, reasons, checklist, documents: docs,
+    profile_completion: profileCompletion(user) };
+}
+
+// ---------- Anti-kringgående ----------
+// Användarvillkor som kund och arbetare godkänner vid registrering.
+// Bokningar som börjar på Dclean ska betalas via Dclean i 12 månader.
+// Hinder-anledningar arbetaren kan välja när uppdraget pausas på plats.
+const PAUSE_REASONS = {
+  no_access: 'Kommer inte in (låst port/dörr, kod saknas)',
+  customer_not_home: 'Kunden är inte hemma / svarar inte',
+  missing_supplies: 'Städmaterial eller utrustning saknas på plats',
+  equipment_problem: 'Utrustning fungerar inte (t.ex. dammsugare)',
+  safety: 'Säkerhetsproblem på plats',
+  illness: 'Sjukdom eller akut hinder',
+  other: 'Annat hinder (beskriv nedan)',
+};
+
+// Rum som arbetaren påminns att fotografera före/efter (med kundens tillstånd).
+const PHOTO_ROOMS = {
+  kitchen: 'Kök',
+  bathroom: 'Badrum',
+  living_room: 'Vardagsrum',
+  bedroom: 'Sovrum',
+  hallway: 'Hall',
+  other: 'Annat rum',
+};
+// De tre rum som alltid ska finnas med som påminnelse.
+const PHOTO_REMINDER_ROOMS = ['kitchen', 'bathroom', 'living_room'];
+
+// ---------- Material & utrustning ----------
+// Städarna är självständiga: Dclean levererar inget material och har
+// inget lager att hämta från. Varje arbetare anger i profilen om hen
+// tar med egna medel/utrustning, använder kundens, eller erbjuder båda.
+// Om städaren tar med eget kan ett fast tillägg per tillfälle tas ut;
+// tillägget går oavkortat till städaren (ingen serviceavgift, inget RUT
+// på material). Vid snabbokning (auto) används plattformens standardtillägg.
+const SUPPLIES_MODES = {
+  own: 'Tar med egna medel & utrustning',
+  customer: 'Kunden tillhandahåller medel & utrustning',
+  both: 'Egna medel eller kundens – kunden väljer',
+};
+const SUPPLIES_CHOICES = {
+  worker: 'Städaren tar med egna medel & utrustning',
+  customer: 'Kunden tillhandahåller medel & utrustning',
+};
+const SUPPLIES_FEE_DEFAULT = 49; // kr/tillfälle vid snabbokning (auto)
+const SUPPLIES_FEE_MAX = 300;
+function normalizeSuppliesMode(v, fallback = 'own') {
+  return Object.prototype.hasOwnProperty.call(SUPPLIES_MODES, v) ? v : fallback;
+}
+function normalizeSuppliesChoice(v, fallback = 'customer') {
+  return Object.prototype.hasOwnProperty.call(SUPPLIES_CHOICES, v) ? v : fallback;
+}
+// Kan arbetaren ta ett uppdrag med kundens materialval?
+function suppliesCompatible(worker, choice) {
+  const mode = normalizeSuppliesMode(worker?.supplies_mode);
+  if (mode === 'both') return true;
+  return (mode === 'own' && choice === 'worker') ||
+    (mode === 'customer' && choice === 'customer');
+}
+// Checklista kunden går igenom före städningen, beroende på materialval.
+const SUPPLIES_CHECKLISTS = {
+  worker: [
+    { key: 'tidy', label: 'Plocka undan lösa saker så städaren kommer åt ytor och golv' },
+    { key: 'access', label: 'Se till att städaren kommer in (portkod/nyckel enligt överenskommelse i appen)' },
+    { key: 'water_power', label: 'Vatten och el ska fungera – städaren behöver fylla/skölja och koppla in utrustning' },
+    { key: 'sensitive', label: 'Berätta i chatten om känsliga ytor, allergier eller husdjur' },
+    { key: 'worker_brings', label: 'Städaren tar med egna medel och utrustning – du behöver inte förbereda material' },
+  ],
+  customer: [
+    { key: 'all_purpose', label: 'Allrengöring för kök och ytor finns hemma' },
+    { key: 'bathroom_cleaner', label: 'Badrums-/kalkrengöring och toalettrengöring finns hemma' },
+    { key: 'floor_cleaner', label: 'Golvmedel som passar dina golv finns hemma' },
+    { key: 'cloths_mop', label: 'Rena trasor, svampar och mopp/skurhink är framställda' },
+    { key: 'vacuum', label: 'Dammsugaren fungerar, har påse/filter och är lätt att hitta' },
+    { key: 'trash_bags', label: 'Soppåsar finns och papperskorgar är tillgängliga' },
+    { key: 'tidy', label: 'Plocka undan lösa saker så städaren kommer åt ytor och golv' },
+    { key: 'sensitive', label: 'Berätta i chatten om känsliga ytor, allergier eller husdjur' },
+  ],
+};
+function suppliesChecklist(choice, doneKeys = []) {
+  const done = new Set(Array.isArray(doneKeys) ? doneKeys : []);
+  return (SUPPLIES_CHECKLISTS[normalizeSuppliesChoice(choice)] || [])
+    .map(item => ({ ...item, done: done.has(item.key) }));
+}
+function suppliesInfo(worker) {
+  const mode = normalizeSuppliesMode(worker?.supplies_mode);
+  return {
+    mode,
+    label: SUPPLIES_MODES[mode],
+    brings_own: mode === 'own' || mode === 'both',
+    uses_customer: mode === 'customer' || mode === 'both',
+    fee: mode === 'customer' ? 0
+      : Math.max(0, Math.min(SUPPLIES_FEE_MAX, Math.round(Number(worker?.supplies_fee) || 0))),
+    note: String(worker?.supplies_note || ''),
+  };
+}
+
+// ---------- Insläpp, försening & tidsjustering ----------
+// Kunden väljer vid bokning hur städaren kommer in. Instruktioner för
+// nyckel/kodlåda är hemliga: de visas bara för den accepterade städaren
+// (betalningen hålls då av Dclean), kunden själv och admin.
+const ENTRY_MODES = {
+  home: 'Jag är hemma – släpper in städaren (ID-kontroll vid dörren)',
+  keybox: 'Nyckel / kodlåda – instruktioner i appen',
+  remote: 'Jag är inte hemma – fjärrverifiering i appen',
+};
+const ENTRY_MODE_SHORT = { home: 'Kunden hemma', keybox: 'Nyckel/kodlåda', remote: 'Fjärrverifiering' };
+function normalizeEntryMode(v, fallback = 'home') {
+  return Object.prototype.hasOwnProperty.call(ENTRY_MODES, v) ? v : fallback;
+}
+const NO_ACCESS_WAIT_MINUTES = 20;      // väntetid innan uppdraget kan avbrytas
+const NO_ACCESS_FEE_PCT = 50;           // % av arbetspriset, som sen avbokning
+const REMOTE_ADMIN_AFTER_MINUTES = 15;  // admin kan godkänna om kunden inte svarat
+const DELAY_OPTIONS = [10, 20, 30];     // snabbknappar "Jag blir X min sen"
+const EXTRA_TIME_OPTIONS = [30, 60, 90, 120];
+const EARLY_FINISH_MIN_BILLED_MINUTES = 60; // minst 1 timme debiteras vid klart tidigare
+
+const TERMS_VERSION = '2026-12-24.10';
+const TERMS_TEXT = [
+  'Registrering sker i två steg. Steg 1: namn, mobilnummer, e-post, aktiveringskod via e-post eller SMS, lösenord och godkända villkor. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare om kontot aktiverades via e-post. Steg 2 efter inloggning: komplettera profilen enligt checklistan i appen (arbetare: profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID; kund: adress, betalning/Swish och Mobilt BankID). Arbetaren syns inte i katalogen och kan inte ta uppdrag, och kunden kan inte boka, förrän de obligatoriska punkterna är klara. Dclean skickar påminnelser tills profilen är komplett.',
+  'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader från första bokningen mellan kund och arbetare.',
+  'Det är inte tillåtet att kringgå plattformen genom att avtala eller betala direkt utanför Dclean, eller att dela kontaktuppgifter i syfte att göra det.',
+  'Vid brott mot villkoren kan Dclean stänga av kontot och kräva in den serviceavgift som skulle ha betalats för de kringgångna bokningarna.',
+  'Betalningen hålls av Dclean tills arbetet är slutfört. Kunden har 48 timmar efter slutfört arbete att bekräfta att hen är nöjd eller reklamera; annars släpps betalningen automatiskt till arbetaren.',
+  'Varje arbetare har ett personligt Dclean-ID och digitalt ID-kort. Endast den arbetare som accepterat uppdraget får utföra det – att skicka en ersättare eller låna ut sitt konto/ID är förbjudet utan Dcleans skriftliga godkännande i förväg. Kunden kontrollerar ID-kortet (foto, namn, Dclean-ID och engångskod) vid dörren innan arbetet startar.',
+  'Om en annan person än den bokade arbetaren dyker upp ska kunden inte släppa in personen, utan kontakta Dclean. Brott mot ersättarförbudet leder till avstängning av kontot och spärr av arbetar-ID:t.',
+  'Under uppdraget följer kunden stegen live i appen (på väg, på plats, pågår, pausad, klar). Arbetaren kan frivilligt dela sin ungefärliga position under på-väg-fasen; delningen stoppas vid ankomst. Vid hinder på plats pausar arbetaren uppdraget med angiven anledning och kan kontakta admin direkt från uppdraget.',
+  'Före/efter-bilder: kunden väljer vid bokning om arbetaren får fotografera resultatet (t.ex. kök, badrum och vardagsrum) före start och efter avslutat arbete. Kunden kan neka eller återkalla tillståndet i appen; utan tillstånd får inga bilder tas eller laddas upp. Bilderna är privata och syns bara för kunden, den tilldelade arbetaren och Dclean admin (t.ex. vid reklamation) – de visas aldrig publikt eller i marknadsföring utan särskilt samtycke. Personer, dokument och värdesaker ska inte fotograferas.',
+  'Kommunikation mellan kund och arbetare sker i Dcleans chatt och samtal i appen, kopplade till bokningen. Chatten öppnas när arbetaren accepterat uppdraget och stängs efter avslutat arbete och reklamationsfönstret. Telefonnummer, e-postadresser och länkar får inte delas i chatten, och privata nummer visas aldrig – samtal kopplas via Dclean med dolda nummer. Dclean admin kan läsa chatten vid tvist eller reklamation.',
+  'Återkommande bokning: kunden kan boka samma städare varje vecka (10 % rabatt), varannan vecka (5 %) eller var fjärde vecka (3 %). Varje tillfälle blir en egen bokning som betalas och hålls på samma sätt som en vanlig bokning. Kunden kan pausa serien, hoppa över nästa tillfälle eller avsluta serien när som helst i appen; redan genererade kommande tillfällen avbokas då utan avgift. Påminnelse skickas före varje tillfälle.',
+  'Avbokning: gratis fram till 24 timmar före bokad starttid. Avbokar kunden senare ett uppdrag som städaren accepterat tas en avbokningsavgift på 50 % av priset; städaren får avgiften minus Dcleans serviceavgift som ersättning för den reserverade tiden och resten av priset återbetalas till kunden. Bokningar som ännu inte accepterats kan alltid avbokas gratis.',
+  'Dricks: kunden kan efter slutfört arbete lämna dricks i appen. Dricksen går oavkortat till städaren (ingen serviceavgift) och betalas ut tillsammans med eller efter den ordinarie utbetalningen.',
+  'Arbetarnivåer: städare delas in i Brons, Silver (minst 20 slutförda jobb, betyg minst 4,5 och minst 10 recensioner) och Guld (minst 50 jobb, betyg minst 4,7 och minst 25 recensioner). Guld-städare visas först i katalogen.',
+  'Material och utrustning: städarna på Dclean är självständiga och ansvarar själva för sitt arbetsmaterial. Dclean levererar, lagerhåller och kör inte ut några medel eller utrustning, och städaren hämtar inget material från Dclean. I arbetarprofilen framgår om städaren tar med egna medel/utrustning, använder kundens, eller erbjuder båda alternativen. Vid bokning väljer kunden materialalternativ som städaren erbjuder; om städaren tar med eget material kan ett tillägg per tillfälle tillkomma, som visas före betalning och går oavkortat till städaren. Väljer kunden att tillhandahålla material ska medel, trasor/mopp och fungerande dammsugare finnas framställda enligt checklistan i appen före bokad starttid. Saknas överenskommet material på plats kan arbetet pausas eller begränsas, och kunden ansvarar för att checklistan är uppfylld.',
+  'Insläpp: kunden väljer vid bokning hur städaren kommer in. (1) Kunden är hemma och kontrollerar städarens ID-kort vid dörren innan arbetet startar. (2) Nyckel/kodlåda: kunden lämnar instruktioner i appen som bara visas för den accepterade städaren efter att betalningen hålls av Dclean; städaren checkar in på plats och bekräftar insläppet i appen. Kunden ansvarar för att nyckel/kod fungerar och bör byta kod efter städningen. (3) Fjärrverifiering: städaren checkar in med position och foto vid dörren, och arbetet får starta först när kunden godkänt i appen; svarar kunden inte inom 15 minuter kan Dclean admin godkänna efter kontroll av incheckning och foto.',
+  'Kommer städaren inte in (kunden är inte hemma, fel kod/nyckel eller instruktioner saknas) trycker städaren på ”Kommer inte in” i appen. Då startar en timer på 20 minuter och kunden och admin notifieras direkt; parterna ska försöka lösa det via chatt/samtal i appen. Har städaren fortfarande inte kommit in efter 20 minuter (och tidigast 20 minuter efter bokad starttid) kan uppdraget avbrytas. Kunden betalar då en avgift på 50 % av arbetspriset för städarens reserverade tid och resa; städaren får avgiften minus Dcleans serviceavgift och resten, inklusive eventuellt materialtillägg, återbetalas till kunden. Beror hindret på städaren eller Dclean tas ingen avgift ut – kontakta admin.',
+  'Försening: den som blir sen ska meddela det direkt i appen med snabbknapparna ”10/20/30 min sen” eller i chatten, och trycka ”Jag är framme” vid ankomst. All kommunikation sker i appen – privata nummer byts aldrig. Blir kunden försenad till insläppet gäller reglerna för ”kommer inte in” ovan.',
+  'Klart tidigare och extra tid: blir städningen klar före bokad tid kan städaren trycka ”Klart tidigare”. Kunden bekräftar i appen och priset justeras då till faktisk arbetstid (avrundat uppåt till närmaste 15 minuter, minst 1 timme; paustid räknas inte), med samma timpris, rabatt och serviceavgift som bokningen. Skillnaden återbetalas till kunden och materialtillägget ändras inte. Behövs mer tid kan städaren eller kunden begära extra tid (30–120 minuter) i appen; den andra parten godkänner prisökningen innan extra tid läggs till och beloppet hålls av Dclean på samma sätt som resten av betalningen. Utan godkännande i appen debiteras ingen extra tid.',
+  'RUT-avdrag: priser i appen visas före eventuellt RUT-avdrag. RUT kan ge 50 % av arbetskostnaden för hushållsnära tjänster om kunden har rätt till avdraget; kalkylatorn på startsidan är en uppskattning och ingen garanti.',
+].join('\n');
+
+// Upptäck telefonnummer/e-post/länkar i fritext (anteckningar, meddelanden, bio,
+// recensioner) så kontakt inte flyttas utanför plattformen före bokning.
+// Returnerar 'phone' | 'email' | 'link' | null. Vanliga tal (timmar, priser, datum,
+// postnummer) ska inte trigga: telefon kräver svensk mobil-/fastnätform.
+function detectContactInfo(text) {
+  const s = String(text || '');
+  if (!s.trim()) return null;
+  if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(s)) return 'email';
+  // Länkar/domäner (http, www, exempel.se, "exempel punkt se") stoppas så
+  // kontakten inte flyttas till andra appar/sajter. Vanliga förkortningar
+  // och klockslag ("kl. 10.30") triggar inte: domänen kräver bokstavs-TLD.
+  if (/https?:\/\//i.test(s) || /\bwww\./i.test(s)) return 'link';
+  if (/\b[a-z0-9][a-z0-9-]*\.(se|com|net|org|io|nu|info|me|co|app|online|site|eu|de|dk|no|fi)\b/i.test(s)) return 'link';
+  if (/\b[a-z0-9-]+\s+(punkt|dot)\s+(se|com|net|org|io|nu)\b/i.test(s)) return 'link';
+  // Normalisera vanliga sätt att skriva nummer: mellanslag, bindestreck,
+  // parenteser, +46 / 0046 och utskrivna ord som "noll sju".
+  const words = { noll: '0', ett: '1', en: '1', två: '2', tre: '3', fyra: '4', fem: '5', sex: '6', sju: '7', åtta: '8', nio: '9' };
+  let t = s.toLowerCase();
+  Object.entries(words).forEach(([w, d]) => { t = t.replace(new RegExp(`\\b${w}\\b`, 'g'), d); });
+  const candidates = t.match(/\+?\d[\d\s\-().]{5,}\d/g) || [];
+  for (const c of candidates) {
+    let digits = c.replace(/\D/g, '');
+    if (digits.startsWith('0046')) digits = '0' + digits.slice(4);
+    else if (digits.startsWith('46') && digits.length >= 11) digits = '0' + digits.slice(2);
+    // Svenskt mobilnummer 07X + 7 siffror, eller fast nät 0XX + 5–8 siffror
+    if (/^07\d{8}$/.test(digits)) return 'phone';
+    if (/^0\d{8,10}$/.test(digits) && digits.length >= 9) return 'phone';
+  }
+  return null;
+}
+const CONTACT_WARNING = 'Kontaktuppgifter (telefon/e-post) och länkar får inte delas i texten. ' +
+  'All kontakt och betalning sker via Dclean – använd chatten och ring-knappen i appen, privata nummer visas aldrig.';
+
+module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, approxCoord,
+  WORKER_LEVELS, workerLevel, RECURRING_DISCOUNTS, RECURRING_LABELS,
+  CANCELLATION_FREE_HOURS, LATE_CANCELLATION_FEE_PCT, rutCalculation,
+  COMPLETION_ITEMS, PAUSE_REASONS, PHOTO_ROOMS, PHOTO_REMINDER_ROOMS, profileCompletion,
+  SUPPLIES_MODES, SUPPLIES_CHOICES, SUPPLIES_FEE_DEFAULT, SUPPLIES_FEE_MAX, SUPPLIES_CHECKLISTS,
+  normalizeSuppliesMode, normalizeSuppliesChoice, suppliesCompatible, suppliesChecklist, suppliesInfo,
+  ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
+  REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
+  suggestPrice, effectiveRate, badgesFor, analyzeApplication,
+  TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING };
