@@ -1,0 +1,14 @@
+{
+  "name": "Dclean – Digital Cleaning",
+  "short_name": "Dclean",
+  "description": "Boka granskade städare för hem, kontor och lokal.",
+  "lang": "sv",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0b2a5b",
+  "icons": [
+    { "src": "/dclean-icon.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}
