@@ -372,6 +372,242 @@ function addDays(dateStr, days) {
   return dateOnly(d);
 }
 function todayStr(now = new Date()) { return dateOnly(now); }
+// ---------- Arbetarkalender (veckoschema + blockerade dagar) ----------
+// Veckoschemat lagras som JSON: {"1":{enabled,start,end},...,"0":{...}}
+// där nyckeln är JS-veckodag (0=söndag). Tomt schema = alla dagar
+// 08:00-18:00 för befintliga arbetare. Datumundantag vinner alltid över
+// veckoschemat. users.available är huvudströmbrytaren (pausad = inga jobb).
+const WEEKDAY_LABELS = ['Söndag', 'Måndag', 'Tisdag', 'Onsdag', 'Torsdag', 'Fredag', 'Lördag'];
+function isValidDateStr(v) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || ''))) return false;
+  const d = new Date(v + 'T12:00:00Z');
+  return !Number.isNaN(d.getTime()) && dateOnly(d) === v;
+}
+function isValidTimeStr(v) {
+  const m = String(v || '').match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  return Boolean(m);
+}
+function timeToMinutes(v) {
+  if (!isValidTimeStr(v)) return null;
+  const [h, m] = v.split(':').map(Number);
+  return h * 60 + m;
+}
+function minutesToTime(mins) {
+  const m = Math.max(0, Math.min(24 * 60, Math.round(mins)));
+  return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+}
+function defaultWeeklySchedule() {
+  const out = {};
+  for (let d = 0; d <= 6; d++) out[String(d)] = { enabled: true, start: '08:00', end: '18:00' };
+  return out;
+}
+function normalizeWeeklySchedule(input) {
+  const base = defaultWeeklySchedule();
+  let raw = input;
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return base;
+    try { raw = JSON.parse(raw); } catch { return base; }
+  }
+  if (!raw || typeof raw !== 'object') return base;
+  // Acceptera även lista [{weekday,enabled,start,end}] från klienten.
+  const byDay = {};
+  if (Array.isArray(raw)) raw.forEach(r => { byDay[String(r.weekday ?? r.day)] = r; });
+  else Object.assign(byDay, raw);
+  for (let d = 0; d <= 6; d++) {
+    const r = byDay[String(d)];
+    if (!r || typeof r !== 'object') continue;
+    const start = isValidTimeStr(r.start) ? r.start : base[String(d)].start;
+    const end = isValidTimeStr(r.end) ? r.end : base[String(d)].end;
+    base[String(d)] = {
+      enabled: r.enabled === undefined ? base[String(d)].enabled : Boolean(r.enabled),
+      start, end: timeToMinutes(end) > timeToMinutes(start) ? end : base[String(d)].end,
+    };
+  }
+  return base;
+}
+function validateWeeklySchedule(input) {
+  let raw = input;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return 'Veckoschemat är ogiltigt'; }
+  }
+  const entries = Array.isArray(raw)
+    ? raw.map(r => [String(r.weekday ?? r.day), r])
+    : Object.entries(raw || {});
+  for (const [day, r] of entries) {
+    if (!/^[0-6]$/.test(day) || !r || typeof r !== 'object')
+      return 'Veckoschemat innehåller en ogiltig veckodag';
+    if (r.start !== undefined && !isValidTimeStr(r.start)) return 'Ogiltig starttid i veckoschemat';
+    if (r.end !== undefined && !isValidTimeStr(r.end)) return 'Ogiltig sluttid i veckoschemat';
+    if (r.start && r.end && timeToMinutes(r.end) <= timeToMinutes(r.start))
+      return 'Sluttiden måste vara efter starttiden i veckoschemat';
+  }
+  return null;
+}
+function weekdayOf(dateStr) { return new Date(dateStr + 'T12:00:00Z').getUTCDay(); }
+function availabilityException(workerId, date) {
+  return db.prepare('SELECT * FROM worker_availability_exceptions WHERE worker_id=? AND date=?')
+    .get(workerId, date) || null;
+}
+function workerDayWindow(worker, date) {
+  const weekly = normalizeWeeklySchedule(worker?.weekly_schedule);
+  const weekday = weekdayOf(date);
+  const rule = weekly[String(weekday)] || { enabled: true, start: '08:00', end: '18:00' };
+  const ex = availabilityException(worker.id, date);
+  if (ex?.status === 'blocked')
+    return { date, weekday, status: 'blocked', source: 'exception', enabled: false,
+      start: '', end: '', exception: ex, weekly: rule };
+  if (ex?.status === 'available') {
+    const start = isValidTimeStr(ex.start_time) ? ex.start_time : (rule.start || '08:00');
+    const end = isValidTimeStr(ex.end_time) && timeToMinutes(ex.end_time) > timeToMinutes(start)
+      ? ex.end_time : (rule.end && timeToMinutes(rule.end) > timeToMinutes(start) ? rule.end : '18:00');
+    return { date, weekday, status: 'available', source: 'exception', enabled: true,
+      start, end, exception: ex, weekly: rule };
+  }
+  return { date, weekday, status: rule.enabled ? 'available' : 'blocked',
+    source: 'weekly', enabled: Boolean(rule.enabled),
+    start: rule.enabled ? rule.start : '', end: rule.enabled ? rule.end : '',
+    exception: null, weekly: rule };
+}
+function workerBookingsOn(workerId, date, { includeRequested = false } = {}) {
+  const statuses = includeRequested
+    ? "status IN ('accepted','in_progress') OR (status='pending' AND requested_worker_id=?)"
+    : "status IN ('accepted','in_progress')";
+  const sql = `SELECT id, date, time, hours, status, service_id, customer_id, worker_id, requested_worker_id
+    FROM bookings WHERE date=? AND ((worker_id=? AND status IN ('accepted','in_progress'))
+      ${includeRequested ? "OR (status='pending' AND requested_worker_id=?)" : ''})
+    ORDER BY time, id`;
+  const args = includeRequested ? [date, workerId, workerId] : [date, workerId];
+  return db.prepare(sql).all(...args);
+}
+function slotOverlapsBooking(workerId, date, time, hours, excludeBookingId = null) {
+  const start = timeToMinutes(time);
+  if (start === null) return null;
+  const end = start + Math.round((Number(hours) || 0) * 60);
+  return workerBookingsOn(workerId, date).find(b => {
+    if (excludeBookingId && Number(b.id) === Number(excludeBookingId)) return false;
+    const bs = timeToMinutes(b.time);
+    if (bs === null) return false;
+    const be = bs + Math.round((Number(b.hours) || 0) * 60);
+    return start < be && bs < end;
+  }) || null;
+}
+// Kan arbetaren ta ett uppdrag exakt då? Returnerar skäl + fönster.
+function workerAvailabilityForSlot(worker, date, time, hours, excludeBookingId = null) {
+  const base = { date, time, hours: Number(hours) || 0, available: false, reason: '', label: '' };
+  if (!worker || worker.role !== 'worker')
+    return { ...base, reason: 'not_worker', label: 'Ingen städare vald' };
+  if (!isValidDateStr(date) || !isValidTimeStr(time) || !(Number(hours) > 0))
+    return { ...base, reason: 'invalid', label: 'Ogiltigt datum eller tid' };
+  const win = workerDayWindow(worker, date);
+  const out = { ...base, window: { start: win.start, end: win.end, source: win.source,
+    weekday: win.weekday, weekday_label: WEEKDAY_LABELS[win.weekday] } };
+  if (date < todayStr())
+    return { ...out, reason: 'past', label: 'Datumet har redan passerat' };
+  if (!worker.available)
+    return { ...out, reason: 'master_off', label: `${worker.name} är pausad och tar inga nya uppdrag just nu` };
+  if (!win.enabled)
+    return { ...out, reason: win.source === 'exception' ? 'blocked' : 'outside_schedule',
+      label: win.source === 'exception'
+        ? `${worker.name} har blockerat ${date} i sin kalender`
+        : `${worker.name} jobbar inte på ${WEEKDAY_LABELS[win.weekday].toLowerCase()}ar enligt sitt veckoschema` };
+  const start = timeToMinutes(time);
+  const end = start + Math.round(Number(hours) * 60);
+  if (start < timeToMinutes(win.start) || end > timeToMinutes(win.end))
+    return { ...out, reason: 'outside_schedule',
+      label: `${worker.name} jobbar ${win.start}-${win.end} den dagen – välj en tid inom arbetstiden` };
+  const overlap = slotOverlapsBooking(worker.id, date, time, hours, excludeBookingId);
+  if (overlap)
+    return { ...out, reason: 'booked_overlap', conflicting_booking_id: overlap.id,
+      label: `${worker.name} är redan bokad ${date} kl ${overlap.time} (${overlap.hours} tim)` };
+  return { ...out, available: true, reason: 'available',
+    label: `${worker.name} är ledig ${date} kl ${time}` };
+}
+// Ledig någon gång under dagen (för katalogfilter på datum)?
+function workerAvailableOnDate(worker, date) {
+  if (!worker?.available || !isValidDateStr(date) || date < todayStr()) return false;
+  const win = workerDayWindow(worker, date);
+  if (!win.enabled) return false;
+  const winStart = timeToMinutes(win.start), winEnd = timeToMinutes(win.end);
+  const booked = workerBookingsOn(worker.id, date)
+    .map(b => [timeToMinutes(b.time), timeToMinutes(b.time) + Math.round((Number(b.hours) || 0) * 60)])
+    .filter(([a, b]) => a !== null && b > a).sort((a, b) => a[0] - b[0]);
+  let cursor = winStart;
+  for (const [a, b] of booked) {
+    if (a - cursor >= 60) return true; // minst en ledig timme
+    cursor = Math.max(cursor, b);
+  }
+  return winEnd - cursor >= 60;
+}
+function calendarRange(from, to) {
+  const start = isValidDateStr(from) ? from : todayStr();
+  let end = isValidDateStr(to) ? to : addDays(start, 41);
+  if (end < start) end = start;
+  const days = [];
+  let d = start;
+  while (d <= end && days.length < 92) { days.push(d); d = addDays(d, 1); }
+  return { from: start, to: days[days.length - 1] || start, days };
+}
+function workerCalendarPayload(worker, from, to, { includeRequested = false } = {}) {
+  const range = calendarRange(from, to);
+  const exceptions = db.prepare(
+    'SELECT * FROM worker_availability_exceptions WHERE worker_id=? AND date BETWEEN ? AND ? ORDER BY date')
+    .all(worker.id, range.from, range.to);
+  const exByDate = new Map(exceptions.map(e => [e.date, e]));
+  const days = range.days.map(date => {
+    const win = workerDayWindow(worker, date);
+    const bookings = workerBookingsOn(worker.id, date, { includeRequested }).map(b => ({
+      id: b.id, date: b.date, time: b.time, hours: Number(b.hours) || 0, status: b.status,
+      end_time: minutesToTime((timeToMinutes(b.time) || 0) + Math.round((Number(b.hours) || 0) * 60)),
+    }));
+    const accepted = bookings.filter(b => ['accepted', 'in_progress'].includes(b.status));
+    const past = date < todayStr();
+    const status = past ? 'past'
+      : accepted.length ? 'booked'
+      : !worker.available ? 'blocked'
+      : win.enabled ? 'available' : 'blocked';
+    return {
+      date, weekday: win.weekday, weekday_label: WEEKDAY_LABELS[win.weekday],
+      status, is_today: date === todayStr(), is_past: past,
+      master_available: Boolean(worker.available),
+      window_start: win.start, window_end: win.end, source: win.source,
+      exception_status: exByDate.get(date)?.status || '',
+      note: exByDate.get(date)?.note || '',
+      bookings,
+      available_for_booking: Boolean(worker.available && win.enabled && !past),
+    };
+  });
+  return {
+    worker_id: worker.id, worker_name: worker.name, master_available: Boolean(worker.available),
+    weekly_schedule: normalizeWeeklySchedule(worker.weekly_schedule),
+    from: range.from, to: range.to, days,
+    exceptions: exceptions.map(e => ({ date: e.date, status: e.status,
+      start_time: e.start_time || '', end_time: e.end_time || '', note: e.note || '' })),
+  };
+}
+function workerCalendarSummary(worker) {
+  const from = todayStr(), to = addDays(from, 59);
+  const cal = workerCalendarPayload(worker, from, to);
+  return {
+    master_available: Boolean(worker.available),
+    weekly_schedule: cal.weekly_schedule,
+    blocked_upcoming: cal.days.filter(d => d.status === 'blocked').map(d => d.date),
+    booked_upcoming: cal.days.filter(d => d.status === 'booked')
+      .map(d => ({ date: d.date, bookings: d.bookings })),
+    available_days_next_30: cal.days.slice(0, 30).filter(d => d.available_for_booking).length,
+    blocked_days_next_30: cal.days.slice(0, 30).filter(d => d.status === 'blocked').length,
+  };
+}
+function recurringConflicts(worker, startDate, intervalWeeks, time, hours, count = 6) {
+  const conflicts = [];
+  let date = startDate;
+  for (let i = 0; i < count; i++) {
+    const check = workerAvailabilityForSlot(worker, date, time, hours);
+    if (!check.available) conflicts.push({ date, reason: check.reason, label: check.label });
+    date = addDays(date, intervalWeeks * 7);
+  }
+  return conflicts;
+}
+
 // Kommande tillfällen för en serie (även sådana som ännu inte genererats
 // som bokningar), med koppling till genererad bokning om den finns.
 function recurringOccurrences(series, count = 6) {
@@ -394,7 +630,14 @@ function recurringOccurrences(series, count = 6) {
     }
     date = addDays(date, series.interval_weeks * 7);
   }
-  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(0, count);
+  const worker = db.prepare('SELECT * FROM users WHERE id=?').get(series.worker_id);
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(0, count)
+    .map(o => {
+      if (!worker || o.generated) return { ...o, calendar_status: o.generated ? 'booked' : 'unknown' };
+      const check = workerAvailabilityForSlot(worker, o.date, series.time, series.hours);
+      return { ...o, calendar_status: check.available ? 'available' : check.reason,
+        calendar_label: check.label };
+    });
 }
 function recurringPayload(series, viewer = null) {
   const worker = db.prepare('SELECT name, worker_code, photo FROM users WHERE id=?').get(series.worker_id);
@@ -428,6 +671,8 @@ function generateRecurringBooking(series, date) {
   const service = db.prepare('SELECT * FROM services WHERE id=?').get(series.service_id);
   const customer = db.prepare('SELECT * FROM users WHERE id=?').get(series.customer_id);
   if (!worker || !service || !customer) return null;
+  const calendarCheck = workerAvailabilityForSlot(worker, date, series.time, series.hours);
+  if (!calendarCheck.available) return null;
   const rate = effectiveRate(worker, service);
   const suppliesChoice = normalizeSuppliesChoice(series.supplies_choice);
   const suppliesFee = suppliesChoice === 'worker' ? Math.round(Number(series.supplies_fee) || 0) : 0;
@@ -479,7 +724,15 @@ function processRecurringAndReminders(now = new Date()) {
     while (series.next_date <= horizon && guard++ < 12) {
       // Hoppa över tillfällen som redan passerat (t.ex. efter paus).
       if (series.next_date >= todayStr(now)) {
-        if (generateRecurringBooking(series, series.next_date)) generated++;
+        const worker = db.prepare('SELECT * FROM users WHERE id=?').get(series.worker_id);
+        const check = worker
+          ? workerAvailabilityForSlot(worker, series.next_date, series.time, series.hours) : null;
+        if (check && !check.available) {
+          notify(series.customer_id, 'Återkommande tillfälle kunde inte bokas',
+            `${series.next_date} kl ${series.time} hoppades över: ${check.label}. Välj en annan tid eller städare i appen.`);
+          notify(series.worker_id, 'Återkommande tillfälle hoppades över',
+            `${series.next_date} kl ${series.time} bokades inte eftersom dagen är blockerad/upptagen i din kalender.`);
+        } else if (generateRecurringBooking(series, series.next_date)) generated++;
         series.last_generated_date = series.next_date;
       }
       series.next_date = addDays(series.next_date, series.interval_weeks * 7);
@@ -731,6 +984,7 @@ function publicUser(u) {
     supplies_fee: Math.max(0, Math.round(Number(u.supplies_fee) || 0)),
     supplies_note: u.supplies_note || '',
     supplies: u.role === 'worker' ? suppliesInfo(u) : null,
+    weekly_schedule: u.role === 'worker' ? normalizeWeeklySchedule(u.weekly_schedule) : null,
   };
 }
 function auth(req, res, next) {
@@ -1502,7 +1756,7 @@ app.get('/api/services', (req, res) => {
 });
 // Arbetarkatalog : profiler med betyg, pris, avstånd och badges.
 // Kontaktuppgifter (e-post/telefon/exakt adress) visas aldrig publikt.
-function workerCard(w, customerPos, favoriteIds) {
+function workerCard(w, customerPos, favoriteIds, calendarQuery = null) {
   const suggestion = suggestPrice(w);
   const from = typeof customerPos === 'string' ? { postal_code: customerPos } : (customerPos || {});
   const dist = distanceBetween(from, w);
@@ -1527,7 +1781,16 @@ function workerCard(w, customerPos, favoriteIds) {
     cover_url: gallery[0] ? '/uploads/gallery/' + gallery[0].filename : '',
     is_favorite: favoriteIds ? favoriteIds.has(w.id) : false,
     photo_url: w.photo ? '/uploads/photos/' + w.photo : '',
+    weekly_schedule: normalizeWeeklySchedule(w.weekly_schedule),
+    calendar_summary: workerCalendarSummary(w),
   };
+  if (calendarQuery?.date) {
+    card.availability_on_date = calendarQuery.time
+      ? workerAvailabilityForSlot(w, calendarQuery.date, calendarQuery.time, calendarQuery.hours || 2)
+      : { date: calendarQuery.date, available: workerAvailableOnDate(w, calendarQuery.date),
+          window: (() => { const win = workerDayWindow(w, calendarQuery.date);
+            return { start: win.start, end: win.end, source: win.source }; })() };
+  }
   card.badges = badgesFor({ ...w, completed_jobs: card.completed_jobs });
   return card;
 }
@@ -1553,8 +1816,14 @@ app.get('/api/workers', (req, res) => {
   }
   if (['worker', 'customer'].includes(req.query.supplies))
     rows = rows.filter(w => suppliesCompatible(w, req.query.supplies));
+  const calendarQuery = isValidDateStr(req.query.date)
+    ? { date: req.query.date, time: isValidTimeStr(req.query.time) ? req.query.time : '',
+        hours: Math.max(1, Math.min(12, Number(req.query.hours) || 2)) } : null;
+  if (calendarQuery) rows = rows.filter(w => calendarQuery.time
+    ? workerAvailabilityForSlot(w, calendarQuery.date, calendarQuery.time, calendarQuery.hours).available
+    : workerAvailableOnDate(w, calendarQuery.date));
   const favs = favoriteIdsFor(req);
-  let cards = rows.map(w => workerCard(w, customerPos, favs));
+  let cards = rows.map(w => workerCard(w, customerPos, favs, calendarQuery));
   // Guld syns först som standard; vid avstånd/pris styr kundens val,
   // med nivån som skiljedomare vid lika värden.
   if (sort === 'price') cards.sort((a, b) => a.hourly_rate - b.hourly_rate || b.level.rank - a.level.rank);
@@ -1573,7 +1842,10 @@ app.get('/api/workers/:id', (req, res) => {
   const gallery = db.prepare('SELECT id, filename, caption, created_at FROM worker_gallery WHERE user_id=? ORDER BY id DESC')
     .all(w.id).map(g => ({ ...g, url: '/uploads/gallery/' + g.filename }));
   res.json({ ...workerCard(w, { postal_code: req.query.postal, lat: validCoord(req.query.lat, 90),
-    lng: validCoord(req.query.lng, 180) }, favoriteIdsFor(req)), reviews, rating_breakdown: breakdown, gallery });
+    lng: validCoord(req.query.lng, 180) }, favoriteIdsFor(req),
+    isValidDateStr(req.query.date) ? { date: req.query.date, time: req.query.time, hours: req.query.hours } : null),
+    reviews, rating_breakdown: breakdown, gallery,
+    calendar: workerCalendarPayload(w, req.query.from, req.query.to) });
 });
 
 // Favoriter (kund)
@@ -1649,6 +1921,12 @@ app.post('/api/recurring-bookings', auth, requireRole('customer'), requireSmsVer
   const entry = parseEntryInput(b);
   const entryError = entryValidationError(entry);
   if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED' });
+  if (!isValidTimeStr(time)) return res.status(400).json({ error: 'Ogiltig tid' });
+  const calendarConflicts = recurringConflicts(worker, startDate, interval, time, hours, 6);
+  if (calendarConflicts.length)
+    return res.status(409).json({
+      error: `Städaren är inte ledig alla tillfällen: ${calendarConflicts.map(c => c.date).join(', ')}. Välj annan dag/tid eller städare.`,
+      code: 'WORKER_UNAVAILABLE', conflicts: calendarConflicts });
   const discountPct = RECURRING_DISCOUNTS[interval];
   const info = db.prepare(`INSERT INTO recurring_bookings(customer_id,worker_id,service_id,interval_weeks,
       start_date,next_date,time,hours,address,postal_code,city,notes,lat,lng,photo_consent,payment_method,discount_pct,
@@ -1719,6 +1997,13 @@ app.post('/api/recurring-bookings/:id/resume', auth, requireRole('customer', 'ad
   let next = series.next_date;
   let guard = 0;
   while (next < todayStr() && guard++ < 200) next = addDays(next, series.interval_weeks * 7);
+  const resumeWorker = db.prepare('SELECT * FROM users WHERE id=?').get(series.worker_id);
+  const resumeConflicts = resumeWorker
+    ? recurringConflicts(resumeWorker, next, series.interval_weeks, series.time, series.hours, 6) : [];
+  if (resumeConflicts.length)
+    return res.status(409).json({
+      error: `Serien kan inte återupptas: städaren är blockerad/upptagen ${resumeConflicts.map(c => c.date).join(', ')}.`,
+      code: 'WORKER_UNAVAILABLE', conflicts: resumeConflicts });
   db.prepare(`UPDATE recurring_bookings SET status='active', next_date=?, paused_at='',
     updated_at=datetime('now') WHERE id=?`).run(next, series.id);
   notify(series.worker_id, 'Återkommande bokning återupptagen 🔁',
@@ -1783,6 +2068,10 @@ app.post('/api/bookings/:id/rebook', auth, requireRole('customer'), requireSmsVe
   const entry = parseEntryInput(req.body || {}, old);
   const entryError = entryValidationError(entry);
   if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED' });
+  const rebookCheck = workerAvailabilityForSlot(worker, date, old.time, old.hours);
+  if (!rebookCheck.available)
+    return res.status(409).json({ error: rebookCheck.label, code: 'WORKER_UNAVAILABLE',
+      availability: rebookCheck });
   const info = db.prepare(`INSERT INTO bookings(customer_id,service_id,date,time,hours,address,notes,price,
       commission_pct,commission_amount,worker_amount,mode,postal_code,city,requested_worker_id,lat,lng,
       photo_consent,photo_consent_at,base_price,supplies_choice,supplies_fee,supplies_note,
@@ -1919,6 +2208,9 @@ app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('bok
   const service = db.prepare('SELECT * FROM services WHERE id=? AND active=1').get(serviceId);
   if (!service) return res.status(400).json({ error: 'Ogiltig tjänst' });
   if (!date || !time || !address) return res.status(400).json({ error: 'Datum, tid och adress krävs' });
+  if (!isValidDateStr(date) || !isValidTimeStr(time))
+    return res.status(400).json({ error: 'Ogiltigt datum eller tid' });
+  if (date < todayStr()) return res.status(400).json({ error: 'Datumet har redan passerat' });
   if (contactViolation(req.user.id, 'booking_notes', notes))
     return res.status(400).json({ error: CONTACT_WARNING });
   const bookingMode = mode === 'manual' ? 'manual' : 'auto';
@@ -1928,6 +2220,13 @@ app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('bok
     if (!workerReady(chosenWorker)) return res.status(400).json({ error: 'Välj en godkänd städare med komplett profil' });
   }
   const h = Math.max(1, Math.min(12, Number(hours) || 2));
+  let calendarCheck = null;
+  if (bookingMode === 'manual') {
+    calendarCheck = workerAvailabilityForSlot(chosenWorker, date, time, h);
+    if (!calendarCheck.available)
+      return res.status(409).json({ error: calendarCheck.label, code: 'WORKER_UNAVAILABLE',
+        availability: calendarCheck });
+  }
   // Materialval: kunden väljer städarens egna medel (ev. tillägg) eller
   // att själv tillhandahålla. Manuellt val måste passa städarens profil;
   // vid snabbokning skickas uppdraget bara till städare som erbjuder
@@ -1965,6 +2264,7 @@ app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('bok
       suppliesChoice, suppliesFee, suppliesNote,
       entry.entry_mode, entry.entry_instructions, rate, h);
   const bookingId = info.lastInsertRowid;
+  let eligibleWorkers = 0;
 
   // Betalning hålls  och släpps till arbetaren efter slutfört arbete.
   // Riktig Stripe om nyckel finns, annars tydligt märkt simulering.
@@ -2012,9 +2312,11 @@ app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('bok
     // Kundens position (geolocation) används om den finns, annars postnummer.
     const from = { lat: custLat, lng: custLng, postal_code: postal_code || req.user.postal_code };
     const workers = db.prepare("SELECT * FROM users WHERE role='worker' AND status='approved' AND (phone_verified=1 OR email_verified=1) AND available=1 AND COALESCE(id_card_status,'active')<>'blocked'").all()
-      .filter(w => workerReady(w) && suppliesCompatible(w, suppliesChoice))
+      .filter(w => workerReady(w) && suppliesCompatible(w, suppliesChoice) &&
+        workerAvailabilityForSlot(w, date, time, h).available)
       .map(w => ({ w, d: distanceBetween(from, w) }))
       .sort((a, b) => (a.d.km ?? 9999) - (b.d.km ?? 9999));
+    eligibleWorkers = workers.length;
     workers.forEach(({ w, d }, i) => notify(w.id, 'Nytt städuppdrag nära dig! 🧹',
       `${service.name} ${date} kl ${time}, ${h} tim, ${city || ''} ${postal_code || ''}.` +
       (d.km !== null ? ` Ca ${String(d.km).replace('.', ',')} km från dig.` : '') +
@@ -2025,7 +2327,11 @@ app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('bok
   }
 
   const booking = decorateBooking(db.prepare(bookingSelect + ' WHERE b.id=?').get(bookingId), req.user);
-  res.status(201).json({ booking, price_breakdown: calc, payment: { method: payment.method, clientSecret: payment.clientSecret,
+  res.status(201).json({ booking, price_breakdown: calc,
+    eligible_workers: bookingMode === 'auto' ? eligibleWorkers : 1,
+    calendar_warning: bookingMode === 'auto' && eligibleWorkers === 0
+      ? 'Ingen städare är ledig i kalendern den tiden just nu. Bokningen ligger kvar och syns för städare som öppnar dagen.'
+      : '', payment: { method: payment.method, clientSecret: payment.clientSecret,
     simulated: payment.method !== 'stripe', status: 'held',
     swish: swishInfo ? { reference: swishInfo.reference, payer_masked: swishInfo.payer_masked, message: swishInfo.message, test_mode: true } : null } });
 });
@@ -2045,7 +2351,8 @@ app.get('/api/bookings/available', auth, requireRole('worker'), (req, res) => {
   // Manuella bokningar syns bara för den valda städaren; auto för alla godkända.
   const rows = db.prepare(bookingSelect + ` WHERE b.status='pending' AND b.worker_id IS NULL
     AND (b.mode='auto' OR b.requested_worker_id=?) ORDER BY b.id DESC`).all(req.user.id)
-    .filter(b => suppliesCompatible(req.user, normalizeSuppliesChoice(b.supplies_choice)));
+    .filter(b => suppliesCompatible(req.user, normalizeSuppliesChoice(b.supplies_choice)) &&
+      workerAvailabilityForSlot(req.user, b.date, b.time, b.hours, b.id).available);
   rows.forEach(r => { const d = distanceBetween(req.user, r); r.distance_km = d.km; r.distance_source = d.source; });
   rows.sort((a, b) => (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
   res.json(decorateBookings(rows, req.user));
@@ -2056,7 +2363,15 @@ app.post('/api/bookings/:id/accept', auth, requireRole('worker'), requireSmsVeri
   if (req.user.status !== 'approved') return res.status(403).json({ error: 'Ditt konto är inte godkänt av admin ännu' });
   if (req.user.id_card_status === 'blocked')
     return res.status(403).json({ error: 'Ditt Dclean-ID är spärrat av admin – kontakta Dclean.', code: 'ID_CARD_BLOCKED' });
-  const pending = db.prepare('SELECT supplies_choice FROM bookings WHERE id=?').get(req.params.id);
+  const pending = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!pending || pending.status !== 'pending' || pending.worker_id)
+    return res.status(409).json({ error: 'Uppdraget är redan taget av en annan arbetare' });
+  if (pending.mode === 'manual' && pending.requested_worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta uppdrag är riktat till en annan städare' });
+  const acceptCheck = workerAvailabilityForSlot(req.user, pending.date, pending.time, pending.hours, pending.id);
+  if (!acceptCheck.available)
+    return res.status(409).json({ error: acceptCheck.label, code: 'WORKER_UNAVAILABLE',
+      availability: acceptCheck });
   if (pending && !suppliesCompatible(req.user, normalizeSuppliesChoice(pending.supplies_choice)))
     return res.status(409).json({ error: 'Uppdragets materialval passar inte din profil (egna medel/kundens). Uppdatera materialvalet i profilen om du vill ta sådana uppdrag.',
       code: 'SUPPLIES_INCOMPATIBLE', worker_supplies: suppliesInfo(req.user) });
@@ -3353,6 +3668,124 @@ app.put('/api/worker/availability', auth, requireRole('worker'), (req, res) => {
   db.prepare('UPDATE users SET available=? WHERE id=?').run(available, req.user.id);
   res.json({ available: !!available });
 });
+// Arbetarkalender: veckoschema + öppna/blockera enskilda dagar och perioder.
+app.get('/api/worker/calendar', auth, requireRole('worker'), (req, res) => {
+  res.json(workerCalendarPayload(req.user, req.query.from, req.query.to, { includeRequested: true }));
+});
+app.put('/api/worker/calendar', auth, requireRole('worker'), (req, res) => {
+  const b = req.body || {};
+  const weeklyInput = b.weekly_schedule ?? b.weeklySchedule;
+  if (weeklyInput !== undefined) {
+    const err = validateWeeklySchedule(weeklyInput);
+    if (err) return res.status(400).json({ error: err });
+  }
+  const exceptions = [];
+  const addException = (date, status, startTime = '', endTime = '', note = '') => {
+    exceptions.push({ date, status, start_time: startTime || '', end_time: endTime || '',
+      note: String(note || '').slice(0, 200) });
+  };
+  if (Array.isArray(b.exceptions)) {
+    for (const e of b.exceptions) {
+      if (!isValidDateStr(e?.date) || !['available', 'blocked', 'default'].includes(e?.status))
+        return res.status(400).json({ error: 'Ogiltigt datumundantag i kalendern' });
+      const start = e.start_time ?? e.start ?? '';
+      const end = e.end_time ?? e.end ?? '';
+      if ((start && !isValidTimeStr(start)) || (end && !isValidTimeStr(end)) ||
+          (start && end && timeToMinutes(end) <= timeToMinutes(start)))
+        return res.status(400).json({ error: 'Ogiltiga arbetstider för datumundantaget' });
+      addException(e.date, e.status, start, end, e.note);
+    }
+  }
+  const dates = Array.isArray(b.dates) ? b.dates : [];
+  if (dates.length) {
+    const status = b.status;
+    if (!['available', 'blocked', 'default'].includes(status))
+      return res.status(400).json({ error: 'Välj om dagarna ska öppnas, blockeras eller återställas' });
+    const start = b.start_time ?? b.start ?? '';
+    const end = b.end_time ?? b.end ?? '';
+    if ((start && !isValidTimeStr(start)) || (end && !isValidTimeStr(end)) ||
+        (start && end && timeToMinutes(end) <= timeToMinutes(start)))
+      return res.status(400).json({ error: 'Ogiltiga arbetstider för valda dagar' });
+    for (const date of dates) {
+      if (!isValidDateStr(date)) return res.status(400).json({ error: 'Ogiltigt datum i kalendern' });
+      addException(date, status, start, end, b.note);
+    }
+  }
+  if (Array.isArray(b.remove_dates)) {
+    for (const date of b.remove_dates) {
+      if (!isValidDateStr(date)) return res.status(400).json({ error: 'Ogiltigt datum i kalendern' });
+      addException(date, 'default');
+    }
+  }
+  if (b.bulk) {
+    const action = b.bulk.action;
+    const range = calendarRange(b.bulk.from, b.bulk.to);
+    if (!['block_weekends', 'open_weekdays', 'clear_blocks'].includes(action))
+      return res.status(400).json({ error: 'Ogiltig kalenderåtgärd' });
+    range.days.filter(d => d >= todayStr()).forEach(date => {
+      const dow = weekdayOf(date);
+      if (action === 'block_weekends' && [0, 6].includes(dow)) addException(date, 'blocked');
+      if (action === 'open_weekdays' && dow >= 1 && dow <= 5) addException(date, 'available');
+      if (action === 'clear_blocks') {
+        const ex = availabilityException(req.user.id, date);
+        if (ex?.status === 'blocked') addException(date, 'default');
+      }
+    });
+  }
+  if (exceptions.length > 366)
+    return res.status(400).json({ error: 'För många kalenderdagar i en ändring (max 366)' });
+  for (const e of exceptions) {
+    if (e.date < todayStr())
+      return res.status(400).json({ error: 'Du kan inte ändra dagar som redan passerat' });
+    if (e.status === 'blocked' && workerBookingsOn(req.user.id, e.date).length)
+      return res.status(409).json({
+        error: `Du har redan en accepterad bokning ${e.date} och kan inte blockera dagen. Kontakta admin om något ändrats.`,
+        code: 'CALENDAR_BOOKED_DATE', date: e.date });
+  }
+  if (weeklyInput !== undefined) {
+    db.prepare('UPDATE users SET weekly_schedule=? WHERE id=?')
+      .run(JSON.stringify(normalizeWeeklySchedule(weeklyInput)), req.user.id);
+  }
+  const upsert = db.prepare(`INSERT INTO worker_availability_exceptions
+      (worker_id,date,status,start_time,end_time,note,updated_at)
+    VALUES(?,?,?,?,?,?,datetime('now'))
+    ON CONFLICT(worker_id,date) DO UPDATE SET status=excluded.status,
+      start_time=excluded.start_time, end_time=excluded.end_time,
+      note=excluded.note, updated_at=datetime('now')`);
+  exceptions.forEach(e => {
+    if (e.status === 'default')
+      db.prepare('DELETE FROM worker_availability_exceptions WHERE worker_id=? AND date=?')
+        .run(req.user.id, e.date);
+    else upsert.run(req.user.id, e.date, e.status, e.start_time, e.end_time, e.note);
+  });
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  res.json({ ok: true,
+    calendar: workerCalendarPayload(fresh, b.from || req.query.from, b.to || req.query.to,
+      { includeRequested: true }) });
+});
+// Publik tillgänglighet för en godkänd arbetare (kundens bokningskalender).
+app.get('/api/workers/:id/availability', (req, res) => {
+  const worker = db.prepare(workerSelect + ' AND u.id=?').get(req.params.id);
+  if (!worker || !workerReady(worker))
+    return res.status(404).json({ error: 'Arbetaren finns inte eller är inte godkänd' });
+  const payload = workerCalendarPayload(worker, req.query.from, req.query.to);
+  if (isValidDateStr(req.query.date)) {
+    payload.requested = isValidTimeStr(req.query.time)
+      ? workerAvailabilityForSlot(worker, req.query.date, req.query.time,
+          Math.max(1, Math.min(12, Number(req.query.hours) || 2)))
+      : { date: req.query.date, available: workerAvailableOnDate(worker, req.query.date) };
+  }
+  res.json(payload);
+});
+// Admin ser arbetarens kalender + sammanfattning av blockerade/bokade dagar.
+app.get('/api/admin/workers/:id/calendar', auth, requireRole('admin'), (req, res) => {
+  const worker = db.prepare("SELECT * FROM users WHERE id=? AND role='worker'").get(req.params.id);
+  if (!worker) return res.status(404).json({ error: 'Arbetaren finns inte' });
+  res.json({ worker: { id: worker.id, name: worker.name, worker_code: worker.worker_code || '',
+      available: Boolean(worker.available), status: worker.status },
+    summary: workerCalendarSummary(worker),
+    calendar: workerCalendarPayload(worker, req.query.from, req.query.to, { includeRequested: true }) });
+});
 app.get('/api/worker/level', auth, requireRole('worker'), (req, res) => {
   const completedJobs = db.prepare(
     "SELECT COUNT(*) c FROM bookings WHERE worker_id=? AND status IN ('completed','reviewed')")
@@ -3855,7 +4288,8 @@ app.get('/api/admin/users', auth, requireRole('admin'), (req, res) => {
     ? String(a.name || '').localeCompare(String(b.name || ''), 'sv-SE') || b.id - a.id
     : b.id - a.id);
   res.json(rows.map(u => ({ ...publicUser(u), has_bank: Boolean(maskBank(u)),
-    profile_completion: profileCompletion(u) })));
+    profile_completion: profileCompletion(u),
+    calendar_summary: u.role === 'worker' ? workerCalendarSummary(u) : null })));
 });
 
 // Admin skapar kund/arbetare direkt. Kontot aktiveras av admin (e-post och
@@ -4024,6 +4458,7 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
     ['DELETE FROM email_verifications WHERE user_id=?', [user.id]],
     ['DELETE FROM contact_warnings WHERE user_id=?', [user.id]],
     ['DELETE FROM identity_checks WHERE worker_id=? OR checked_by=?', [user.id, user.id]],
+    ['DELETE FROM worker_availability_exceptions WHERE worker_id=?', [user.id]],
   ];
   deletes.forEach(([sql, args]) => db.prepare(sql).run(...args));
   db.prepare('UPDATE booking_events SET actor_id=NULL WHERE actor_id=?').run(user.id);
@@ -4056,7 +4491,7 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
       id_card_status='blocked', id_card_blocked_at=datetime('now'),
       id_card_block_reason='Kontot borttaget av admin', id_card_secret=?,
       onboarding_exempt=0, profile_completed_at='', profile_reminder_last_at='',
-      supplies_mode='customer', supplies_fee=0, supplies_note=''
+      supplies_mode='customer', supplies_fee=0, supplies_note='', weekly_schedule=''
     WHERE id=?`)
     .run(deletedEmail, bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10),
       crypto.randomBytes(24).toString('hex'), user.id);

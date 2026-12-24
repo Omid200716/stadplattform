@@ -650,4 +650,22 @@ db.exec(`CREATE TABLE IF NOT EXISTS booking_time_requests (
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_time_requests_booking ON booking_time_requests(booking_id, status, id DESC)');
 
+// Arbetarkalender: veckoschema (JSON på användaren, tomt = alla dagar
+// 08:00-18:00) + datumundantag som öppnar/blockerar enskilda dagar.
+// Tabellen är kompatibel med SQLite och Postgres via pg-bridge.
+addColumn('users', 'weekly_schedule', "TEXT DEFAULT ''");
+db.exec(`CREATE TABLE IF NOT EXISTS worker_availability_exceptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worker_id INTEGER NOT NULL REFERENCES users(id),
+  date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('available','blocked')),
+  start_time TEXT DEFAULT '',
+  end_time TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(worker_id, date)
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_worker_availability_date ON worker_availability_exceptions(worker_id, date)');
+
 module.exports = { db, getSetting, setSetting, assignWorkerCode, usingPostgres };
