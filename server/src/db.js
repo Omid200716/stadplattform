@@ -6,7 +6,18 @@
 const path = require('path');
 const fs = require('fs');
 
-const DATABASE_URL = process.env.DATABASE_URL || '';
+function databaseUrlFromParts() {
+  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+  const password = process.env.SUPABASE_DB_PASSWORD || '';
+  const host = process.env.SUPABASE_DB_HOST || '';
+  const user = process.env.SUPABASE_DB_USER || '';
+  if (!password || !host || !user) return '';
+  const port = process.env.SUPABASE_DB_PORT || '5432';
+  const database = process.env.SUPABASE_DB_NAME || 'postgres';
+  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}`;
+}
+
+const DATABASE_URL = databaseUrlFromParts();
 const usingPostgres = Boolean(DATABASE_URL);
 let db;
 if (usingPostgres) {
