@@ -241,7 +241,10 @@ function ApplicationStatus({ user, setUser, showToast }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const load = () => api('/api/me/application').then(setApp).catch(() => {});
-  useEffect(load, [user.status, user.completion_requested_at]); // eslint-disable-line
+  // Obs: useEffect får inte returnera load()s Promise – React tolkar den
+  // som cleanup-funktion och kraschar ("destroy is not a function") vid
+  // avmontering, t.ex. vid utloggning från arbetarpanelen.
+  useEffect(() => { load(); }, [user.status, user.completion_requested_at]); // eslint-disable-line
   if (!app || user.role === 'admin' || user.status === 'approved') return null;
   const resubmit = async () => {
     setBusy(true);
@@ -351,7 +354,8 @@ function GalleryManager({ showToast }) {
   const [items, setItems] = useState([]);
   const [caption, setCaption] = useState('');
   const load = () => api('/api/worker/gallery').then(d => setItems(Array.isArray(d) ? d : [])).catch(() => {});
-  useEffect(load, []); // eslint-disable-line
+  // Se ApplicationStatus: returnera aldrig en Promise från useEffect.
+  useEffect(() => { load(); }, []); // eslint-disable-line
   const upload = async (e) => {
     const file = e.target.files[0]; if (!file) return;
     const fd = new FormData(); fd.append('photo', file); fd.append('caption', caption);
