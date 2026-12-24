@@ -420,3 +420,65 @@ main > * { animation:fadeUp .45s ease both; }
 /* Dclean-logotyp */
 .logo-img { width:40px; height:40px; border-radius:11px; object-fit:cover; box-shadow:var(--shadow); }
 .hero-logo { width:min(230px,58vw); border-radius:26px; margin:0 auto 20px; display:block; box-shadow:0 18px 44px rgba(0,0,0,.35); }
+
+/* ---------- mobilanpassning (375px, ingen horisontell scroll) ---------- */
+html, body { max-width:100%; overflow-x:clip; }
+#root { max-width:100%; overflow-x:clip; }
+img, svg, video, canvas { max-width:100%; }
+.card, .price-box, .info-box, .warn-box, .demo-box, .live-tracker, .verify-box,
+.booking, .chat-bubble, .app-message, .notif { overflow-wrap:anywhere; }
+main div[style] { min-width:0 !important; }
+.table-wrap { max-width:100%; -webkit-overflow-scrolling:touch; }
+.table-wrap table { min-width:560px; }
+@media (max-width:640px){
+  body { font-size:15.5px; }
+  /* 16px i fält hindrar iOS att zooma in vid fokus */
+  input, select, textarea, .search-bar input, .search-bar select { font-size:16px; }
+  main { padding:16px 14px 48px; }
+  .top-inner { padding:10px 14px; gap:10px; }
+  .logo { font-size:19px; gap:8px; flex:none; }
+  .logo-img { width:34px; height:34px; }
+  /* menyn scrollar i sidled i stället för att trycka ut sidan / staplas högt */
+  .top nav { flex-wrap:nowrap; overflow-x:auto; max-width:100%; scrollbar-width:none; -webkit-overflow-scrolling:touch; padding-bottom:2px; }
+  .top nav::-webkit-scrollbar { display:none; }
+  .top nav > * { flex:none; }
+  .nav-link { padding:8px 10px; font-size:14px; white-space:nowrap; }
+  .hero { padding:34px 18px 30px; border-radius:22px; }
+  .hero h1 { font-size:30px; }
+  .hero p { font-size:16px; margin:14px auto 22px; }
+  .hero-logo { width:min(180px,56vw); }
+  .search-bar .btn, .hero-cta .btn { width:100%; }
+  .grid, .steps { grid-template-columns:1fr; gap:14px; }
+  .stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .stat { padding:14px; } .stat .num { font-size:22px; }
+  .card { padding:16px; border-radius:16px; }
+  .worker-cover { margin:-16px -16px 4px; height:130px; }
+  h2.section { font-size:23px; margin-top:32px; }
+  h2.page-title { font-size:25px; }
+  .filters .f { flex:1 1 100%; }
+  .tabs { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
+  .tabs::-webkit-scrollbar { display:none; }
+  .tabs button { flex:none; white-space:nowrap; padding:8px 14px; }
+  .booking { flex-direction:column; }
+  .booking .actions, .live-actions, .call-actions { width:100%; }
+  .booking .actions .btn, .live-actions .btn { flex:1 1 auto; }
+  .btn { white-space:normal; text-align:center; }
+  .price-row { flex-wrap:wrap; }
+  .chat-compose input[type="text"], .chat-compose > input,
+  .live-msg-row input { min-width:0; flex:1 1 140px; }
+  .chat-image { max-width:100%; }
+  .chat-bubble { max-width:90%; }
+  .gallery-grid, .booking-photo-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .profile-head { gap:12px; margin-top:-34px; }
+  .id-card { padding:18px 16px; }
+  .id-card-main .worker-code { font-size:20px; }
+  .id-card-code strong { font-size:22px; letter-spacing:.12em; }
+  .id-card .qr-code { width:150px !important; height:150px !important; }
+  .live-tracker, .verify-box { padding:16px 14px; }
+  .cta-band, .about, .rut-card { padding:26px 18px; border-radius:22px; }
+  .cta-band .btn { width:100%; }
+  .notif-panel { position:fixed; left:12px; right:12px; top:64px; width:auto; }
+  .toast { width:calc(100vw - 28px); max-width:calc(100vw - 28px); text-align:center; bottom:16px; }
+  footer.foot .inner { padding:22px 16px; }
+  th, td { padding:10px 12px; font-size:13.5px; }
+}
