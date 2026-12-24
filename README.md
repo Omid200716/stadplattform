@@ -1,8 +1,8 @@
-# DCleaning – snabb & smidig städning
+# Dclean – snabb & smidig städning
 
-**DCleaning** kopplar kunder med granskade städare för **hem, kontor och
+**Dclean** kopplar kunder med granskade städare för **hem, kontor och
 lokal**. Kunden väljer sin egen städare bland profiler med betyg och
-recensioner – eller låter DCleaning skicka den närmaste lediga direkt.
+recensioner – eller låter Dclean skicka den närmaste lediga direkt.
 Städare bestämmer sina egna tider, sätter sitt timpris och får betalt efter
 varje slutfört jobb.
 
@@ -17,7 +17,7 @@ responsivt för mobil, surfplatta och dator.
 
 ## Startsidan
 
-Professionell marknadsföringssida med DCleaning-logo: snabb och billig
+Professionell marknadsföringssida med Dclean-logo: snabb och billig
 städning för hem, kontor och lokal, tjänster med priser, städarkatalog,
 ”Så fungerar det” för kund, ”Jobba hos oss” (enkelt att börja, tjäna pengar,
 bestäm egna tider) och ”Om oss”. Animerad hero (bubblor/sparkles), mjuka
@@ -35,7 +35,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
 
 - **Steg 1 – enkelt:** namn, mobilnummer, lösenord och godkända villkor
   (e-post är valfri; utan e-post loggar man in med mobilnumret). Direkt
-  efteråt skickas en **6-siffrig SMS-kod** till mobilen som bekräftas i
+  efteråt skickas en **6-siffrig aktiveringskod via e-post eller SMS** som bekräftas i
   appen. Mobilnumret är unikt – samma nummer kan inte registreras igen.
 - **Steg 2 – efter inloggning:** panelen visar en **checklista med
   progress %** tills profilen är 100 % komplett, och **påminnelser**
@@ -67,7 +67,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
 
 - **Städarkatalog:** godkända städares profiler med profilbild, omslagsbild
   från jobbgalleriet, rubrik, betyg, antal slutförda jobb, timpris, avstånd,
-  erfarenhet, språk, färdigheter och **nivåbadge (🥉 Brons / 🥈 Silver /
+  erfarenhet, språk, färdigheter, **materialval (egna medel/kundens)** och **nivåbadge (🥉 Brons / 🥈 Silver /
   🥇 Guld)**. Sortera på nivå (Guld först), närmast, bäst betyg eller
   lägst pris.
 - **Närmaste städare via position:** knappen ”Använd min position”
@@ -86,7 +86,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
   skickar bara bokningen; den går till lediga städare, närmast först
   utifrån position/postnummer, första som accepterar får jobbet).
 - **Konto (två steg):** steg 1 är namn, mobil, lösenord, villkor och
-  **SMS-kod**; i steg 2 kompletteras adress, betalning/Swish och Mobilt
+  **aktiveringskod via e-post/SMS**; i steg 2 kompletteras adress, betalning/Swish och Mobilt
   BankID enligt checklistan i panelen. Kunden kan inte boka förrän
   profilen är 100 % komplett. Profilbild, sparade adresser, favoriter
   och bokningshistorik finns också (bank/Swish visas maskerat).
@@ -113,7 +113,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
   accepterat uppdrag kostar **50 % av priset**; städaren får avgiften
   minus serviceavgift som ersättning och resten återbetalas. Appen visar
   exakt avgift/återbetalning innan kunden bekräftar avbokningen.
-- **Betalningsskydd:** pengarna hålls av DCleaning under jobbet. Efter
+- **Betalningsskydd:** pengarna hålls av Dclean under jobbet. Efter
   slutfört arbete har kunden **48 timmar** att bekräfta att hen är nöjd
   (pengarna släpps direkt) eller **reklamera** med beskrivning och bild
   (utbetalningen fryses tills admin beslutat). Säger kunden inget på 48
@@ -123,19 +123,19 @@ Registreringen sker i **två steg** för både kund och arbetare:
 ## Arbetarpanel
 
 - **Registrering i två steg:** steg 1 är namn, mobil, lösenord, villkor
-  och **SMS-kod**; i steg 2 kompletteras profilbild, CV, adress/område,
+  och **aktiveringskod via e-post/SMS**; i steg 2 kompletteras profilbild, CV, adress/område,
   erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID enligt
   checklistan med progress %. Arbetaren syns inte i katalogen och kan
   inte ta uppdrag förrän profilen är 100 % komplett **och** admin
   godkänt ansökan.
 - **Detaljerad profil:** det kunden ser (stor bild, rubrik, presentation,
   statistik, betyg, all kundfeedback, erfarenheter, färdighetstaggar, språk,
-  område, timpris) + det admin behöver (telefon, postnummer, dokument,
+  område, timpris, materialval) + det admin behöver (telefon, postnummer, dokument,
   bankuppgifter). Arbetaren kan ladda upp **jobbgalleribilder** (max 24,
   med bildtext) som visas på profilen och som omslag på städarkortet, och
   spara sitt **arbetsområde via position** så kunder ser ungefärligt
   avstånd.
-- **Prisförslag:** DCleaning föreslår ett rimligt timpris utifrån område,
+- **Prisförslag:** Dclean föreslår ett rimligt timpris utifrån område,
   erfarenhet, betyg och efterfrågan. Städaren sätter alltid eget pris.
 - **Live-uppdrag:** arbetaren markerar **”Jag är på väg”** (ETA räknas
   ut från avståndet eller anges manuellt; ungefärlig position delas
@@ -156,7 +156,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
 ## Adminpanel
 
 - **Ansökningsgranskning med automatiserad analys:** kompletthet, riskpoäng,
-  checklista (inklusive SMS-verifieringsstatus) och rekommendation
+  checklista (inklusive aktiveringsstatus e-post/SMS) och rekommendation
   godkänn/granska/avslå. Admin kan öppna CV/dokument och fattar alltid
   beslutet själv. **Kompletteringsgraden (steg 2, % + saknade punkter)**
   syns i ansökan, användarlistan och översikten.
@@ -187,11 +187,53 @@ Registreringen sker i **två steg** för både kund och arbetare:
   städarens maskerade bankkonto och knapp för test-utbetalning,
   recensioner, serviceavgift och tjänstehantering.
 
+## Material & utrustning (självständiga städare)
+
+Städarna på Dclean är **självständiga** och ansvarar själva för sitt
+arbetsmaterial. **Dclean levererar, lagerhåller och kör inte ut några
+medel eller utrustning** – städaren ska inte behöva åka och hämta
+material någonstans för att kunna jobba.
+
+- **Arbetarprofilen visar materialvalet:** 🧴 *tar med egna medel &
+  utrustning*, 🏠 *kunden tillhandahåller*, eller 🧴🏠 *båda – kunden
+  väljer*. Arbetaren ställer in det i profilen, kan lägga ett **fast
+  materialtillägg per tillfälle** (0–300 kr) och beskriva vad som ingår
+  (t.ex. ”tar med medel, trasor och mopp – dammsugare använder jag
+  kundens”). Valet syns på städarkortet och profilen.
+- **Kunden väljer vid bokning:** *städaren tar med eget* (ev. tillägg
+  visas i prisuppdelningen före betalning) eller *jag tillhandahåller*.
+  Vid manuellt val måste alternativet passa städarens profil; vid
+  **snabbokning** skickas uppdraget bara till städare som erbjuder det
+  valda alternativet, med **standardtillägg 49 kr** om städaren tar med
+  eget. Samma val följer med återkommande bokning och ”boka igen”.
+- **Tillägget går oavkortat till städaren** – ingen serviceavgift och
+  inget RUT-avdrag på material (RUT/rabatt/serviceavgift räknas bara på
+  arbetspriset). Vid sen avbokning räknas avgiften på arbetspriset och
+  materialtillägget återbetalas alltid helt.
+- **Förberedelse-checklista för kunden:** bokningsformuläret visar
+  checklistan före bokning och bokningen innehåller den som avbockbar
+  lista. Om kunden tillhandahåller material: allrengöring,
+  badrumsrengöring, golvmedel, trasor/mopp, fungerande dammsugare och
+  soppåsar framställda. Om städaren tar med eget: plocka undan, se till
+  att städaren kommer in, vatten/el fungerar och berätta om känsliga
+  ytor/allergier/husdjur. Städaren och admin ser hur många punkter som
+  är klara, påminnelsen 24 timmar före nämner checklistan, och städaren
+  får notis när den är helt avbockad.
+- **Villkoren** (version 2026-12-24.8) säger tydligt att arbetaren
+  ansvarar för eget material, att Dclean inte levererar något, och att
+  kunden ansvarar för att överenskommet material finns framställt enligt
+  checklistan – annars kan arbetet pausas eller begränsas.
+- API: `supplies` på arbetarprofil/katalog och bokning (val, tillägg,
+  notering, checklista), `PUT /api/bookings/:id/supplies-checklist`
+  (kunden bockar av), `GET /api/workers?supplies=worker|customer`
+  filtrerar katalogen, och `/api/config` innehåller val, standardtillägg
+  och checklistor.
+
 ## Anti-kringgående
 
 - **Användarvillkor vid registrering** (kund och arbetare måste godkänna,
-  version + tidpunkt sparas): bokningar som inleds via DCleaning ska
-  genomföras och betalas via DCleaning i **12 månader**; vid brott kan
+  version + tidpunkt sparas): bokningar som inleds via Dclean ska
+  genomföras och betalas via Dclean i **12 månader**; vid brott kan
   kontot stängas av och serviceavgiften krävas in. Villkorstexten hämtas
   från `GET /api/terms`.
 - **Kontaktuppgifter dolda:** lediga uppdrag visar bara område/postnummer
@@ -208,7 +250,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
 
 ## Arbetar-ID & digitalt ID-kort (rätt person vid dörren)
 
-Varje registrerad arbetare får direkt ett **unikt DCleaning-ID**
+Varje registrerad arbetare får direkt ett **unikt Dclean-ID**
 (`DC-ÅÅÅÅ-XXXX`, t.ex. `DC-2026-0005`) som aldrig ändras. Syftet är att
 arbetaren inte ska kunna skicka en annan person i sitt ställe:
 
@@ -229,7 +271,7 @@ arbetaren inte ska kunna skicka en annan person i sitt ställe:
   inte släppa in personen.
 - **Villkor:** endast den arbetare som accepterat uppdraget får utföra
   det. Att skicka ersättare eller låna ut konto/ID är förbjudet utan
-  DCleanings skriftliga godkännande i förväg – brott leder till
+  Dcleans skriftliga godkännande i förväg – brott leder till
   avstängning och spärr av arbetar-ID:t.
 - **Admin** ser arbetar-ID i ansökningar, användarlista, bokningar och
   betalningar, och kan **spärra/aktivera ett ID** med anledning (t.ex.
@@ -241,6 +283,78 @@ API: `GET /api/worker/id-card`, `POST /api/bookings/:id/checkin`,
 `POST /api/bookings/:id/verify-identity`,
 `POST /api/admin/users/:id/id-card/block|unblock`,
 `GET /api/admin/identity-checks`.
+
+## Insläpp, försening, klart tidigare & extra tid
+
+Kunden väljer vid bokning (även återkommande/boka igen) **hur städaren
+kommer in** – det löser frågan ”om kunden inte är hemma då?”:
+
+1. **🏠 Kunden är hemma** – släpper in och kontrollerar ID-kortet vid
+   dörren (QR/engångskod) innan arbetet startar, som förut.
+2. **🔑 Nyckel / kodlåda** – kunden lämnar instruktioner i appen
+   (t.ex. kodlåda + kod). Instruktionerna är **hemliga**: de visas bara
+   för kunden, admin och den **accepterade** städaren (betalningen
+   hålls då av Dclean) – aldrig i lediga uppdrag, notiser eller för
+   andra städare. Städaren checkar in på plats och trycker ”Jag är inne
+   med nyckel/kod”, vilket ersätter dörrverifieringen. Kunden kan ändra
+   insläpp/instruktioner fram till start (t.ex. blir sen) och bör byta
+   kod efter städningen.
+3. **📸 Fjärrverifiering** – kunden är inte hemma. Städaren checkar in
+   med **position + foto vid dörren** (privat foto, bara kund/tilldelad
+   städare/admin). Arbetet får starta först när **kunden godkänt i
+   appen**; svarar kunden inte inom **15 minuter** kan **admin**
+   godkänna efter kontroll av incheckning och foto. Avvisning loggas
+   och städaren kan skicka ny incheckning.
+
+**🚪 ”Kommer inte in”:** är städaren på plats men kommer inte in
+(kunden inte hemma, fel kod/nyckel) trycker hen på knappen i live-vyn.
+Då startar en **timer på 20 minuter**, kunden och admin notifieras
+direkt och ett systemmeddelande läggs i **livechatten** – parterna
+löser det via chatt eller **samtal i appen** (privata nummer byts
+aldrig). Kunden trycker ”Jag är framme – släpper in” eller städaren
+”Jag kom in nu” för att stoppa timern. Efter 20 minuter (tidigast
+20 min efter bokad start) kan uppdraget **avbrytas med ersättning
+enligt villkoren**: avgift **50 % av arbetspriset**, städaren får
+avgiften minus serviceavgift för reserverad tid/resa, resten
+inklusive materialtillägg återbetalas till kunden. Beror hindret på
+städaren/Dclean rättar admin det.
+
+**⏰ Försening:** båda parter har snabbknappar **”Jag blir 10/20/30
+min sen”** och **”Jag är framme”** i live-vyn. Det syns direkt som
+notis, i händelseloggen och som meddelande i livechatten, med
+förväntad ankomsttid. Kunden som blir sen till insläppet använder
+samma knappar; städaren på väg likaså (ETA justeras).
+
+**✨ Klart tidigare:** städaren trycker knappen under pågående
+städning. Kunden ser faktisk tid och nytt pris och **bekräftar i
+appen** – priset justeras till faktisk arbetstid (pauser borträknade,
+avrundat uppåt till närmaste 15 min, minst 1 timme) med samma
+timpris/rabatt/serviceavgift; skillnaden återbetalas (testläge) och
+uppdraget avslutas med vanligt 48h-fönster. Avvisar kunden gäller
+ordinarie tid/pris.
+
+**⏱️ Extra tid:** städaren eller kunden begär **30/60/90/120 min**
+extra; motparten godkänner prisökningen innan den läggs till och
+beloppet hålls av Dclean som resten. Utan godkännande debiteras
+inget extra. Alla tidsförfrågningar loggas (`booking_time_requests`)
+och syns i livechatten. Admin ser aktiva ”kommer inte in”,
+väntande fjärrverifieringar och tidsförfrågningar i live-översikten
+och statistiken.
+
+API: `PUT /api/bookings/:id/entry`, `POST /api/bookings/:id/entry/confirm`,
+`POST /api/bookings/:id/remote-verification` (multipart: photo, lat, lng),
+`GET /api/bookings/:id/remote-photo`,
+`POST /api/bookings/:id/remote-verification/approve|reject`,
+`POST /api/bookings/:id/no-access`, `POST /api/bookings/:id/no-access/resolve|cancel`,
+`POST /api/bookings/:id/delay`, `POST /api/bookings/:id/arrived-notice`,
+`POST /api/bookings/:id/time-requests`,
+`POST /api/bookings/:id/time-requests/:requestId/approve|reject|cancel`.
+Bokningssvaret innehåller `entry`, `delay`, `no_access` och
+`time_request`; konstanter hämtas från `GET /api/config`
+(`entryModes`, `noAccessWaitMinutes`, `remoteAdminAfterMinutes`,
+`delayOptions`, `extraTimeOptions`). Villkoren uppdaterades till
+version `2026-12-24.10` med insläpp, kommer-inte-in-avgift,
+försening samt klart tidigare/extra tid.
 
 ## Live-uppdrag (följ städningen i realtid)
 
@@ -344,12 +458,15 @@ privata nummer någonsin visas:
   reklamation), skrivskyddat – admin skriver i den separata
   admin-tråden (`contact-admin`), så kund–arbetare-chatten förblir ren
   bevisning vid reklamation.
-- **Ring-knapp i testläge:** simulerad samtalsskärm i appen (ringer →
-  svara/avvisa → pågående med timer → lägg på). Samtal loggas i
-  `booking_calls`; ringande samtal utan svar markeras missade efter
-  60 sekunder. I testläge kan uppringaren simulera svar för att testa
-  ensam (`simulate: true`, markeras i loggen). **Inget riktigt samtal
-  kopplas och inga nummer visas.**
+- **Ring-knapp – röstsamtal genom appen (WebRTC):** kund och städare
+  ringer varandra i live-vyn/chatten under aktiv bokning, helt utan
+  telefonnummer. Samtalsskärm med ring/svara/avvisa/lägg på, timer
+  och mute. Samtal loggas i `booking_calls` (provider, status,
+  varaktighet, `connection_state=connected` när ljudet kopplats);
+  ringande samtal utan svar markeras missade efter 60 sekunder.
+  Saknas WebRTC eller mikrofon i webbläsaren faller samtalet tillbaka
+  till **testläge** (simulerad samtalsskärm, `provider='test'` i
+  loggen; uppringaren kan simulera svar med `simulate: true`).
 
 API: `GET/POST /api/bookings/:id/chat`,
 `GET /api/bookings/:id/chat/images/:messageId`,
@@ -357,36 +474,77 @@ API: `GET/POST /api/bookings/:id/chat`,
 `POST /api/bookings/:id/chat/call/:callId/answer|decline|end`.
 Bokningsobjektet innehåller `chat` (öppen/stängd + anledning +
 stängningstid) och `chat_unread`. `GET /api/config` visar
-`voiceProvider`/`voiceTestMode`.
+`voiceProvider`/`voiceTestMode`/`webrtcEnabled`/`turnConfigured`
+(ICE-servrar med TURN-uppgifter skickas bara i det inloggade
+chattsvaret `voice.webrtc.ice_servers`, aldrig publikt).
 
-### Riktiga samtal via Twilio Voice (dolda nummer)
+### Röstsamtal i appen (WebRTC)
 
-Testläget byts mot riktiga samtal först när DCleaning har företag,
-Twilio-konto och avtal. Principen är **nummer-maskering (proxy)** så
-kund och arbetare aldrig ser varandras privata nummer:
+Samtalet sker **genom appen, inte via telefonnätet**: ljudet går
+direkt mellan kundens och städarens webbläsare med WebRTC
+(krypterat med DTLS-SRTP). Inga telefonnummer används eller visas,
+och det kostar inget per minut. Servern deltar bara i
+**signaleringen**:
 
-1. Skapa Twilio-konto, köp ett svenskt nummer (kräver
-   adress-/identitetsverifiering hos Twilio) som blir DCleanings
-   proxy-nummer, och skapa en TwiML App för Voice.
-2. Sätt i `server/.env`: `VOICE_PROVIDER=twilio`,
-   `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (samma konto som SMS),
-   `TWILIO_VOICE_NUMBER` (proxy-numret, E.164) och
-   `TWILIO_TWIML_APP_SID`. Lägg aldrig nycklar i koden/GitHub.
-3. Backend skapar då antingen (a) en **Voice Access Token** (JWT) åt
-   den inloggade användaren så samtalet går app-till-app via Twilio
-   Voice SDK, eller (b) ett **proxy-samtal** där Twilio ringer båda
-   parter från proxy-numret och kopplar ihop dem. Alternativ (a)
-   rekommenderas: numren lämnar aldrig servern, samtalet sker i appen
-   och kan begränsas till bokningar där chatten är öppen.
-4. Webhooks från Twilio (status: ringing/answered/completed) uppdaterar
-   `booking_calls` med varaktighet; validera Twilios signatur
-   (`X-Twilio-Signature`) på alla webhooks.
-5. Kostnad: per minut + nummerhyra hos Twilio – budgetera och sätt
-   samtalsgräns per bokning. Inspelning av samtal kräver tydlig
-   information/samtycke (GDPR) och är avstängt som standard.
+1. Uppringaren trycker **Ring i appen** →
+   `POST /api/bookings/:id/chat/call` med `{ mode: 'webrtc' }`
+   skapar samtalsloggen (`booking_calls`, status `ringing`) och
+   notifierar motparten (`booking-call` via Socket.IO + notis).
+2. Webbläsarna utbyter **offer/answer/ICE-kandidater** via Socket.IO-
+   händelserna `webrtc-signal` / `webrtc-join`. Servern validerar
+   varje signal mot samtalsloggen (bara uppringare/uppringd på den
+   bokningen, offer bara från uppringaren, answer bara från den
+   uppringda) och vidarebefordrar bara till motparten. Signaler
+   buffras kort i minnet så mottagaren kan hämta dem med
+   `webrtc-join` även om samtalsskärmen öppnas efter offern.
+3. Den uppringda trycker **Svara** (mikrofonbehörighet begärs först
+   då), ljudet kopplas upp peer-to-peer, och båda ser samtalsskärm
+   med timer och mute. **Avvisa/Lägg på** avslutar och loggar
+   status/varaktighet. Samtal kan bara ringas medan chatten är
+   öppen (efter accept, under aktiv bokning/reklamationsfönstret).
+4. **Fallback testläge:** stödjer webbläsaren inte WebRTC, nekas
+   mikrofonen, eller är `VOICE_PROVIDER=test`, körs samtalet som
+   simulerad samtalsskärm i stället (`{ mode: 'test' }`). Det
+   markeras tydligt i appen och i loggen.
 
-Tills detta är kopplat ska `VOICE_PROVIDER=test` användas och
-samtalsskärmen märkas som testläge i appen, precis som nu.
+**STUN/TURN (`.env`):** STUN hjälper webbläsarna hitta varandra och
+är gratis; TURN är ett relä för nät där direktkoppling blockeras
+(vissa mobilnät/brandväggar). Utan TURN fungerar de flesta samtal,
+men inte alla – koppla TURN före lansering.
+
+```ini
+VOICE_PROVIDER=webrtc
+STUN_URLS=stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+TURN_URLS=turn:din-turn-server:3478?transport=udp,turn:din-turn-server:3478?transport=tcp,turns:din-turn-server:5349?transport=tcp
+TURN_USERNAME=...
+TURN_CREDENTIAL=...
+# Alternativ: WEBRTC_ICE_SERVERS=[{"urls":"stun:..."}] (JSON, ersätter ovan)
+```
+
+Gratis TURN-alternativ att börja med:
+
+- **Metered / Open Relay Project** – gratis TURN (begränsad
+  månadsmängd, ingen SLA). Skapa konto hos Metered, hämta
+  TURN-URL:er + användarnamn/lösenord och lägg i `.env` ovan.
+- **Cloudflare Realtime TURN** – gratisnivå med generös
+  månadsmängd; kräver Cloudflare-konto och TURN-nyckel. Använd
+  kortlivade credentials via deras API vid lansering.
+- **Egen coturn** (öppen källkod) på samma Hetzner-server som
+  appen vid lansering – då betalar man bara servern man redan har.
+  Öppna UDP/TCP 3478, TCP 5349 (TLS) och relay-portar
+  (t.ex. UDP 49152–65535) i brandväggen, använd starka, helst
+  tidsbegränsade credentials (`use-auth-secret` i coturn).
+
+Obs: WebRTC kräver **HTTPS** (eller localhost) för mikrofonåtkomst –
+Render-testadressen och den framtida domänen har det. TURN-
+uppgifterna skickas till inloggade samtalsparter (det är så WebRTC
+fungerar), så använd aldrig samma lösenord som någon annanstans och
+byt/rotera credentials vid behov. Samtal spelas **inte** in;
+inspelning skulle kräva tydlig information/samtycke (GDPR).
+
+Twilio Voice med proxy-nummer är inte längre planen för samtal i
+appen – WebRTC ger samma dolda nummer utan minutkostnad. Twilio
+kan fortfarande användas för SMS om man väljer det.
 
 ## Återkommande bokning, nivåer, RUT, dricks & avbokning
 
@@ -458,35 +616,72 @@ Starta sedan servern – admin-kontot skapas/uppdateras automatiskt.
   PaymentIntents. Datamodellen är förberedd: belopp, serviceavgift,
   städarens del, bankuppgifter (maskerade) och utbetalningsstatus.
 
-## SMS-kodaktivering
+## Kontoaktivering med kod – e-post eller SMS
 
-Nya kund- och arbetarkonton aktiveras med en **6-siffrig SMS-kod** till
-mobilnumret som anges vid registrering:
+Nya kund- och arbetarkonton aktiveras med en **6-siffrig kod**. Vid
+registrering väljer användaren **kod via e-post** (standard, gratis) eller
+**kod via SMS**. Kontot räknas som aktiverat när antingen e-post- eller
+SMS-koden bekräftats – checklistan i steg 2 räknar aktiveringen oavsett
+metod. **Mobilnumret krävs alltid i profilen**, men SMS-verifieringen kan
+göras senare om kontot aktiverades via e-post (och tvärtom).
 
-- Koden gäller som standard i **10 minuter**, tål max **5 felaktiga
-  försök** och kan skickas om efter **60 sekunders** nedkylning.
-  Inställningar: `SMS_CODE_TTL_SECONDS`, `SMS_CODE_MAX_ATTEMPTS` och
-  `SMS_RESEND_COOLDOWN_SECONDS` i `server/.env`.
-- Kunden kan komplettera profilen direkt men **inte boka** förrän koden
-  bekräftats och steg 2 är 100 % klart. Arbetaren kan ladda upp
-  CV/dokument men **inte se eller acceptera uppdrag** förrän mobilen är
-  verifierad, steg 2 är klart och admin godkänt ansökan. Endast
-  godkända städare med komplett profil syns i katalogen.
-- Byter användaren mobilnummer i profilen nollställs verifieringen och en
-  ny kod krävs.
-- Koden lagras aldrig i klartext i databasen – endast som HMAC-hash
-  (`sms_verifications`), med status, försök och utgångstid.
-- Admin ser SMS-verifieringsstatus i ansökningsgranskningen,
-  användarlistan och översikten (antal konton utan verifiering).
+- E-postkoden gäller som standard i **15 minuter**, SMS-koden i
+  **10 minuter**. Båda tål max **5 felaktiga försök** och kan skickas om
+  efter **60 sekunders** nedkylning. Inställningar:
+  `EMAIL_CODE_TTL_SECONDS` / `SMS_CODE_TTL_SECONDS`,
+  `EMAIL_CODE_MAX_ATTEMPTS` / `SMS_CODE_MAX_ATTEMPTS` och
+  `EMAIL_RESEND_COOLDOWN_SECONDS` / `SMS_RESEND_COOLDOWN_SECONDS`
+  i `server/.env`.
+- Kunden kan komplettera profilen direkt men **inte boka** förrän kontot
+  är aktiverat och steg 2 är 100 % klart. Arbetaren kan ladda upp
+  CV/dokument men **inte se eller acceptera uppdrag** förrän kontot är
+  aktiverat, steg 2 är klart och admin godkänt ansökan. Endast godkända,
+  aktiverade städare med komplett profil syns i katalogen.
+- Byter användaren e-postadress eller mobilnummer i profilen nollställs
+  respektive verifiering och en ny kod krävs för den nya adressen/numret
+  (kontot förblir aktiverat om den andra metoden redan är verifierad).
+- Koderna lagras aldrig i klartext i databasen – endast som HMAC-hash
+  (`email_verifications` / `sms_verifications`), med status, försök och
+  utgångstid.
+- Admin ser aktiveringsstatus (e-post/SMS) i ansökningsgranskningen,
+  användarlistan och översikten (antal konton som ännu inte aktiverats).
 - Befintliga konton i en äldre databas markeras som verifierade vid
   migrationen så ingen låses ute; demo-kontona är verifierade för test.
-  Alla nya registreringar måste verifiera.
+  Alla nya registreringar måste aktivera kontot med kod.
 
 ### Testläge (standard)
 
-`SMS_PROVIDER=test` skickar **ingen riktig SMS**. Koden visas som tydligt
-märkt testkod direkt i appen efter registrering (och loggas på servern),
-så hela flödet kan testas lokalt utan leverantör.
+`EMAIL_PROVIDER=test` och `SMS_PROVIDER=test` skickar **inget riktigt
+mejl och ingen riktig SMS**. Koden visas som tydligt märkt testkod direkt
+i appen efter registrering (och loggas på servern), så hela flödet kan
+testas lokalt och på gratis testdeploy utan leverantör.
+
+### Riktig e-postleverantör (Resend eller Brevo)
+
+Båda har gratisnivåer som räcker långt för aktiveringskoder. Sätt i
+`server/.env` när konto och verifierad avsändardomän/adress är klara:
+
+```bash
+# Resend
+EMAIL_PROVIDER=resend
+RESEND_API_KEY=...
+EMAIL_FROM=Dclean <hej@dclean.se>   # avsändare på verifierad domän
+
+# eller Brevo
+EMAIL_PROVIDER=brevo
+BREVO_API_KEY=...
+EMAIL_FROM=Dclean <hej@dclean.se>   # verifierad avsändaradress hos Brevo
+```
+
+Med riktig leverantör returneras aldrig koden till frontend – den skickas
+endast via e-post. Sätt även en egen lång `JWT_SECRET` (och gärna
+`EMAIL_CODE_SECRET`) i produktion. Lägg aldrig leverantörsnycklar i koden
+eller på GitHub.
+
+API: `GET /api/auth/email/status`, `POST /api/auth/email/send`
+(skicka/skicka om, kan även byta e-postadress) och
+`POST /api/auth/email/verify` med `{code}`. Registreringen tar
+`activation_method: "email" | "sms"` (standard: e-post om e-post anges).
 
 ### Riktig SMS-leverantör
 
@@ -503,7 +698,7 @@ TWILIO_FROM_NUMBER=+46...          # eller TWILIO_MESSAGING_SERVICE_SID=...
 SMS_PROVIDER=elks
 ELKS_USERNAME=...
 ELKS_PASSWORD=...
-ELKS_FROM=DCleaning               # godkänt avsändarnamn/nummer hos 46elks
+ELKS_FROM=Dclean               # godkänt avsändarnamn/nummer hos 46elks
 ```
 
 Med riktig leverantör returneras aldrig koden till frontend – den skickas
@@ -524,7 +719,7 @@ riktiga pengar eller identiteter hanteras:
   admin i ansökningsgranskningen och betalningslistan. **Inga personnummer
   eller BankID-koder samlas in** – signering sker alltid i BankID-appen.
 - **Swish-betalning för kund:** välj Swish vid bokning, ange mobilnummer.
-  Betalningen hålls av DCleaning tills arbetet är slutfört, precis som kort.
+  Betalningen hålls av Dclean tills arbetet är slutfört, precis som kort.
 - **Swish/bank-utbetalning för arbetare:** arbetaren sparar Swish-nummer
   och/eller bankkonto (maskerat i gränssnittet); admin betalar ut via
   Swish eller banköverföring (test) efter slutfört jobb.
@@ -538,7 +733,7 @@ Konfiguration i `server/.env`: `SWISH_*` och `BANKID_*` (se `.env.example`).
   (Swish Payout) kräver särskilt avtal.
 - **Mobilt BankID:** avtal via en BankID-leverantör, t.ex. **Criipto**
   eller **Signicat**, som hanterar BankID-flödet (starta order → signering
-  i BankID-appen → verifierad identitet tillbaka till DCleaning).
+  i BankID-appen → verifierad identitet tillbaka till Dclean).
 
 Sätt `SWISH_TEST_MODE=0` / `BANKID_TEST_MODE=0` först när avtal och
 nycklar/certifikat är på plats – tills dess vägrar servern låtsas vara skarp.
@@ -588,10 +783,10 @@ godkännande. Lokal databas är alltid källan till sanning.
 |---|---|
 | Frontend | React + Vite |
 | Backend | Node.js + Express, REST API |
-| Databas | SQLite (inbyggd i Node) + valfri Firebase-spegling |
+| Databas | SQLite lokalt; Postgres (Supabase) via `DATABASE_URL` vid deploy + valfri Firebase-spegling |
 | Realtid | Socket.IO-notifikationer |
 | Betalning | Testläge; Stripe förberett |
-| Säkerhet | JWT, bcrypt, SMS-kodaktivering, rollbehörighet i backend, maskerade bankuppgifter |
+| Säkerhet | JWT, bcrypt, kontoaktivering med e-post-/SMS-kod, rollbehörighet i backend, maskerade bankuppgifter |
 
 ## Kom igång (testa lokalt)
 
@@ -619,14 +814,14 @@ cd client && npm install && npm run dev     # frontend :5173
 
 | Roll | Inloggning | Lösenord |
 |---|---|---|
-| Admin (DCleaning) | användarnamn `Omid2020` | sätts i `server/.env` |
+| Admin (Dclean) | användarnamn `Omid2020` | sätts i `server/.env` |
 | Admin (demo) | `admin@stad.se` | `admin123` |
 | Kund | `kund@demo.se` | `kund123` |
 | Arbetare (Sara, Malmö) | `arbetare@demo.se` | `arbet123` |
 | Arbetare som väntar på godkännande (Nils) | `nils@demo.se` | `arbet123` |
 
 **Testa hela flödet:** registrera en ny kund i steg 1 (namn, mobil,
-lösenord, villkor), bekräfta SMS-testkoden och komplettera steg 2 till
+lösenord, villkor), bekräfta aktiverings-testkoden (e-post/SMS) och komplettera steg 2 till
 100 % (adress, Swish, BankID-test) → boka en städare → registrera en ny
 arbetare i steg 1, bekräfta SMS-testkoden, komplettera steg 2 till 100 %
 (profilbild, CV, adress/område, erfarenhet, färdigheter, timpris,
@@ -636,7 +831,7 @@ accepterar uppdraget (först då syns adress/kontakt), markerar klart →
 kunden bekräftar nöjdhet eller
 reklamerar inom 48h → admin beslutar vid reklamation och markerar
 test-utbetalning som betald. Auto-släppningen efter 48h kan testas med
-`DCLEANING_ALLOW_TIME_SIMULATION=1` + `POST /api/admin/payments/process-due`
+`DCLEAN_ALLOW_TIME_SIMULATION=1` + `POST /api/admin/payments/process-due`
 med `simulate_now` (endast test, aldrig i drift).
 
 > Databasen ligger i `server/data.sqlite` – radera filen för att börja om
@@ -648,42 +843,129 @@ med `simulate_now` (endast test, aldrig i drift).
 cd stadplattform
 git init
 git add .
-git commit -m "DCleaning – kund, arbetare och adminpanel"
+git commit -m "Dclean – kund, arbetare och adminpanel"
 git branch -M main
-git remote add origin https://github.com/DITT-ANVÄNDARNAMN/dcleaning.git
+git remote add origin https://github.com/DITT-ANVÄNDARNAMN/dclean.git
 git push -u origin main
 ```
 
 `.gitignore` utesluter `node_modules`, databas, uppladdade dokument/bilder
 och `.env`. Lägg **aldrig** lösenord eller API-nycklar i koden.
 
+## Gratis testdeploy: Render + Supabase (dela testlänk)
+
+Så får du en riktig länk (t.ex. `https://dclean.onrender.com`) som du
+kan ge till någon att testa – **0 kr**, allt i testläge (testbetalningar,
+SMS-testkod visas i appen, simulerad BankID/Swish).
+
+**Förutsättning:** koden ligger på GitHub (se ovan), inklusive
+`render.yaml` i projektroten.
+
+### 1. Skapa gratis databas hos Supabase (ca 3 min)
+
+1. Gå till https://supabase.com → **Start your project** → logga in
+   (t.ex. med GitHub-kontot).
+2. **New project**: namn `dclean`, välj ett starkt databaslösenord
+   (spara det!), region **EU (Frankfurt)** eller närmaste EU-region.
+3. Vänta tills projektet är klart → knappen **Connect** (uppe i
+   projektvyn) → fliken **Session pooler** → kopiera
+   anslutningssträngen, den ser ut så här:
+   `postgresql://postgres.abcdefgh:[DITT-LÖSENORD]@aws-0-eu-central-1.pooler.supabase.com:5432/postgres`
+   Byt `[DITT-LÖSENORD]` mot lösenordet från steg 2. Det är din
+   `DATABASE_URL`. Dela den aldrig publikt och lägg den inte på GitHub.
+
+> Gratisprojekt hos Supabase **pausas efter en veckas inaktivitet**.
+> Pausad databas = appen svarar inte förrän du väcker projektet med ett
+> klick i Supabase-panelen (datan finns kvar). Logga in där någon gång i
+> veckan under testperioden.
+
+### 2. Skapa tjänsten hos Render (ca 3 min)
+
+1. Gå till https://render.com → **Get Started** → logga in med GitHub
+   och ge Render tillgång till repot med Dclean.
+2. **New → Blueprint** → välj repot. Render läser `render.yaml` och
+   föreslår webbtjänsten `dclean` på gratisplanen (Frankfurt).
+3. Render frågar efter två värden som inte ligger i koden:
+   - `DATABASE_URL` – Supabase-strängen från steg 1.
+   - `ADMIN_PASSWORD` – starkt lösenord för admin (`Omid2020`).
+     Använd inte samma som någon annanstans.
+   `JWT_SECRET` genererar Render själv. Övriga variabler
+   (`SMS_PROVIDER=test`, `SWISH_TEST_MODE=1`, `BANKID_TEST_MODE=1`,
+   `VOICE_PROVIDER=webrtc` med gratis STUN; TURN-uppgifter
+   fylls i vid deploy om gratis TURN kopplas) sätts av `render.yaml`.
+4. **Apply** → Render bygger frontend + backend och startar tjänsten.
+   Första bygget tar några minuter. När status är **Live** öppnar du
+   länken som visas, t.ex. `https://dclean.onrender.com`, och
+   kontrollerar `…/api/health` – den ska svara
+   `{"ok":true,"database":"postgres"}`.
+5. Demo-data och admin-kontot skapas automatiskt vid första start.
+   Logga in som admin och testa hela flödet (se Demo-konton ovan)
+   innan du delar länken.
+
+**Uppdatera testversionen:** pusha ny kod till GitHub – Render bygger
+och deployar om automatiskt (`autoDeploy` är på som standard för
+Blueprint-tjänster). Databasen i Supabase påverkas inte.
+
+### Bra att veta om gratisplanen
+
+- **Sömn:** tjänsten somnar efter ~15 min utan besök. Nästa besökare
+  får vänta ~1 minut medan den vaknar – varna testpersonerna, eller
+  öppna länken själv strax innan du skickar den.
+- **Uppladdade filer försvinner vid omdeploy** (profilbilder, CV,
+  före/efter-bilder, chattbilder): Renders gratisdisk är tillfällig.
+  Användare, bokningar, betalningar och allt annat i databasen ligger i
+  Supabase och överlever. Riktig fillagring (Supabase Storage) kopplas
+  vid lansering.
+- **Endast test:** demo-kontona med kända lösenord finns kvar och
+  betalningar/SMS/BankID/Swish körs simulerat. Dela länken bara med
+  personer du litar på och lägg aldrig in riktiga personuppgifter,
+  riktiga bankuppgifter eller riktiga pengar.
+- **En instans:** Postgres-kopplingen kör synkront via en worker-tråd
+  (`server/src/pg-bridge.js`) så att samma kod fungerar mot SQLite
+  lokalt och Postgres i deploy. Det räcker gott för test med få
+  samtidiga användare; vid riktig lansering bör backend skrivas om
+  till async eller köras på egen server (se nedan).
+
+### Felsökning
+
+| Symptom | Trolig orsak |
+|---|---|
+| `/api/health` svarar `database:"sqlite"` | `DATABASE_URL` saknas/felstavad i Render → Environment. Datan raderas då vid varje omdeploy. |
+| Sidan laddar aldrig / 502 | Supabase-projektet är pausat (våck det i panelen) eller fel lösenord i `DATABASE_URL`. Kolla Renders **Logs**. |
+| Admin-inloggning fungerar inte | `ADMIN_PASSWORD` sattes efter första deploy – ändra i Render → Environment och deploya om; kontot uppdateras vid start. |
+| Första besöket tar ~1 minut | Normalt på gratisplanen (tjänsten vaknar). |
+
 ## Deploy (publicera på riktigt)
 
-En liten VPS eller Railway/Render:
-
-1. `cd client && npm install && npm run build`
-2. Miljövariabler: `PORT`, `JWT_SECRET`, `ADMIN_PASSWORD`, ev. Stripe/Firebase.
-3. `cd server && npm install && npm start` bakom nginx/Caddy med HTTPS + domän.
-4. Backup på `server/data.sqlite` och `server/uploads/`.
-5. **Ta bort demo-kontona** och byt alla lösenord innan lansering.
+Vid riktig lansering: egen server (t.ex. Hetzner) eller betald
+Render-plan + Supabase Pro, egen domän med HTTPS, riktig fillagring,
+och avtal för Swish Handel, BankID-leverantör, SMS-leverantör och
+betaltjänst. Miljövariabler: `DATABASE_URL`, `JWT_SECRET`,
+`ADMIN_PASSWORD`, ev. Stripe/Firebase. **Ta bort demo-kontona** och byt
+alla lösenord innan lansering.
 
 ## Projektstruktur
 
 ```
 stadplattform/
+├── render.yaml          Gratis testdeploy på Render (Blueprint)
 ├── client/              React-frontend (Vite)
-│   ├── public/favicon.svg   DCleaning-logo
+│   ├── public/favicon.svg   Dclean-logo
 │   ├── src/App.jsx      Startsida, katalog, kund-/arbetar-/adminpanel
-│   └── src/Chat.jsx     Chatt + samtalsskärm (bokningskopplat)
+│   └── src/Chat.jsx     Chatt + WebRTC-samtalsskärm (bokningskopplat)
 ├── server/
 │   ├── src/index.js     REST API, auth, bokningar, betalningar, Socket.IO
 │   ├── src/logic.js     Avstånd, prisförslag, ansökningsanalys
-│   ├── src/db.js        Databasschema + migrationer (SQLite)
+│   ├── src/db.js        Databasschema + migrationer (SQLite/Postgres)
+│   ├── src/pg-bridge.js Synkron Postgres-brygga (DATABASE_URL/Supabase)
+│   ├── src/pg-worker.js Postgres-anslutning i worker-tråd
+│   ├── src/sql-translate.js SQLite-SQL → Postgres-SQL
 │   ├── src/seed.js      Demo-data, tjänster och admin-konto (via .env)
 │   ├── src/firebase.js  Valfri Firebase-spegling (Firestore)
 │   ├── src/sweden-payments.js  Swish & Mobilt BankID (testläge)
 │   ├── src/sms.js       SMS-kodaktivering (test/Twilio/46elks)
-│   ├── src/chat.js      Chatt/samtal kund–arbetare (test/Twilio Voice)
+│   ├── src/email.js     E-postaktivering (test/Resend/Brevo)
+│   ├── src/chat.js      Chatt/samtal kund–arbetare (WebRTC-signalering/testläge)
 │   ├── uploads/         Dokument (CV/ID) och profilbilder
 │   └── .env.example     Mall för miljövariabler
 └── README.md

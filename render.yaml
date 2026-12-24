@@ -1,0 +1,67 @@
+# Dclean – gratis testdeploy på Render (Blueprint).
+#
+# Så här används filen (se README "Gratis testdeploy: Render + Supabase"):
+#   1. Pusha repot till GitHub.
+#   2. Skapa gratis Supabase-projekt och kopiera Postgres-anslutningssträngen
+#      (Session pooler, port 5432) – den blir DATABASE_URL nedan.
+#   3. Render Dashboard -> New -> Blueprint -> välj repot. Render läser
+#      den här filen och frågar efter värdena markerade sync: false
+#      (DATABASE_URL och ADMIN_PASSWORD).
+#
+# OBS gratisplanen: tjänsten somnar efter ~15 min utan trafik och tar
+# ~1 minut att vakna vid nästa besök. Disken är tillfällig – uppladdade
+# filer (profilbilder, CV, före/efter-bilder) försvinner vid omdeploy,
+# men databasen ligger i Supabase och överlever. Endast för test med
+# testbetalningar; riktig lansering kräver betald hosting + avtal.
+services:
+  - type: web
+    name: dclean
+    runtime: node
+    plan: free
+    # Frankfurt ligger närmast Sverige av Renders gratisregioner.
+    region: frankfurt
+    buildCommand: cd client && npm install && npm run build && cd ../server && npm install
+    startCommand: cd server && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      # Supabase Postgres-anslutningssträng (postgresql://postgres.…:…@…pooler.supabase.com:5432/postgres)
+      # Utan DATABASE_URL kör appen lokal SQLite – datan försvinner då vid varje omdeploy på Render.
+      - key: DATABASE_URL
+        sync: false
+      # Admin-inloggning (användarnamn + starkt lösenord som du väljer vid deploy).
+      - key: ADMIN_USERNAME
+        value: Omid2020
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Render genererar en lång slumpmässig hemlighet för inloggningstokens.
+      - key: JWT_SECRET
+        generateValue: true
+      # Allt i testläge tills riktiga avtal kopplas (se README).
+      - key: SMS_PROVIDER
+        value: test
+      - key: EMAIL_PROVIDER
+        value: test
+      - key: SWISH_TEST_MODE
+        value: "1"
+      - key: BANKID_TEST_MODE
+        value: "1"
+      # Röstsamtal i appen via WebRTC. STUN är gratis; TURN fylls i
+      # (sync: false) om gratis TURN-konto/egen coturn kopplas – utan
+      # TURN fungerar de flesta samtal, men vissa NAT/brandväggar
+      # blockerar direktkoppling. Se README.
+      - key: VOICE_PROVIDER
+        value: webrtc
+      - key: STUN_URLS
+        value: stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
+      - key: DCLEAN_ALLOW_TIME_SIMULATION
+        value: "0"
