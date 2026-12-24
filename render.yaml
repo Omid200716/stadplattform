@@ -32,6 +32,18 @@ services:
       # Utan DATABASE_URL kör appen lokal SQLite – datan försvinner då vid varje omdeploy på Render.
       - key: DATABASE_URL
         sync: false
+      # Alternativ: Supabase Session pooler i delar. Appen bygger då
+      # anslutningssträngen själv; bara SUPABASE_DB_PASSWORD är hemlig.
+      - key: SUPABASE_DB_HOST
+        sync: false
+      - key: SUPABASE_DB_USER
+        sync: false
+      - key: SUPABASE_DB_PASSWORD
+        sync: false
+      - key: SUPABASE_DB_PORT
+        value: "5432"
+      - key: SUPABASE_DB_NAME
+        value: postgres
       # Admin-inloggning (användarnamn + starkt lösenord som du väljer vid deploy).
       - key: ADMIN_USERNAME
         value: Omid2020
