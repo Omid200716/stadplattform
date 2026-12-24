@@ -935,6 +935,37 @@ Blueprint-tjänster). Databasen i Supabase påverkas inte.
 | Admin-inloggning fungerar inte | `ADMIN_PASSWORD` sattes efter första deploy – ändra i Render → Environment och deploya om; kontot uppdateras vid start. |
 | Första besöket tar ~1 minut | Normalt på gratisplanen (tjänsten vaknar). |
 
+## Arbetarkalender
+
+Arbetaren har en egen flik **Kalender** med månadsvy. Där kan hen:
+
+- sätta ett veckoschema måndag–söndag med start- och sluttid
+  (standard för befintliga arbetare: alla dagar 08:00–18:00),
+- trycka på en framtida dag för att blockera eller öppna den,
+- markera en period och blockera/öppna/återställa den,
+- blockera helger, öppna vardagar eller rensa blockeringar för en månad,
+- se bokade uppdrag direkt i kalendern.
+
+Datumundantag vinner över veckoschemat. Huvudströmbrytaren
+**Tillgänglig för nya uppdrag** pausar fortfarande alla nya jobb.
+En dag med accepterad bokning kan inte blockeras.
+
+Kunden ser vald städares lediga/blockerade/bokade dagar vid bokning och
+kan filtrera katalogen på datum, tid och timmar. Direktbokning,
+återbokning och återkommande bokning stoppas vid blockerad dag, tid
+utanför veckoschemat eller överlapp med accepterat uppdrag.
+Snabbokning skickas bara till städare som är lediga den tiden, lediga
+uppdrag döljs för blockerade städare och accept kontrollerar kalendern
+igen. Admin ser kalendersammanfattning och hela kalendern i
+arbetarlistan.
+
+API: `GET/PUT /api/worker/calendar`,
+`GET /api/workers/:id/availability`,
+`GET /api/admin/workers/:id/calendar` samt katalogfilter
+`GET /api/workers?date=YYYY-MM-DD&time=HH:MM&hours=2`.
+Veckoschemat lagras som JSON i `users.weekly_schedule` och
+datumundantag i `worker_availability_exceptions` (SQLite/Postgres).
+
 ## Deploy (publicera på riktigt)
 
 Vid riktig lansering: egen server (t.ex. Hetzner) eller betald
