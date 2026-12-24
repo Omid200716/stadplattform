@@ -120,6 +120,215 @@ async function toggleFavoriteApi(workerId) {
   return !!d.is_favorite;
 }
 
+/* Arbetarkalender: veckoschema som standard, datum kan öppnas/blockeras.
+   Samma vy används av arbetaren (redigerbar), kunden (välj ledig dag)
+   och admin (kontroll). Klassiska SVG-ikoner, inga emoji. */
+const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const WEEKDAY_NAMES = { 0: 'Söndag', 1: 'Måndag', 2: 'Tisdag', 3: 'Onsdag', 4: 'Torsdag', 5: 'Fredag', 6: 'Lördag' };
+const dateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseDateKey = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
+const addDaysKey = (s, n) => { const d = parseDateKey(s); d.setDate(d.getDate() + n); return dateKey(d); };
+const monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const monthLabel = (d) => d.toLocaleDateString('sv-SE', { month: 'long', year: 'numeric' });
+const dayLabel = (s) => parseDateKey(s).toLocaleDateString('sv-SE', { weekday: 'long', day: 'numeric', month: 'long' });
+const defaultWeeklySchedule = () => Object.fromEntries([0, 1, 2, 3, 4, 5, 6]
+  .map(d => [String(d), { enabled: true, start: '08:00', end: '18:00' }]));
+
+function AvailabilityCalendar({ calendar, selectedDate, onSelectDate, editable = false,
+  rangeStart, rangeEnd, onDayPress, compact = false }) {
+  const today = dateKey(new Date());
+  const [month, setMonth] = useState(() => {
+    const base = selectedDate || calendar?.from || today;
+    const d = parseDateKey(base); return new Date(d.getFullYear(), d.getMonth(), 1);
+  });
+  useEffect(() => {
+    if (!selectedDate) return;
+    const d = parseDateKey(selectedDate);
+    if (monthKey(d) !== monthKey(month)) setMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+    // Byt bara månad när vald dag ändras utifrån.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDate]);
+  const byDate = new Map((calendar?.days || []).map(d => [d.date, d]));
+  const first = new Date(month.getFullYear(), month.getMonth(), 1);
+  const offset = (first.getDay() + 6) % 7; // måndag först
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const cells = [];
+  for (let i = 0; i < offset; i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) cells.push(dateKey(new Date(month.getFullYear(), month.getMonth(), d)));
+  const move = (n) => setMonth(m => new Date(m.getFullYear(), m.getMonth() + n, 1));
+  return (
+    <div className={'availability-calendar' + (compact ? ' compact' : '')}>
+      <div className="calendar-head">
+        <button type="button" className="btn ghost small icon-btn" aria-label="Föregående månad" onClick={() => move(-1)}>
+          <Icon name="chevronLeft" size={18} />
+        </button>
+        <strong>{monthLabel(month)}</strong>
+        <button type="button" className="btn ghost small icon-btn" aria-label="Nästa månad" onClick={() => move(1)}>
+          <Icon name="chevronRight" size={18} />
+        </button>
+      </div>
+      <div className="calendar-weekdays" aria-hidden="true">
+        {['Mån', 'Tis', 'Ons', 'Tor', 'Fre', 'Lör', 'Sön'].map(d => <span key={d}>{d}</span>)}
+      </div>
+      <div className="calendar-grid">
+        {cells.map((date, i) => {
+          if (!date) return <span className="calendar-cell empty" key={'e' + i} />;
+          const info = byDate.get(date) || { date, status: date < today ? 'past' : 'available', bookings: [] };
+          const inRange = rangeStart && rangeEnd && date >= rangeStart && date <= rangeEnd;
+          const selected = date === selectedDate || date === rangeStart || date === rangeEnd;
+          const blocked = info.status === 'blocked';
+          const booked = info.status === 'booked';
+          const disabled = info.is_past || date < today || (!editable && blocked);
+          const title = `${dayLabel(date)}: ${booked ? 'bokad ' + (info.bookings || []).map(b => b.time).join(', ')
+            : blocked ? 'blockerad' : info.window_start ? `ledig ${info.window_start}-${info.window_end}` : info.status}`;
+          return (
+            <button type="button" key={date} title={title} aria-label={title} disabled={disabled}
+              className={'calendar-cell status-' + info.status + (date === today ? ' today' : '') +
+                (selected ? ' selected' : '') + (inRange ? ' in-range' : '')}
+              onClick={() => (onDayPress ? onDayPress(date, info) : onSelectDate?.(date, info))}>
+              <span className="calendar-daynum">{Number(date.slice(8))}</span>
+              {booked && <span className="calendar-mark"><Icon name="briefcase" size={12} /></span>}
+              {blocked && date >= today && <span className="calendar-mark"><Icon name="x" size={12} /></span>}
+              {info.status === 'available' && <span className="calendar-dot" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
+      <div className="calendar-legend">
+        <span><i className="legend-dot available" /> Ledig</span>
+        <span><i className="legend-dot blocked" /> Blockerad</span>
+        <span><i className="legend-dot booked" /> Bokad</span>
+        <span><i className="legend-dot today" /> Idag</span>
+      </div>
+      {!calendar?.master_available && calendar && (
+        <p className="muted small-text">Huvudströmbrytaren är avstängd: arbetaren tar inga nya uppdrag förrän den slås på igen.</p>
+      )}
+    </div>
+  );
+}
+
+function WorkerCalendarPanel({ user, showToast, onMasterChange }) {
+  const today = dateKey(new Date());
+  const [calendar, setCalendar] = useState(null);
+  const [weekly, setWeekly] = useState(defaultWeeklySchedule());
+  const [range, setRange] = useState({ start: '', end: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const from = today;
+  const to = addDaysKey(today, 89);
+  const load = async () => {
+    try {
+      const data = await api(`/api/worker/calendar?from=${from}&to=${to}`);
+      setCalendar(data);
+      setWeekly(data.weekly_schedule || defaultWeeklySchedule());
+    } catch (err) { setError(err.message); }
+  };
+  useEffect(() => { load(); }, []);
+  const save = async (payload, message) => {
+    setBusy(true); setError('');
+    try {
+      const data = await api('/api/worker/calendar', { method: 'PUT', body: { ...payload, from, to } });
+      setCalendar(data.calendar);
+      setWeekly(data.calendar.weekly_schedule || defaultWeeklySchedule());
+      setRange({ start: '', end: '' });
+      showToast?.(message);
+    } catch (err) { setError(err.message); showToast?.(err.message); }
+    finally { setBusy(false); }
+  };
+  const pressDay = async (date, info) => {
+    if (busy || date < today) return;
+    if (range.start && !range.end && date !== range.start) {
+      const [start, end] = [range.start, date].sort();
+      setRange({ start, end });
+      return;
+    }
+    if (range.start && range.end) { setRange({ start: date, end: '' }); return; }
+    // Enkelt tryck växlar dagen direkt, som i en vanlig bokningsapp.
+    const next = info.status === 'blocked' ? 'available' : 'blocked';
+    await save({ dates: [date], status: next },
+      next === 'blocked' ? `${dayLabel(date)} är blockerad` : `${dayLabel(date)} är öppen`);
+  };
+  const selectedDates = () => {
+    if (!range.start) return [];
+    const out = []; let d = range.start; const end = range.end || range.start;
+    while (d <= end && out.length < 92) { out.push(d); d = addDaysKey(d, 1); }
+    return out;
+  };
+  const monthRange = () => {
+    const base = parseDateKey(range.start || today);
+    const start = dateKey(new Date(base.getFullYear(), base.getMonth(), 1));
+    const end = dateKey(new Date(base.getFullYear(), base.getMonth() + 1, 0));
+    return { from: start < today ? today : start, to: end };
+  };
+  if (!calendar && !error) return <div className="card">Laddar kalender…</div>;
+  return (
+    <div className="worker-calendar-panel">
+      <div className="card">
+        <h3><Icon name="calendar" size={19} /> Min kalender</h3>
+        <p className="muted">Tryck på en dag för att blockera eller öppna den. Välj en dag, tryck sedan
+          på en annan dag för att markera en period. Bokade dagar kan inte blockeras.</p>
+        {error && <div className="alert error">{error}</div>}
+        <AvailabilityCalendar calendar={calendar} editable rangeStart={range.start} rangeEnd={range.end}
+          onDayPress={pressDay} />
+        <div className="calendar-actions">
+          <span className="muted small-text">
+            {range.start ? `Vald period: ${range.start}${range.end && range.end !== range.start ? ' till ' + range.end : ''}`
+              : 'Ingen period vald – tryck på en dag för att växla den direkt.'}
+          </span>
+          <div className="row-actions">
+            <button type="button" className="btn small" disabled={busy || !range.start}
+              onClick={() => save({ dates: selectedDates(), status: 'blocked' }, 'Perioden är blockerad')}>Blockera period</button>
+            <button type="button" className="btn small secondary" disabled={busy || !range.start}
+              onClick={() => save({ dates: selectedDates(), status: 'available' }, 'Perioden är öppen')}>Öppna period</button>
+            <button type="button" className="btn small ghost" disabled={busy || !range.start}
+              onClick={() => save({ dates: selectedDates(), status: 'default' }, 'Dagarna följer veckoschemat igen')}>Återställ</button>
+          </div>
+        </div>
+        <div className="calendar-bulk">
+          <strong>Snabbval för månaden</strong>
+          <div className="row-actions">
+            <button type="button" className="btn small ghost" disabled={busy}
+              onClick={() => save({ bulk: { action: 'block_weekends', ...monthRange() } }, 'Helgerna är blockerade')}>Blockera helger</button>
+            <button type="button" className="btn small ghost" disabled={busy}
+              onClick={() => save({ bulk: { action: 'open_weekdays', ...monthRange() } }, 'Vardagarna är öppna')}>Öppna vardagar</button>
+            <button type="button" className="btn small ghost" disabled={busy}
+              onClick={() => save({ bulk: { action: 'clear_blocks', ...monthRange() } }, 'Blockeringarna är borttagna')}>Rensa blockeringar</button>
+          </div>
+        </div>
+      </div>
+      <div className="card">
+        <h3><Icon name="clock" size={19} /> Veckoschema</h3>
+        <p className="muted">Detta gäller varje vecka om du inte öppnar eller blockerar en enskild dag i kalendern.</p>
+        <div className="weekly-schedule">
+          {WEEKDAY_ORDER.map(day => {
+            const rule = weekly[String(day)] || { enabled: true, start: '08:00', end: '18:00' };
+            const update = (patch) => setWeekly(w => ({ ...w, [String(day)]: { ...rule, ...patch } }));
+            return (
+              <div className="weekly-row" key={day}>
+                <label className="checkline">
+                  <input type="checkbox" checked={!!rule.enabled}
+                    onChange={e => update({ enabled: e.target.checked })} />
+                  <span>{WEEKDAY_NAMES[day]}</span>
+                </label>
+                <input type="time" value={rule.start} disabled={!rule.enabled}
+                  onChange={e => update({ start: e.target.value })} aria-label={`${WEEKDAY_NAMES[day]} starttid`} />
+                <span className="muted">till</span>
+                <input type="time" value={rule.end} disabled={!rule.enabled}
+                  onChange={e => update({ end: e.target.value })} aria-label={`${WEEKDAY_NAMES[day]} sluttid`} />
+              </div>
+            );
+          })}
+        </div>
+        <button type="button" className="btn" disabled={busy}
+          onClick={() => save({ weekly_schedule: weekly }, 'Veckoschemat är sparat')}>Spara veckoschema</button>
+        <p className="muted small-text">Huvudströmbrytaren ”Tillgänglig för nya uppdrag” i översikten pausar
+          alla nya jobb, även på öppna kalenderdagar.</p>
+        {onMasterChange && <span className="sr-only">Master available: {user?.available ? 'on' : 'off'}</span>}
+      </div>
+    </div>
+  );
+}
+
 function WorkerCard({ w, user, onOpen, onBook, onFavoriteChange, showToast, setView, selectable, selected, onSelect }) {
   const rate = workerRate(w);
   const dist = distText(w);
@@ -162,6 +371,7 @@ function WorkerCard({ w, user, onOpen, onBook, onFavoriteChange, showToast, setV
         {badges.map(b => <span className="chip amber" key={b}> {b}</span>)}
         {skills.map(s => <span className="chip" key={s}>{s}</span>)}
         <span className="chip teal">{suppliesChip(w)}</span>
+        {w.availability_on_date && <span className="chip teal"><Icon name="calendar" size={13} /> Ledig {w.availability_on_date.date}</span>}
       </div>
 
       <div className="worker-foot">
@@ -679,7 +889,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
   const [workers, setWorkers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [filters, setFilters] = useState({ postal: user?.postal_code || '', q: '', sort: 'level', serviceId: '' });
+  const [filters, setFilters] = useState({ postal: user?.postal_code || '', q: '', sort: 'level', serviceId: '', date: '', time: '10:00', hours: 2 });
   const [showMap, setShowMap] = useState(false);
   const { pos, locating, locate } = useMyPosition(showToast);
   useEffect(() => {
@@ -700,7 +910,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
 
   const loadWorkers = (f = filters) => {
     setLoading(true); setError('');
-    api('/api/workers' + qs({ postal: f.postal, sort: f.sort, q: f.q, serviceId: f.serviceId,
+    api('/api/workers' + qs({ postal: f.postal, sort: f.sort, q: f.q, serviceId: f.serviceId, date: f.date, time: f.date ? f.time : '', hours: f.hours,
       lat: pos?.lat, lng: pos?.lng }))
       .then(d => setWorkers(Array.isArray(d) ? d : (d.workers || [])))
       .catch(err => { setWorkers([]); setError(err.message); })
@@ -793,6 +1003,18 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
           </select>
         </div>
         <div className="f">
+          <label>Datum (ledig i kalender)</label>
+          <input type="date" min={dateKey(new Date())} value={filters.date} onChange={setF('date')} />
+        </div>
+        <div className="f">
+          <label>Tid</label>
+          <input type="time" value={filters.time} onChange={setF('time')} disabled={!filters.date} />
+        </div>
+        <div className="f">
+          <label>Timmar</label>
+          <input type="number" min="1" max="12" step="0.5" value={filters.hours} onChange={setF('hours')} disabled={!filters.date} />
+        </div>
+        <div className="f">
           <label>Sortera</label>
           <select value={filters.sort} onChange={setF('sort')}>
             <option value="level"> Nivå – Guld först</option>
@@ -808,11 +1030,11 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
         <button className="btn ghost" type="button" onClick={() => setShowMap(v => !v)}>
           {showMap ? 'Visa lista' : 'Visa karta'}
         </button>
-        {(filters.q || filters.serviceId || filters.postal) && (
+        {(filters.q || filters.serviceId || filters.postal || filters.date) && (
           <button className="btn ghost" type="button" onClick={() => {
-            const cleared = { postal: '', q: '', sort: 'level', serviceId: '' };
+            const cleared = { postal: '', q: '', sort: 'level', serviceId: '', date: '', time: '10:00', hours: 2 };
             setFilters(cleared);
-            if (filters.sort === 'level' && !filters.serviceId) loadWorkers(cleared);
+            if (filters.sort === 'level' && !filters.serviceId) loadWorkers(cleared); else loadWorkers(cleared);
           }}>
             Rensa
           </button>
@@ -1032,6 +1254,12 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
           )}
           <p className="muted small-text" style={{ marginTop: 14 }}>✓ Granskad och godkänd av admin</p>
           <p className="muted small-text">{suppliesChip(w)}</p>
+          {w.calendar && (
+            <div style={{ marginTop: 18 }}>
+              <h3><Icon name="calendar" size={17} /> Lediga dagar</h3>
+              <AvailabilityCalendar calendar={w.calendar} compact />
+            </div>
+          )}
         </aside>
       </div>
     </>
@@ -2644,6 +2872,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
   const [showMap, setShowMap] = useState(false);
   const { pos, locating, locate } = useMyPosition(showToast);
   const [selectedWorker, setSelectedWorker] = useState(null);
+  const [workerCalendar, setWorkerCalendar] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [reviewFor, setReviewFor] = useState(null);
@@ -2700,6 +2929,15 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
       .catch(() => setWorkers([]));
   }, [form.mode, form.postal_code, form.serviceId, workerSort, pos]);
 
+  // Vald städares kalender: kunden ser lediga/blockerade/bokade dagar.
+  useEffect(() => {
+    if (form.mode !== 'manual' || !selectedWorker?.id) { setWorkerCalendar(null); return; }
+    const from = dateKey(new Date());
+    api(`/api/workers/${selectedWorker.id}/availability?from=${from}&to=${addDaysKey(from, 89)}` +
+      (form.date ? `&date=${form.date}&time=${form.time}&hours=${form.hours}` : ''))
+      .then(setWorkerCalendar).catch(() => setWorkerCalendar(null));
+  }, [form.mode, selectedWorker?.id, form.date, form.time, form.hours]);
+
   // Materialvalet måste passa den valda städarens profil.
   useEffect(() => {
     if (form.mode !== 'manual' || !selectedWorker) return;
@@ -2728,6 +2966,12 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
   const total = laborTotal + suppliesFee;
   const fee = Math.round(laborTotal * (Number(config.commissionPct ?? 15) / 100));
   const suppliesChecklistPreview = (config.suppliesChecklists?.[form.suppliesChoice] || []);
+  const selectedDay = workerCalendar?.days?.find(d => d.date === form.date);
+  const calendarBlocked = form.mode === 'manual' && selectedWorker && form.date &&
+    workerCalendar?.requested && !workerCalendar.requested.available;
+  const calendarMessage = calendarBlocked
+    ? (workerCalendar.requested.label || 'Städaren är inte ledig den dagen/tiden. Välj en annan dag i kalendern.')
+    : '';
 
   const pickAddress = (id) => {
     if (!id) { setForm(f => ({ ...f, addressId: '', address: '', postal_code: '', city: '' })); return; }
@@ -2775,7 +3019,8 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           ...(form.mode === 'manual' ? { workerId: selectedWorker.id } : {}),
         },
       });
-      showToast(data.payment?.swish
+      if (data.calendar_warning) showToast(data.calendar_warning);
+      else showToast(data.payment?.swish
         ? 'Bokning skapad! ' + data.payment.swish.message
         : data.payment?.simulated
           ? 'Bokning skapad! Testläge: betalningen simulerades och hålls tills arbetet är klart.'
@@ -2914,6 +3159,27 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                   <input type="number" min="1" max="12" step="0.5" value={form.hours}
                     onChange={e => setForm(f => ({ ...f, hours: e.target.value }))} required /></div>
               </div>
+              {form.mode === 'manual' && selectedWorker && (
+                <div className="booking-calendar-box">
+                  <h4><Icon name="calendar" size={17} /> {selectedWorker.name}s kalender</h4>
+                  <p className="muted small-text">Tryck på en ledig dag. Blockerade dagar går inte att välja;
+                    bokade dagar kan bara väljas om tiden fortfarande är ledig.</p>
+                  {workerCalendar
+                    ? <AvailabilityCalendar calendar={workerCalendar} selectedDate={form.date}
+                        onSelectDate={(date) => setForm(f => ({ ...f, date }))} compact />
+                    : <p className="muted">Hämtar kalender…</p>}
+                  {form.date && selectedDay && (
+                    <p className={calendarBlocked ? 'alert error' : 'muted small-text'}>
+                      {calendarBlocked ? calendarMessage
+                        : `${dayLabel(form.date)}: ledig ${selectedDay.window_start}-${selectedDay.window_end}.`}
+                    </p>
+                  )}
+                </div>
+              )}
+              {form.mode === 'auto' && form.date && (
+                <p className="muted small-text">Snabbokningen skickas bara till städare som är lediga
+                  i sin kalender {form.date} kl {form.time}.</p>
+              )}
 
               <label>Adress</label>
               {addresses.length > 0 && (
@@ -3112,8 +3378,10 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                 </div>
               )}
               <button className="btn coral block"
-                disabled={busy || !total || (user.profile_completion && !user.profile_completion.required_complete)}>
-                {user.profile_completion && !user.profile_completion.required_complete
+                disabled={busy || !total || calendarBlocked || (user.profile_completion && !user.profile_completion.required_complete)}>
+                {calendarBlocked
+                  ? 'Välj en ledig dag i kalendern'
+                  : user.profile_completion && !user.profile_completion.required_complete
                   ? `Komplettera profilen först (${user.profile_completion.percent} % klart)`
                   : busy ? 'Bokar…' : form.recurring && form.mode === 'manual'
                   ? `Starta återkommande – ${kr(total)}/tillfälle`
@@ -3275,9 +3543,12 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                   <div className="upcoming-list">
                     <strong>Kommande tillfällen:</strong>
                     {r.upcoming.map((o, i) => (
-                      <span key={o.date} className={'upcoming-chip' + (i === 0 ? ' next' : '')}>
+                      <span key={o.date} className={'upcoming-chip' + (i === 0 ? ' next' : '') +
+                        (o.calendar_status && !['available', 'booked'].includes(o.calendar_status) ? ' conflict' : '')}
+                        title={o.calendar_label || ''}>
                         {fmtDate(o.date)} kl {o.time}
-                        {o.booking_id ? ` · bokning #${o.booking_id}` : ''}
+                        {o.booking_id ? ` · bokning #${o.booking_id}`
+                          : o.calendar_status && o.calendar_status !== 'available' ? ' · konflikt i kalender' : ''}
                       </span>
                     ))}
                   </div>
@@ -3328,11 +3599,6 @@ function AddressBook({ addresses, reload, showToast }) {
   const empty = { label: '', street: '', postal_code: '', city: '', notes: '', is_default: false };
   const [form, setForm] = useState(empty);
   const [editingId, setEditingId] = useState(null);
-  const [creating, setCreating] = useState(false);
-  const [deletingUser, setDeletingUser] = useState(null);
-  const [deleteConfirm, setDeleteConfirm] = useState('');
-  const [deleteError, setDeleteError] = useState('');
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
   const save = async (e) => {
@@ -3496,6 +3762,9 @@ function WorkerPanel({ user, setUser, showToast }) {
             <SmsVerify user={user} setUser={setUser} showToast={showToast} />
           </div>
         )}
+        <div style={{ marginTop: 18, maxWidth: 900 }}>
+          <WorkerCalendarPanel user={user} showToast={showToast} />
+        </div>
         <div style={{ marginTop: 18 }}>
           <DocumentUpload docs={docs} reload={loadDocs} showToast={showToast} />
           <GalleryManager showToast={showToast} />
@@ -3515,6 +3784,7 @@ function WorkerPanel({ user, setUser, showToast }) {
   const tabs = [
     ['available', `Lediga uppdrag (${available.length})`],
     ['mine', `Mina uppdrag (${mine.length})`],
+    ['calendar', 'Kalender'],
     ['income', 'Saldo & utbetalningar'],
     ['price', 'Mitt pris'],
     ['reviews', `Recensioner (${reviews.length})`],
@@ -3576,6 +3846,8 @@ function WorkerPanel({ user, setUser, showToast }) {
           <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
+
+      {tab === 'calendar' && <WorkerCalendarPanel user={{ ...user, available: isAvailable }} showToast={showToast} />}
 
       {tab === 'available' && (available.length === 0
         ? <Empty icon="briefcase" title="Inga lediga uppdrag just nu" text="Nya uppdrag dyker upp här direkt och du får en notifikation. Se till att du är markerad som tillgänglig!" />
@@ -4186,6 +4458,13 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
   const [profile, setProfile] = useState('all');
   const [sort, setSort] = useState('name');
   const [editingId, setEditingId] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [deletingUser, setDeletingUser] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [calendarFor, setCalendarFor] = useState(null);
+  const [adminCalendar, setAdminCalendar] = useState(null);
   const people = users.filter(u => u.role === role);
   const needle = q.trim().toLocaleLowerCase('sv-SE');
   const digits = needle.replace(/\D/g, '');
@@ -4213,6 +4492,15 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
     if (note === null) return;
     if (note.trim().length < 5) { showToast('Skriv en motivering till avslaget'); return; }
     onStatus(u.id, 'rejected', note.trim());
+  };
+  const toggleCalendar = async (u) => {
+    if (calendarFor === u.id) { setCalendarFor(null); setAdminCalendar(null); return; }
+    setCalendarFor(u.id); setAdminCalendar(null);
+    try {
+      const from = dateKey(new Date());
+      const data = await api(`/api/admin/workers/${u.id}/calendar?from=${from}&to=${addDaysKey(from, 89)}`);
+      setAdminCalendar(data);
+    } catch (err) { showToast(err.message); }
   };
   const deleteUser = async () => {
     if (!deletingUser || deleteConfirm.trim() !== 'TA BORT') return;
@@ -4291,6 +4579,10 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
                   {u.rating_count ? `★ ${Number(u.rating_avg).toFixed(1)} (${u.rating_count})` : 'Ny arbetare'}
                   {u.hourly_rate ? ` · ${kr(u.hourly_rate)}/tim` : ''}
                   {` · ${u.available ? 'Tillgänglig' : 'Ej tillgänglig'}`}
+                  {u.calendar_summary && <> · Kalender: {u.calendar_summary.available_days_next_30} lediga dagar / 30
+                    {u.calendar_summary.blocked_upcoming?.length
+                      ? ` · blockerat: ${u.calendar_summary.blocked_upcoming.slice(0, 5).join(', ')}${u.calendar_summary.blocked_upcoming.length > 5 ? '…' : ''}`
+                      : ' · inga blockeringar'}</>}
                 </p>}
               </div>
               <div className="admin-user-badges">
@@ -4311,6 +4603,9 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
               {u.status !== 'approved' && <button className="btn small" onClick={() => onStatus(u.id, 'approved')}>Godkänn</button>}
               {u.status === 'pending' && <button className="btn ghost small" onClick={() => requestCompletion(u)}>Begär komplettering</button>}
               {u.status !== 'rejected' && <button className="btn danger small" onClick={() => reject(u)}>Neka</button>}
+              {isWorker && <button className="btn ghost small" onClick={() => toggleCalendar(u)}>
+                <Icon name="calendar" size={15} /> {calendarFor === u.id ? 'Stäng kalender' : 'Kalender'}
+              </button>}
               {isWorker && (u.id_card_blocked
                 ? <button className="btn ghost small" onClick={() => onIdCardBlocked(u, false)}>Aktivera ID</button>
                 : <button className="btn danger small" onClick={() => onIdCardBlocked(u, true)}>Spärra ID</button>)}
@@ -4318,6 +4613,20 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
                 <Icon name="trash" size={15} /> Ta bort helt
               </button>
             </div>
+            {isWorker && calendarFor === u.id && (
+              <div className="admin-calendar-box">
+                {adminCalendar
+                  ? <>
+                      <p className="muted small-text">
+                        {adminCalendar.summary.available_days_next_30} lediga dagar kommande 30 dagar ·
+                        {' '}{adminCalendar.summary.blocked_days_next_30} blockerade ·
+                        {' '}bokade: {adminCalendar.summary.booked_upcoming.map(x => x.date).join(', ') || 'inga'}
+                      </p>
+                      <AvailabilityCalendar calendar={adminCalendar.calendar} compact />
+                    </>
+                  : <p className="muted">Hämtar kalender…</p>}
+              </div>
+            )}
             {editingId === u.id && (
               <AdminUserEditForm user={u} showToast={showToast} onCancel={() => setEditingId(null)}
                 onSaved={(updated) => { setEditingId(null); onSaved(updated); }} />

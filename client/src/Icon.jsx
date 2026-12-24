@@ -33,6 +33,8 @@ const PATHS = {
   sparkles: <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" />,
   alert: <><path d="M12 4 2.8 20h18.4Z" /><path d="M12 10v4.5M12 17.4h.01" /></>,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.8h.01" /></>,
+  chevronLeft: <path d="m14.5 5-7 7 7 7" />,
+  chevronRight: <path d="m9.5 5 7 7-7 7" />,
   plus: <path d="M12 5v14M5 12h14" />,
   refresh: <><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.5V8h-4.5" /></>,
   mic: <><rect x="9" y="2.5" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" /></>,
