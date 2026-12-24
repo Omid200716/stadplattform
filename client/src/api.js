@@ -1,0 +1,97 @@
+const BASE = import.meta.env.VITE_API_URL || '';
+
+export function getToken() { return localStorage.getItem('token'); }
+export function setToken(t) { t ? localStorage.setItem('token', t) : localStorage.removeItem('token'); }
+
+export async function api(path, options = {}) {
+  const res = await fetch(BASE + path, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(getToken() ? { Authorization: 'Bearer ' + getToken() } : {}),
+      ...(options.headers || {}),
+    },
+    body: options.body && typeof options.body !== 'string' && !(options.body instanceof FormData)
+      ? JSON.stringify(options.body) : options.body,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || data.message || 'Något gick fel. Försök igen.');
+  return data;
+}
+
+export async function apiUpload(path, formData) {
+  const res = await fetch(BASE + path, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + getToken() },
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || data.message || 'Uppladdningen misslyckades');
+  return data;
+}
+
+/** Bygg query-string av icke-tomma värden: qs({postal:'21145', q:''}) -> '?postal=21145' */
+export function qs(params = {}) {
+  const p = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== '') p.set(k, String(v).trim());
+  });
+  const s = p.toString();
+  return s ? '?' + s : '';
+}
+
+export const kr = (n) => Number(n || 0).toLocaleString('sv-SE', { maximumFractionDigits: 0 }) + ' kr';
+
+export const STATUS_LABEL = {
+  pending: 'Väntar på städare', accepted: 'Accepterad', in_progress: 'Pågår',
+  completed: 'Slutförd', reviewed: 'Slutförd & betygsatt', cancelled: 'Avbokad',
+  on_the_way: 'På väg', arrived: 'På plats', paused: 'Pausad',
+  approved: 'Godkänd', rejected: 'Nekad',
+};
+
+export const PAYMENT_STATUS_LABEL = {
+  held: 'Hållen av Dclean',
+  awaiting_confirmation: 'Väntar på kundens bekräftelse (48h)',
+  disputed: 'Fryst – reklamation granskas',
+  partially_refunded: 'Prisavdrag beslutat – resten släppt',
+  released: 'Släppt – redo för utbetalning',
+  paid: 'Utbetald',
+  pending: 'Väntar',
+  pending_payout: 'Väntar på utbetalning',
+  due: 'Att betala ut',
+  unpaid: 'Ej utbetald',
+  simulated: 'Simulerad (test)',
+  completed: 'Genomförd',
+  refunded: 'Återbetald',
+  failed: 'Misslyckad',
+};
+
+export const paymentStatusLabel = (s) => PAYMENT_STATUS_LABEL[s] || s || '–';
+
+export function fmtDate(d) {
+  if (!d) return '–';
+  const date = new Date(String(d).length <= 10 ? d + 'T12:00:00' : d);
+  if (Number.isNaN(date.getTime())) return String(d);
+  return date.toLocaleDateString('sv-SE', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** languages/skills/badges kan komma som array eller kommaseparerad sträng. */
+export function toList(v) {
+  if (Array.isArray(v)) return v.map(String).map(s => s.trim()).filter(Boolean);
+  if (typeof v === 'string') {
+    try { const p = JSON.parse(v); if (Array.isArray(p)) return toList(p); } catch { /* vanlig sträng */ }
+    return v.split(',').map(s => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+export function initials(name = '') {
+  return name.trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase()).join('') || '?';
+}
+
+const AVATAR_COLORS = ['#0d9488', '#e11d63', '#7c3aed', '#2563eb', '#d97706', '#059669', '#db2777', '#0891b2'];
+export function avatarColor(seed = '') {
+  let h = 0;
+  for (const c of String(seed)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
