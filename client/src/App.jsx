@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Component, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import qrcode from 'qrcode-generator';
 import {
@@ -352,11 +352,6 @@ function GalleryManager({ showToast }) {
   const [caption, setCaption] = useState('');
   const load = () => api('/api/worker/gallery').then(d => setItems(Array.isArray(d) ? d : [])).catch(() => {});
   useEffect(load, []); // eslint-disable-line
-  useEffect(() => {
-    if (tab !== 'live') return;
-    const t = setInterval(() => api('/api/admin/live').then(setLiveData).catch(() => {}), 15000);
-    return () => clearInterval(t);
-  }, [tab]);
   const upload = async (e) => {
     const file = e.target.files[0]; if (!file) return;
     const fd = new FormData(); fd.append('photo', file); fd.append('caption', caption);
@@ -402,6 +397,46 @@ function Empty({ icon = '🔍', title, text }) {
   return <div className="empty card"><div className="big">{icon}</div><h3>{title}</h3>{text && <p>{text}</p>}</div>;
 }
 
+/* Sista skyddsnät: om en vy kraschar ska användaren få en begriplig
+   svensk felsida i stället för en helt vit sida. */
+class ViewErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error) {
+    console.error('Dclean-vyn kraschade:', error);
+  }
+
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div className="card" style={{ maxWidth: 640, margin: '32px auto', textAlign: 'center' }}>
+        <div style={{ fontSize: 44 }} aria-hidden="true">⚠️</div>
+        <h2>Något gick fel på den här sidan</h2>
+        <p className="muted" style={{ marginTop: 8 }}>
+          Dina uppgifter är sparade. Gå tillbaka till startsidan eller ladda om sidan och försök igen.
+        </p>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', marginTop: 18 }}>
+          <button type="button" className="btn" onClick={this.props.onHome}>🏠 Till startsidan</button>
+          <button type="button" className="btn ghost" onClick={() => window.location.reload()}>↻ Ladda om sidan</button>
+        </div>
+      </div>
+    );
+  }
+}
+
 /* ============================ App ============================ */
 
 export default function App() {
@@ -445,6 +480,30 @@ export default function App() {
     }
   };
   const panelView = (u = user) => (u?.role === 'admin' ? 'admin' : u?.role === 'worker' ? 'worker' : 'customer');
+  const goHomeSection = (id) => {
+    setView('home');
+    setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }), 60);
+  };
+  const goView = (next) => { setView(next); window.scrollTo({ top: 0 }); };
+  const bottomItems = !user ? [
+    { key: 'home', icon: '🏠', label: 'Hem', active: view === 'home', onClick: () => goView('home') },
+    { key: 'workers', icon: '🧹', label: 'Städare', active: false, onClick: () => goHomeSection('stadare') },
+    { key: 'jobba', icon: '💼', label: 'Jobba', active: false, onClick: () => goHomeSection('jobba') },
+    { key: 'login', icon: '🔐', label: 'Logga in', active: view === 'login', onClick: () => goView('login') },
+    { key: 'register', icon: '✨', label: 'Skapa konto', active: view === 'register', onClick: () => goView('register') },
+  ] : [
+    { key: 'home', icon: '🏠', label: 'Hem', active: view === 'home', onClick: () => goView('home') },
+    { key: 'workers', icon: '🧹', label: 'Städare', active: view === 'worker-profile', onClick: () => goHomeSection('stadare') },
+    user.role === 'admin'
+      ? { key: 'panel', icon: '🛠️', label: 'Admin', active: view === 'admin', onClick: () => goView('admin') }
+      : user.role === 'worker'
+        ? { key: 'panel', icon: '🧹', label: 'Uppdrag', active: view === 'worker', onClick: () => goView('worker') }
+        : { key: 'panel', icon: '📅', label: 'Bokningar', active: view === 'customer', onClick: () => goView('customer') },
+    { key: 'notiser', icon: '🔔', label: 'Notiser', active: showNotif, badge: unread, onClick: openNotif },
+    user.role === 'admin'
+      ? { key: 'logout', icon: '🚪', label: 'Logga ut', active: false, onClick: logout }
+      : { key: 'konto', icon: '👤', label: 'Konto', active: false, onClick: () => goView(panelView()) },
+  ];
   const openWorker = (id) => { setProfileWorkerId(id); setView('worker-profile'); window.scrollTo({ top: 0 }); };
 
   const bookWorker = (w) => {
@@ -498,8 +557,8 @@ export default function App() {
                   )}
                 </span>
                 <Avatar name={user.name} size="sm" photoUrl={user.photo_url} />
-                <span className="muted" style={{ fontWeight: 600 }}>{user.name}</span>
-                <button className="btn ghost small" onClick={logout}>Logga ut</button>
+                <span className="muted top-user-name" style={{ fontWeight: 600 }}>{user.name}</span>
+                <button className="btn ghost small top-logout" onClick={logout}>Logga ut</button>
               </>
             ) : (
               <>
@@ -512,20 +571,34 @@ export default function App() {
       </header>
 
       <main>
-        {view === 'home' && <Home user={user} setView={setView} onOpenWorker={openWorker} onBookWorker={bookWorker} showToast={showToast} />}
-        {view === 'worker-profile' && profileWorkerId && (
-          <WorkerProfile workerId={profileWorkerId} user={user} setView={setView}
-            onBack={() => setView('home')} onBookWorker={bookWorker} showToast={showToast} />
-        )}
-        {view === 'login' && <Auth mode="login" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
-        {view === 'register' && <Auth mode="register" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
-        {view === 'customer' && user?.role === 'customer' && (
-          <CustomerPanel user={user} setUser={setUser} showToast={showToast}
-            preset={bookingPreset} clearPreset={() => setBookingPreset(null)} onOpenWorker={openWorker} />
-        )}
-        {view === 'worker' && user?.role === 'worker' && <WorkerPanel user={user} setUser={setUser} showToast={showToast} />}
-        {view === 'admin' && user?.role === 'admin' && <AdminPanel showToast={showToast} />}
+        <ViewErrorBoundary resetKey={view} onHome={() => goView('home')}>
+          {view === 'home' && <Home user={user} setView={setView} onOpenWorker={openWorker} onBookWorker={bookWorker} showToast={showToast} />}
+          {view === 'worker-profile' && profileWorkerId && (
+            <WorkerProfile workerId={profileWorkerId} user={user} setView={setView}
+              onBack={() => setView('home')} onBookWorker={bookWorker} showToast={showToast} />
+          )}
+          {view === 'login' && <Auth mode="login" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
+          {view === 'register' && <Auth mode="register" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
+          {view === 'customer' && user?.role === 'customer' && (
+            <CustomerPanel user={user} setUser={setUser} showToast={showToast}
+              preset={bookingPreset} clearPreset={() => setBookingPreset(null)} onOpenWorker={openWorker} />
+          )}
+          {view === 'worker' && user?.role === 'worker' && <WorkerPanel user={user} setUser={setUser} showToast={showToast} />}
+          {view === 'admin' && user?.role === 'admin' && <AdminPanel showToast={showToast} />}
+        </ViewErrorBoundary>
       </main>
+
+      <nav className="mobile-bottom-nav" aria-label="Mobilmeny">
+        {bottomItems.map(item => (
+          <button key={item.key} type="button" className={item.active ? 'active' : ''}
+            aria-current={item.active ? 'page' : undefined} onClick={item.onClick}>
+            <span className="mobile-nav-icon" aria-hidden="true">{item.icon}
+              {item.badge > 0 && <span className="mobile-nav-badge">{item.badge}</span>}
+            </span>
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </nav>
 
       <footer className="foot">
         <div className="inner">
@@ -1234,7 +1307,7 @@ function Auth({ mode, onAuthed, setView, showToast }) {
         {mode === 'login' ? 'Logga in med mobilnummer, e-post eller användarnamn.'
           : 'Enkelt att börja: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS, och kompletterar resten av profilen efter inloggning (steg 2).'}
       </p>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       <form onSubmit={submit}>
         {mode === 'register' && (
           <>
@@ -1261,7 +1334,7 @@ function Auth({ mode, onAuthed, setView, showToast }) {
             <input type={mode === 'login' ? 'text' : 'email'} value={form.email} onChange={set('email')}
               required={mode === 'login' || activationMethod === 'email'} autoComplete="username"
               placeholder={mode === 'login' ? '07X-XXX XX XX' : 'namn@exempel.se'} /></div>
-          <div><label>Lösenord</label><input type="password" value={form.password} onChange={set('password')} required autoComplete={mode === 'login' ? 'current-password' : 'new-password'} /></div>
+          <div><label>Lösenord</label><input type="password" value={form.password} onChange={set('password')} required minLength={mode === 'register' ? 6 : undefined} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} placeholder={mode === 'register' ? 'Minst 6 tecken' : ''} /></div>
         </div>
 
         {mode === 'register' && (
@@ -1282,7 +1355,7 @@ function Auth({ mode, onAuthed, setView, showToast }) {
 
         {mode === 'register' && (
           <div className="info-box" style={{ marginTop: 16 }}>
-            ✉️ <strong>Så funkar det:</strong> vi skickar en aktiveringskod direkt – välj e-post eller SMS nedan. Mobilnumret sparas i profilen och kan SMS-verifieras senare.
+            ✉️ <strong>Så funkar det:</strong> vi skickar en aktiveringskod direkt – välj e-post eller SMS ovan. Mobilnumret sparas i profilen och kan SMS-verifieras senare.
             Efter inloggning kompletterar du profilen i <strong>steg 2</strong> med en checklista
             {isWorker
               ? ' (profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID). Du syns i katalogen och kan ta uppdrag först när profilen är 100 % komplett och admin godkänt ansökan.'
@@ -1317,13 +1390,6 @@ function Auth({ mode, onAuthed, setView, showToast }) {
           ? <>Ny här? <a href="#" onClick={(e) => { e.preventDefault(); setView('register'); }}>Skapa konto</a></>
           : <>Har du redan konto? <a href="#" onClick={(e) => { e.preventDefault(); setView('login'); }}>Logga in</a></>}
       </p>
-
-      <div className="demo-box">
-        <strong>🧪 Demo-konton – endast för test, använd inte i drift:</strong><br />
-        Admin: användarnamn Omid2020 (lösenord sätts i server/.env) · demo-admin: admin@stad.se / admin123<br />
-        Kund: kund@demo.se / kund123<br />
-        Arbetare: arbetare@demo.se / arbet123
-      </div>
     </div>
   );
 }
@@ -2808,7 +2874,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
 
       {tab === 'book' && (
         <form onSubmit={book}>
-          {error && <div className="error">{error}</div>}
+          {error && <div className="error" role="alert">{error}</div>}
           <label style={{ marginTop: 0 }}>Hur vill du boka?</label>
           <div className="mode-cards">
             <button type="button" className={'mode-card' + (form.mode === 'manual' ? ' active' : '')}
@@ -3253,6 +3319,11 @@ function AddressBook({ addresses, reload, showToast }) {
   const empty = { label: '', street: '', postal_code: '', city: '', notes: '', is_default: false };
   const [form, setForm] = useState(empty);
   const [editingId, setEditingId] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [deletingUser, setDeletingUser] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
   const save = async (e) => {
@@ -3933,6 +4004,344 @@ function ComplaintCard({ c, onDecide }) {
   );
 }
 
+
+function AdminUserEditForm({ user, onCancel, onSaved, showToast }) {
+  const isWorker = user.role === 'worker';
+  const [form, setForm] = useState({
+    name: user.name || '', email: user.email || '', phone: user.phone || '',
+    address: user.address || '', postal_code: user.postal_code || '', city: user.city || '',
+    area: user.area || '', bio: user.bio || '', admin_note: user.admin_note || '',
+    headline: user.headline || '', experience_years: user.experience_years ?? 0,
+    languages: user.languages || '', skills: user.skills || '',
+    hourly_rate: user.hourly_rate ?? 0, supplies_mode: user.supplies_mode || 'own',
+    supplies_fee: user.supplies_fee ?? 0, supplies_note: user.supplies_note || '',
+    available: Boolean(user.available),
+  });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (key) => (e) => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  const submit = async (e) => {
+    e.preventDefault(); setError(''); setBusy(true);
+    try {
+      const body = { ...form,
+        experience_years: Number(form.experience_years) || 0,
+        hourly_rate: Number(form.hourly_rate) || 0,
+        supplies_fee: form.supplies_mode === 'customer' ? 0 : Number(form.supplies_fee) || 0,
+      };
+      const data = await api(`/api/admin/users/${user.id}`, { method: 'PUT', body });
+      showToast(`✅ ${data.user.name} uppdaterad`);
+      onSaved(data.user);
+    } catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+  return (
+    <form className="admin-edit-form" onSubmit={submit}>
+      <h4>Redigera {isWorker ? 'arbetare' : 'kund'}: {user.name}</h4>
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="form-grid">
+        <div><label>Namn *</label><input value={form.name} onChange={set('name')} required /></div>
+        <div><label>Mobilnummer *</label><input value={form.phone} onChange={set('phone')} required inputMode="tel" placeholder="07X-XXX XX XX" /></div>
+        <div><label>E-post *</label><input type="email" value={form.email} onChange={set('email')} required /></div>
+        <div><label>Adress</label><input value={form.address} onChange={set('address')} placeholder="Gata och nummer" /></div>
+        <div><label>Postnummer</label><input value={form.postal_code} onChange={set('postal_code')} inputMode="numeric" placeholder="211 45" /></div>
+        <div><label>Ort</label><input value={form.city} onChange={set('city')} /></div>
+        <div><label>{isWorker ? 'Arbetsområde' : 'Område'}</label><input value={form.area} onChange={set('area')} /></div>
+        {isWorker && <div><label>Rubrik</label><input value={form.headline} onChange={set('headline')} /></div>}
+      </div>
+      <label>Beskrivning / bio</label>
+      <textarea value={form.bio} onChange={set('bio')} rows={3} />
+      {isWorker && (
+        <>
+          <div className="form-grid">
+            <div><label>Erfarenhet (år)</label><input type="number" min="0" max="60" step="0.5" value={form.experience_years} onChange={set('experience_years')} /></div>
+            <div><label>Timpris (kr)</label><input type="number" min="0" max="2000" value={form.hourly_rate} onChange={set('hourly_rate')} /></div>
+            <div><label>Språk</label><input value={form.languages} onChange={set('languages')} placeholder="Svenska, engelska" /></div>
+            <div><label>Färdigheter</label><input value={form.skills} onChange={set('skills')} placeholder="Hemstädning, fönsterputs" /></div>
+            <div><label>Material</label>
+              <select value={form.supplies_mode} onChange={set('supplies_mode')}>
+                {Object.entries(SUPPLIES_MODE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select></div>
+            <div><label>Materialtillägg (kr/tillfälle)</label>
+              <input type="number" min="0" max="300" value={form.supplies_fee} onChange={set('supplies_fee')} disabled={form.supplies_mode === 'customer'} /></div>
+          </div>
+          <label>Materialnotering</label>
+          <input value={form.supplies_note} onChange={set('supplies_note')} />
+          <label className="switch admin-available">
+            <input type="checkbox" checked={form.available} onChange={set('available')} />
+            Tillgänglig för uppdrag
+          </label>
+        </>
+      )}
+      <label>Admin-notering (syns bara för admin)</label>
+      <textarea value={form.admin_note} onChange={set('admin_note')} rows={2} />
+      <p className="muted small-text">Om e-post eller mobilnummer ändras måste personen aktivera kontot med en ny kod. Personen får en notis om ändringen.</p>
+      <div className="admin-actions">
+        <button className="btn" disabled={busy}>{busy ? 'Sparar…' : 'Spara ändringar'}</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>Avbryt</button>
+      </div>
+    </form>
+  );
+}
+
+
+function AdminUserCreateForm({ role, onCancel, onCreated, showToast }) {
+  const isWorker = role === 'worker';
+  const [form, setForm] = useState({
+    name: '', email: '', phone: '', password: '', address: '', postal_code: '',
+    city: '', area: '', bio: '', admin_note: '', status: isWorker ? 'pending' : 'approved',
+    headline: '', experience_years: 0, languages: '', skills: '', hourly_rate: 0,
+    supplies_mode: 'own', supplies_fee: 0, supplies_note: '', available: true,
+    accept_terms: false,
+  });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (key) => (e) => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  const submit = async (e) => {
+    e.preventDefault(); setError(''); setBusy(true);
+    try {
+      const body = { ...form, role,
+        experience_years: Number(form.experience_years) || 0,
+        hourly_rate: Number(form.hourly_rate) || 0,
+        supplies_fee: form.supplies_mode === 'customer' ? 0 : Number(form.supplies_fee) || 0,
+      };
+      const data = await api('/api/admin/users', { method: 'POST', body });
+      showToast(`✅ ${isWorker ? 'Arbetare' : 'Kund'} skapad: ${data.user.name}`);
+      onCreated(data.user);
+    } catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+  return (
+    <form className="card admin-create-form" onSubmit={submit}>
+      <h4>+ Ny {isWorker ? 'arbetare' : 'kund'}</h4>
+      <p className="muted">Kontot aktiveras av admin. Ge personen det tillfälliga lösenordet på ett säkert sätt – det visas inte igen.</p>
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="form-grid">
+        <div><label>Namn *</label><input value={form.name} onChange={set('name')} required autoComplete="name" /></div>
+        <div><label>Mobilnummer *</label><input value={form.phone} onChange={set('phone')} required inputMode="tel" placeholder="07X-XXX XX XX" /></div>
+        <div><label>E-post *</label><input type="email" value={form.email} onChange={set('email')} required autoComplete="email" /></div>
+        <div><label>Tillfälligt lösenord *</label><input type="password" value={form.password} onChange={set('password')} required minLength={6} autoComplete="new-password" placeholder="Minst 6 tecken" /></div>
+        <div><label>Adress</label><input value={form.address} onChange={set('address')} placeholder="Gata och nummer" /></div>
+        <div><label>Postnummer</label><input value={form.postal_code} onChange={set('postal_code')} inputMode="numeric" placeholder="211 45" /></div>
+        <div><label>Ort</label><input value={form.city} onChange={set('city')} /></div>
+        <div><label>{isWorker ? 'Arbetsområde' : 'Område'}</label><input value={form.area} onChange={set('area')} /></div>
+        <div><label>Status</label>
+          <select value={form.status} onChange={set('status')}>
+            <option value="approved">Godkänd</option>
+            <option value="pending">Väntar / ej godkänd ännu</option>
+          </select></div>
+        {isWorker && <div><label>Rubrik</label><input value={form.headline} onChange={set('headline')} /></div>}
+      </div>
+      <label>Beskrivning / bio</label>
+      <textarea value={form.bio} onChange={set('bio')} rows={3} />
+      {isWorker && (
+        <>
+          <div className="form-grid">
+            <div><label>Erfarenhet (år)</label><input type="number" min="0" max="60" step="0.5" value={form.experience_years} onChange={set('experience_years')} /></div>
+            <div><label>Timpris (kr)</label><input type="number" min="0" max="2000" value={form.hourly_rate} onChange={set('hourly_rate')} /></div>
+            <div><label>Språk</label><input value={form.languages} onChange={set('languages')} placeholder="Svenska, engelska" /></div>
+            <div><label>Färdigheter</label><input value={form.skills} onChange={set('skills')} placeholder="Hemstädning, fönsterputs" /></div>
+            <div><label>Material</label>
+              <select value={form.supplies_mode} onChange={set('supplies_mode')}>
+                {Object.entries(SUPPLIES_MODE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select></div>
+            <div><label>Materialtillägg (kr/tillfälle)</label>
+              <input type="number" min="0" max="300" value={form.supplies_fee} onChange={set('supplies_fee')} disabled={form.supplies_mode === 'customer'} /></div>
+          </div>
+          <label>Materialnotering</label>
+          <input value={form.supplies_note} onChange={set('supplies_note')} />
+          <label className="switch admin-available">
+            <input type="checkbox" checked={form.available} onChange={set('available')} />
+            Tillgänglig för uppdrag
+          </label>
+        </>
+      )}
+      <label>Admin-notering (syns bara för admin)</label>
+      <textarea value={form.admin_note} onChange={set('admin_note')} rows={2} />
+      <label className="switch admin-available">
+        <input type="checkbox" checked={form.accept_terms} onChange={set('accept_terms')} required />
+        Personen har godkänt villkoren
+      </label>
+      <div className="admin-actions">
+        <button className="btn" disabled={busy || !form.accept_terms}>{busy ? 'Skapar…' : `Skapa ${isWorker ? 'arbetare' : 'kund'}`}</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>Avbryt</button>
+      </div>
+    </form>
+  );
+}
+
+function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestCompletion, onSaved, onChanged, showToast }) {
+  const isWorker = role === 'worker';
+  const [q, setQ] = useState('');
+  const [status, setStatusFilter] = useState('all');
+  const [activation, setActivation] = useState('all');
+  const [profile, setProfile] = useState('all');
+  const [sort, setSort] = useState('name');
+  const [editingId, setEditingId] = useState(null);
+  const people = users.filter(u => u.role === role);
+  const needle = q.trim().toLocaleLowerCase('sv-SE');
+  const digits = needle.replace(/\D/g, '');
+  const filtered = people.filter(u => {
+    if (status !== 'all' && u.status !== status) return false;
+    if (activation === 'activated' && !u.account_activated) return false;
+    if (activation === 'not-activated' && u.account_activated) return false;
+    if (profile === 'complete' && !u.profile_completion?.required_complete) return false;
+    if (profile === 'incomplete' && u.profile_completion?.required_complete) return false;
+    if (!needle) return true;
+    const haystack = [u.name, u.email, u.phone, u.address, u.city, u.postal_code, u.area,
+      u.username, u.worker_code].filter(Boolean).join(' ').toLocaleLowerCase('sv-SE');
+    return haystack.includes(needle) || (digits.length >= 3 && String(u.phone || '').replace(/\D/g, '').includes(digits));
+  }).sort((a, b) => sort === 'name'
+    ? String(a.name || '').localeCompare(String(b.name || ''), 'sv-SE') || b.id - a.id
+    : b.id - a.id);
+  const requestCompletion = (u) => {
+    const message = window.prompt(`Vad behöver ${u.name} komplettera?`, '');
+    if (message === null) return;
+    if (message.trim().length < 5) { showToast('⚠️ Skriv vad som behöver kompletteras'); return; }
+    onRequestCompletion(u.id, [], message.trim());
+  };
+  const reject = (u) => {
+    const note = window.prompt(`Motivering till avslag för ${u.name}:`, '');
+    if (note === null) return;
+    if (note.trim().length < 5) { showToast('⚠️ Skriv en motivering till avslaget'); return; }
+    onStatus(u.id, 'rejected', note.trim());
+  };
+  const deleteUser = async () => {
+    if (!deletingUser || deleteConfirm.trim() !== 'TA BORT') return;
+    setDeleteBusy(true); setDeleteError('');
+    try {
+      const data = await api(`/api/admin/users/${deletingUser.id}`, { method: 'DELETE' });
+      showToast(data.mode === 'anonymized'
+        ? `🗑️ ${deletingUser.name} borttagen och anonymiserad – bokningshistorik sparad utan personuppgifter`
+        : `🗑️ ${deletingUser.name} borttagen helt`);
+      setDeletingUser(null); setDeleteConfirm('');
+      if (onChanged) onChanged(); else if (onSaved) onSaved();
+    } catch (err) { setDeleteError(err.message); }
+    setDeleteBusy(false);
+  };
+  return (
+    <section className="admin-user-section" aria-label={isWorker ? 'Arbetare' : 'Kunder'}>
+      <div className="admin-list-head">
+        <div>
+          <h3>{isWorker ? '🧹 Arbetare' : '🏠 Kunder'} ({people.length})</h3>
+          <p className="muted">Sök på namn, e-post, telefon, adress, ort eller postnummer{isWorker ? ' eller Dclean-ID' : ''}. Redigera kontaktuppgifter direkt i listan.</p>
+        </div>
+        <div className="admin-list-head-actions">
+          <span className="badge approved">{filtered.length} visas</span>
+          <button className="btn small" onClick={() => setCreating(v => !v)}>
+            {creating ? 'Stäng' : isWorker ? '+ Ny arbetare' : '+ Ny kund'}
+          </button>
+        </div>
+      </div>
+      <div className="admin-filters">
+        <div className="admin-search">
+          <label htmlFor={`admin-search-${role}`}>Sök {isWorker ? 'arbetare' : 'kund'}</label>
+          <input id={`admin-search-${role}`} type="search" value={q} onChange={e => setQ(e.target.value)}
+            placeholder={isWorker ? 'Namn, telefon, ort eller DC-ID…' : 'Namn, telefon, adress eller ort…'} />
+        </div>
+        <div><label>Status</label>
+          <select value={status} onChange={e => setStatusFilter(e.target.value)}>
+            <option value="all">Alla statusar</option><option value="approved">Godkända</option>
+            <option value="pending">Väntar</option><option value="rejected">Avslagna</option>
+          </select></div>
+        <div><label>Aktivering</label>
+          <select value={activation} onChange={e => setActivation(e.target.value)}>
+            <option value="all">Alla</option><option value="activated">Aktiverade</option>
+            <option value="not-activated">Ej aktiverade</option>
+          </select></div>
+        <div><label>Profil</label>
+          <select value={profile} onChange={e => setProfile(e.target.value)}>
+            <option value="all">Alla profiler</option><option value="complete">100 % komplett</option>
+            <option value="incomplete">Ofullständig</option>
+          </select></div>
+        <div><label>Sortera</label>
+          <select value={sort} onChange={e => setSort(e.target.value)}>
+            <option value="name">Namn A–Ö</option><option value="newest">Nyast först</option>
+          </select></div>
+      </div>
+      {creating && (
+        <AdminUserCreateForm role={role} showToast={showToast} onCancel={() => setCreating(false)}
+          onCreated={(created) => {
+            setCreating(false); setQ(created.email || created.name || '');
+            setStatusFilter('all'); setActivation('all'); setProfile('all');
+            if (onChanged) onChanged(); else if (onSaved) onSaved();
+          }} />
+      )}
+      {filtered.length === 0
+        ? <Empty icon={isWorker ? '🧹' : '🏠'} title={people.length ? 'Ingen träff' : `Inga ${isWorker ? 'arbetare' : 'kunder'} ännu`}
+            text={people.length ? 'Prova ett annat namn, telefonnummer eller filter.' : 'Nya registreringar dyker upp här.'} />
+        : filtered.map(u => (
+          <article className="card admin-user-card" key={u.id}>
+            <div className="admin-user-main">
+              <Avatar name={u.name} photoUrl={u.photo_url} />
+              <div className="admin-user-identity">
+                <h4>{u.name}</h4>
+                <p>{u.email}{u.phone ? <> · <a href={`tel:${u.phone}`}>{u.phone}</a></> : ''}</p>
+                <p className="muted">{[u.address, u.postal_code, u.city, u.area].filter(Boolean).join(', ') || 'Adress saknas'}</p>
+                {isWorker && <p className="muted">
+                  {u.worker_code && <span className="worker-code small">{u.worker_code} · </span>}
+                  {u.rating_count ? `★ ${Number(u.rating_avg).toFixed(1)} (${u.rating_count})` : 'Ny arbetare'}
+                  {u.hourly_rate ? ` · ${kr(u.hourly_rate)}/tim` : ''}
+                  {` · ${u.available ? 'Tillgänglig' : 'Ej tillgänglig'}`}
+                </p>}
+              </div>
+              <div className="admin-user-badges">
+                <span className={'badge ' + u.status}>{STATUS_LABEL[u.status] || u.status}</span>
+                <span className={'badge ' + (u.account_activated ? 'approved' : 'pending')}>
+                  {u.account_activated ? (u.email_verified ? '✉️ E-post aktiverad' : '📱 SMS-verifierad') : 'Ej aktiverad'}
+                </span>
+                <span className={'badge ' + (u.profile_completion?.required_complete ? 'approved' : 'pending')}>
+                  Profil {u.profile_completion?.percent ?? 0} %
+                </span>
+                {isWorker && u.id_card_blocked && <span className="badge disputed">⛔ ID spärrat</span>}
+              </div>
+            </div>
+            <div className="admin-actions">
+              <button className="btn small" onClick={() => setEditingId(editingId === u.id ? null : u.id)}>
+                {editingId === u.id ? 'Stäng redigering' : '✏️ Redigera'}
+              </button>
+              {u.status !== 'approved' && <button className="btn small" onClick={() => onStatus(u.id, 'approved')}>Godkänn</button>}
+              {u.status === 'pending' && <button className="btn ghost small" onClick={() => requestCompletion(u)}>Begär komplettering</button>}
+              {u.status !== 'rejected' && <button className="btn danger small" onClick={() => reject(u)}>Neka</button>}
+              {isWorker && (u.id_card_blocked
+                ? <button className="btn ghost small" onClick={() => onIdCardBlocked(u, false)}>Aktivera ID</button>
+                : <button className="btn danger small" onClick={() => onIdCardBlocked(u, true)}>Spärra ID</button>)}
+              <button className="btn danger small" onClick={() => { setDeletingUser(u); setDeleteConfirm(''); setDeleteError(''); }}>
+                🗑️ Ta bort helt
+              </button>
+            </div>
+            {editingId === u.id && (
+              <AdminUserEditForm user={u} showToast={showToast} onCancel={() => setEditingId(null)}
+                onSaved={(updated) => { setEditingId(null); onSaved(updated); }} />
+            )}
+          </article>
+        ))}
+      {deletingUser && (
+        <div className="admin-modal-backdrop" role="presentation" onClick={() => !deleteBusy && setDeletingUser(null)}>
+          <div className="card admin-delete-modal" role="dialog" aria-modal="true"
+            aria-label={`Ta bort ${deletingUser.name} helt`} onClick={e => e.stopPropagation()}>
+            <h4>🗑️ Ta bort {deletingUser.name} helt?</h4>
+            <p className="muted">
+              Kontot tas bort permanent. Om personen har bokningar eller betalningar som måste sparas
+              anonymiseras namn, e-post, telefon, adress och andra personuppgifter i stället.
+              Detta går inte att ångra.
+            </p>
+            {deleteError && <div className="error" role="alert">{deleteError}</div>}
+            <label>Skriv <strong>TA BORT</strong> för att bekräfta</label>
+            <input value={deleteConfirm} onChange={e => setDeleteConfirm(e.target.value)}
+              placeholder="TA BORT" autoComplete="off" />
+            <div className="admin-actions">
+              <button className="btn danger" disabled={deleteBusy || deleteConfirm.trim() !== 'TA BORT'}
+                onClick={deleteUser}>{deleteBusy ? 'Tar bort…' : 'Ta bort helt'}</button>
+              <button className="btn ghost" disabled={deleteBusy}
+                onClick={() => setDeletingUser(null)}>Avbryt</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function AdminPanel({ showToast }) {
   const [tab, setTab] = useState('overview');
   const [stats, setStats] = useState(null);
@@ -3959,6 +4368,11 @@ function AdminPanel({ showToast }) {
     api('/api/admin/live').then(setLiveData).catch(() => {});
   };
   useEffect(load, []); // eslint-disable-line
+  useEffect(() => {
+    if (tab !== 'live') return undefined;
+    const t = setInterval(() => api('/api/admin/live').then(setLiveData).catch(() => {}), 15000);
+    return () => clearInterval(t);
+  }, [tab]);
 
   const setStatus = async (id, status, note = '') => {
     try {
@@ -4028,7 +4442,8 @@ function AdminPanel({ showToast }) {
   const tabs = [
     ['overview', '📊 Översikt'],
     ['applications', `📋 Ansökningar${applications.length ? ` (${applications.length})` : ''}`],
-    ['users', '👥 Användare'],
+    ['customers', `🏠 Kunder (${users.filter(u => u.role === 'customer').length})`],
+    ['workers', `🧹 Arbetare (${users.filter(u => u.role === 'worker').length})`],
     ['live', `🔴 Live-uppdrag${liveData?.counts?.paused ? ` (⏸️ ${liveData.counts.paused} pausade)` : ''}${liveData?.counts?.unread_messages ? ` (💬 ${liveData.counts.unread_messages})` : ''}`],
     ['bookings', `📅 Bokningar (${bookings.length})`],
     ['complaints', `⚠️ Reklamationer${complaints.filter(c => c.status === 'open').length ? ` (${complaints.filter(c => c.status === 'open').length})` : ''}`],
@@ -4050,8 +4465,8 @@ function AdminPanel({ showToast }) {
       {tab === 'overview' && (stats ? (
         <>
           <div className="stats">
-            <div className="stat"><div className="num">{stats.customers ?? '–'}</div><div className="muted">Kunder</div></div>
-            <div className="stat"><div className="num">{stats.workers ?? '–'}</div><div className="muted">Godkända arbetare</div></div>
+            <button type="button" className="stat stat-link" onClick={() => setTab('customers')}><div className="num">{stats.customers ?? users.filter(u => u.role === 'customer').length}</div><div className="muted">Kunder – visa lista →</div></button>
+            <button type="button" className="stat stat-link" onClick={() => setTab('workers')}><div className="num">{users.filter(u => u.role === 'worker').length}</div><div className="muted">Arbetare ({stats.workers ?? 0} godkända) – visa lista →</div></button>
             <div className="stat"><div className="num">{stats.pendingWorkers ?? 0}</div><div className="muted">Arbetaransökningar att granska</div></div>
             <div className="stat"><div className="num">{stats.pendingCustomers ?? 0}</div><div className="muted">Kundansökningar att granska</div></div>
             <div className="stat"><div className="num">{stats.awaitingCompletion ?? 0}</div><div className="muted">Väntar på komplettering från personen</div></div>
@@ -4098,43 +4513,11 @@ function AdminPanel({ showToast }) {
           </>
         ))}
 
-      {tab === 'users' && (
-        <div className="table-wrap"><table>
-          <thead><tr><th>Namn</th><th>Kontakt</th><th>Roll</th><th>Ort</th><th>Status</th><th>Betyg / pris</th><th>Åtgärd</th></tr></thead>
-          <tbody>
-            {users.map(u => (
-              <tr key={u.id}>
-                <td><strong>{u.name}</strong>
-                  {u.role === 'worker' && u.worker_code && <><br /><span className="worker-code small">{u.worker_code}</span>
-                    {u.id_card_blocked && <> <span className="badge disputed">⛔ ID spärrat</span></>}</>}</td>
-                <td>{u.email}{u.phone && <><br /><span className="muted">{u.phone}</span></>}</td>
-                <td>{u.role === 'admin' ? 'Admin' : u.role === 'worker' ? '🧹 Arbetare' : '🏠 Kund'}</td>
-                <td>{[u.area, u.city, u.postal_code].filter(Boolean).join(', ') || '–'}</td>
-                <td><span className={'badge ' + u.status}>{STATUS_LABEL[u.status] || u.status}</span>
-                  {u.role !== 'admin' && <><br />{u.account_activated
-                    ? <span className="badge approved">{u.email_verified ? '✉️ E-post aktiverad' : '📱 SMS-verifierad'}</span>
-                    : <span className="badge pending">✉️ Ej aktiverad</span>}</>}
-                  {u.role !== 'admin' && u.profile_completion && <><br />
-                    <span className={'badge ' + (u.profile_completion.required_complete ? 'approved' : 'pending')}>
-                      📝 Profil {u.profile_completion.percent} %{u.profile_completion.legacy_exempt ? ' (undantagen)' : ''}
-                    </span></>}</td>
-                <td>{u.role === 'worker'
-                  ? <>{u.rating_count ? `★ ${Number(u.rating_avg).toFixed(1)} (${u.rating_count})` : 'Ny'}
-                      {(u.hourly_rate || u.suggested_rate) && <><br /><span className="muted">{kr(u.hourly_rate || u.suggested_rate)}/tim</span></>}</>
-                  : '–'}</td>
-                <td>
-                  {u.role !== 'admin' && u.status !== 'approved' &&
-                    <button className="btn small" onClick={() => setStatus(u.id, 'approved')}>Godkänn</button>}{' '}
-                  {u.role !== 'admin' && u.status !== 'rejected' &&
-                    <button className="btn danger small" onClick={() => setStatus(u.id, 'rejected')}>Neka</button>}{' '}
-                  {u.role === 'worker' && (u.id_card_blocked
-                    ? <button className="btn small" onClick={() => setIdCardBlocked(u, false)}>Aktivera ID</button>
-                    : <button className="btn danger small" onClick={() => setIdCardBlocked(u, true)}>Spärra ID</button>)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+      {(tab === 'customers' || tab === 'workers') && (
+        <AdminUserList role={tab === 'customers' ? 'customer' : 'worker'} users={users}
+          onStatus={setStatus} onIdCardBlocked={setIdCardBlocked}
+          onRequestCompletion={requestCompletion} showToast={showToast}
+          onSaved={() => load()} onChanged={() => load()} />
       )}
 
       {tab === 'live' && (

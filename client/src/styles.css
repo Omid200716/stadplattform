@@ -138,7 +138,6 @@ h2.page-title { font-size:30px; font-weight:800; margin-bottom:4px; }
 .price-row.total { border-top:1px solid var(--border); margin-top:8px; padding-top:12px; font-weight:800; font-size:17px; }
 .info-box { background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a5f; border-radius:16px; padding:16px 18px; font-size:14.5px; margin:16px 0; }
 .warn-box { background:#fffbeb; border:1px solid #fde68a; color:#713f12; border-radius:16px; padding:16px 18px; font-size:14.5px; margin:16px 0; }
-.demo-box { background:#fffbeb; border:1.5px dashed #f59e0b; border-radius:16px; padding:14px 16px; font-size:13.5px; margin-top:18px; line-height:1.7; }
 .error { background:#fee2e2; color:#991b1b; padding:12px 15px; border-radius:12px; margin:14px 0; font-size:14.5px; }
 .success { background:#dcfce7; color:#166534; padding:12px 15px; border-radius:12px; margin:14px 0; font-size:14.5px; }
 .empty { text-align:center; padding:44px 20px; color:var(--muted); }
@@ -425,7 +424,7 @@ main > * { animation:fadeUp .45s ease both; }
 html, body { max-width:100%; overflow-x:clip; }
 #root { max-width:100%; overflow-x:clip; }
 img, svg, video, canvas { max-width:100%; }
-.card, .price-box, .info-box, .warn-box, .demo-box, .live-tracker, .verify-box,
+.card, .price-box, .info-box, .warn-box, .live-tracker, .verify-box,
 .booking, .chat-bubble, .app-message, .notif { overflow-wrap:anywhere; }
 main div[style] { min-width:0 !important; }
 .table-wrap { max-width:100%; -webkit-overflow-scrolling:touch; }
@@ -481,4 +480,82 @@ main div[style] { min-width:0 !important; }
   .toast { width:calc(100vw - 28px); max-width:calc(100vw - 28px); text-align:center; bottom:16px; }
   footer.foot .inner { padding:22px 16px; }
   th, td { padding:10px 12px; font-size:13.5px; }
+}
+
+/* ---------- admin: separata kund-/arbetarlistor ---------- */
+.stat-link { width:100%; text-align:left; font:inherit; cursor:pointer; }
+.stat-link:hover { border-color:var(--teal); }
+.admin-user-section { min-width:0; }
+.admin-list-head { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; flex-wrap:wrap; }
+.admin-list-head h3 { margin-bottom:4px; }
+.admin-filters { display:grid; grid-template-columns:minmax(220px,2fr) repeat(4,minmax(130px,1fr)); gap:12px; margin:18px 0; }
+.admin-filters label { margin-top:0; }
+.admin-user-card { margin-top:14px; padding:18px; }
+.admin-user-main { display:flex; align-items:flex-start; gap:14px; min-width:0; }
+.admin-user-identity { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+.admin-user-identity h4 { margin-bottom:4px; }
+.admin-user-badges { display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex:none; }
+.admin-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+.admin-edit-form { margin-top:18px; padding-top:18px; border-top:1px solid var(--border-soft); }
+.admin-edit-form h4 { margin-bottom:8px; }
+.admin-available { margin-top:14px; }
+@media (max-width:900px){
+  .admin-filters { grid-template-columns:1fr 1fr; }
+  .admin-search { grid-column:1 / -1; }
+}
+@media (max-width:640px){
+  .admin-filters { grid-template-columns:1fr; gap:10px; }
+  .admin-user-card { padding:15px; }
+  .admin-user-main { flex-wrap:wrap; }
+  .admin-user-badges { flex-direction:row; flex-wrap:wrap; align-items:flex-start; width:100%; }
+  .admin-actions .btn { flex:1 1 calc(50% - 8px); min-height:44px; }
+}
+
+/* ---------- mobil bottenmeny (appkänsla) ---------- */
+.mobile-bottom-nav { display:none; }
+@media (max-width:760px){
+  body { padding-bottom:calc(72px + env(safe-area-inset-bottom)); }
+  main { padding-bottom:36px; }
+  footer.foot { margin-bottom:0; }
+  /* Toppmenyn blir lugnare på mobil: logotyp + notiser/konto kvar,
+     huvudvalen ligger i bottenmenyn. */
+  .top nav .nav-link { display:none; }
+  .top-user-name { display:none; }
+  .top-inner { justify-content:space-between; }
+  .top nav { margin-left:auto; }
+  .mobile-bottom-nav {
+    position:fixed; left:0; right:0; bottom:0; z-index:900;
+    display:grid; grid-template-columns:repeat(5,minmax(0,1fr));
+    padding:6px 6px calc(6px + env(safe-area-inset-bottom));
+    background:rgba(255,255,255,.96); border-top:1px solid var(--border-soft);
+    box-shadow:0 -8px 28px rgba(15,23,42,.12); backdrop-filter:blur(14px);
+  }
+  .mobile-bottom-nav button {
+    min-height:58px; min-width:0; padding:6px 2px 4px; border:0; border-radius:16px;
+    background:transparent; color:var(--muted); font:inherit; font-size:11.5px; font-weight:700;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .mobile-bottom-nav button.active { background:var(--teal-soft); color:var(--teal-dark); }
+  .mobile-bottom-nav button:active { transform:scale(.97); }
+  .mobile-nav-icon { position:relative; font-size:22px; line-height:1; }
+  .mobile-nav-badge {
+    position:absolute; top:-7px; right:-14px; min-width:18px; height:18px; padding:0 5px;
+    border-radius:999px; background:#dc2626; color:#fff; font-size:11px; font-weight:800;
+    display:inline-flex; align-items:center; justify-content:center;
+  }
+  .toast { bottom:calc(86px + env(safe-area-inset-bottom)); z-index:1000; }
+  .notif-panel { z-index:950; max-height:calc(100dvh - 170px); overflow-y:auto; }
+}
+.admin-list-head-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.admin-create-form { margin:0 0 18px; padding:18px; }
+.admin-create-form h4 { margin-bottom:6px; }
+.admin-modal-backdrop { position:fixed; inset:0; z-index:120; background:rgba(8,20,35,.58); display:flex; align-items:flex-start; justify-content:center; padding:24px 16px calc(96px + env(safe-area-inset-bottom)); overflow-y:auto; }
+.admin-delete-modal { width:min(520px,100%); max-height:calc(100dvh - 130px); overflow-y:auto; padding:20px; margin:auto 0; }
+.admin-delete-modal h4 { margin-bottom:8px; }
+@media (max-width:640px) {
+  .admin-list-head-actions { width:100%; justify-content:space-between; }
+  .admin-create-form { padding:15px; }
+  .admin-modal-backdrop { padding:14px 10px calc(92px + env(safe-area-inset-bottom)); }
+  .admin-delete-modal { padding:16px; }
 }
