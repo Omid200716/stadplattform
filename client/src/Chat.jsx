@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { api, apiUpload, getToken, initials } from './api.js';
+import Icon from './Icon.jsx';
 
 /* Chatt + röstsamtal mellan kund och accepterad arbetare, kopplade till
    bokningen. Öppnas efter accept/betalning, stängs efter avslutat arbete
@@ -41,7 +42,7 @@ function ChatImage({ url }) {
   }, [url]);
   return src
     ? <img className="chat-image" src={src} alt="Bild i chatten" />
-    : <span className="muted small-text">📷 Bild…</span>;
+    : <span className="muted small-text"> Bild…</span>;
 }
 
 export default function BookingChat({ b, user, showToast }) {
@@ -216,7 +217,7 @@ export default function BookingChat({ b, user, showToast }) {
       setText(''); setImage(null);
       if (fileRef.current) fileRef.current.value = '';
       await load();
-    } catch (err) { showToast('⚠️ ' + err.message); }
+    } catch (err) { showToast( err.message); }
     setBusy(false);
   };
 
@@ -227,7 +228,7 @@ export default function BookingChat({ b, user, showToast }) {
       if (msg) showToast(msg);
       await load();
       return res;
-    } catch (err) { showToast('⚠️ ' + err.message); return null; }
+    } catch (err) { showToast( err.message); return null; }
     finally { setBusy(false); }
   };
 
@@ -237,7 +238,7 @@ export default function BookingChat({ b, user, showToast }) {
     try {
       if (!canWebRtc) {
         await api(`/api/bookings/${b.id}/chat/call`, { method: 'POST', body: { mode: 'test' } });
-        showToast('🧪 Testläge: WebRTC/mikrofon saknas, samtalet simuleras');
+        showToast('Testläge: WebRTC/mikrofon saknas, samtalet simuleras');
         await load();
         return;
       }
@@ -249,16 +250,16 @@ export default function BookingChat({ b, user, showToast }) {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         sendSignal(res.call.id, 'offer', pc.localDescription.toJSON());
-        showToast('📞 Ringer i appen (inga nummer visas)…');
+        showToast('Ringer i appen (inga nummer visas)…');
       } catch {
         cleanupPeer();
         await api(`/api/bookings/${b.id}/chat/call/${res.call.id}/end`,
           { method: 'POST', body: {} }).catch(() => {});
         await api(`/api/bookings/${b.id}/chat/call`, { method: 'POST', body: { mode: 'test' } });
-        showToast('🧪 Mikrofonen nekades – samtalet körs i testläge i stället');
+        showToast('Mikrofonen nekades – samtalet körs i testläge i stället');
         await load();
       }
-    } catch (err) { showToast('⚠️ ' + err.message); }
+    } catch (err) { showToast( err.message); }
     setBusy(false);
   };
 
@@ -285,7 +286,7 @@ export default function BookingChat({ b, user, showToast }) {
       await load();
     } catch (err) {
       cleanupPeer();
-      showToast('⚠️ Kunde inte svara: ' + err.message + ' – kontrollera mikrofonbehörigheten.');
+      showToast('Kunde inte svara: ' + err.message + ' – kontrollera mikrofonbehörigheten.');
     }
     setBusy(false);
   };
@@ -294,13 +295,13 @@ export default function BookingChat({ b, user, showToast }) {
     if (!call) return;
     const callId = call.id;
     cleanupPeer();
-    await callAction(`call/${callId}/end`, {}, '📞 Samtalet avslutat');
+    await callAction(`call/${callId}/end`, {}, 'Samtalet avslutat');
   };
   const declineCall = async () => {
     if (!call) return;
     const callId = call.id;
     cleanupPeer();
-    await callAction(`call/${callId}/decline`, {}, '📞 Samtalet avvisat');
+    await callAction(`call/${callId}/decline`, {}, 'Samtalet avvisat');
   };
   const toggleMute = () => {
     const track = localStreamRef.current?.getAudioTracks?.()[0];
@@ -313,7 +314,7 @@ export default function BookingChat({ b, user, showToast }) {
     // Admin utan tvist / bokning utan motpart: visa bara förklaringen.
     return (
       <div className="booking-chat">
-        <strong>💬 Chatt med {otherName}</strong>
+        <strong><Icon name="message" size={17} /> Chatt med {otherName}</strong>
         <p className="muted small-text">{error}</p>
       </div>
     );
@@ -327,13 +328,13 @@ export default function BookingChat({ b, user, showToast }) {
   return (
     <div className="booking-chat">
       <div className="chat-head">
-        <strong>💬 Chatt med {otherName}
+        <strong><Icon name="message" size={17} /> Chatt med {otherName}
           {data?.other?.worker_code ? ` (${data.other.worker_code})` : ''}
           {b.chat_unread > 0 && <span className="badge disputed"> {b.chat_unread} olästa</span>}
         </strong>
         {!isAdmin && chat.open && !call && (
           <button className="btn small" disabled={busy} onClick={startCall}>
-            📞 Ring {otherName.split(' ')[0]} i appen
+            <Icon name="phone" size={16} /> Ring {otherName.split(' ')[0]} i appen
           </button>
         )}
       </div>
@@ -342,12 +343,12 @@ export default function BookingChat({ b, user, showToast }) {
           ? 'Admin-vy vid tvist: du kan läsa chatten men inte skriva i den.'
           : 'Skriv, skicka bilder och ring här i appen. Telefonnummer, e-post och länkar stoppas – privata nummer visas aldrig.'}
         {voice.test_mode
-          ? ' Samtal körs i testläge (simulerad samtalsskärm).'
+          ? 'Samtal körs i testläge (simulerad samtalsskärm).'
           : canWebRtc
-            ? ' Samtalet går genom appen (WebRTC), inte via telefonnätet.'
-            : ' Din webbläsare saknar WebRTC/mikrofon – samtal körs i testläge.'}
+            ? 'Samtalet går genom appen (WebRTC), inte via telefonnätet.'
+            : 'Din webbläsare saknar WebRTC/mikrofon – samtal körs i testläge.'}
       </p>
-      {!chat.open && <p className="warn-box">🔒 {chat.reason}</p>}
+      {!chat.open && <p className="warn-box">{chat.reason}</p>}
       {chat.open && chat.closes_at && (
         <p className="muted small-text">Chatten stängs {fmtTime(chat.closes_at)} (efter reklamationsfönstret).</p>
       )}
@@ -360,33 +361,33 @@ export default function BookingChat({ b, user, showToast }) {
           <div className="call-avatar">{initials(otherName)}</div>
           <strong>{otherName}</strong>
           <span className="muted">
-            {incoming && '📞 Ringer dig i Dclean…'}
-            {outgoing && '📞 Ringer… (samtal i appen, inga nummer)'}
-            {call.status === 'answered' && `🟢 Samtal pågår · ${fmtCallDuration(callSeconds)}`}
+            {incoming && 'Ringer dig i Dclean…'}
+            {outgoing && 'Ringer… (samtal i appen, inga nummer)'}
+            {call.status === 'answered' && `Samtal pågår · ${fmtCallDuration(callSeconds)}`}
             {call.provider === 'webrtc' && call.status === 'answered' && connState === 'connecting' && ' · kopplar upp ljud…'}
             {call.provider === 'webrtc' && connState === 'connected' && ' · ljud anslutet'}
-            {call.provider === 'webrtc' && connState === 'failed' && ' · ⚠️ ljudet kopplades inte – kontrollera nätverket eller skriv i chatten'}
+            {call.provider === 'webrtc' && connState === 'failed' && ' ·  ljudet kopplades inte – kontrollera nätverket eller skriv i chatten'}
             {call.test_mode && ' · testläge'}
           </span>
           <div className="call-actions">
             {incoming && (<>
-              <button className="btn small" disabled={busy} onClick={answerCall}>✅ Svara</button>
-              <button className="btn ghost small" disabled={busy} onClick={declineCall}>❌ Avvisa</button>
+              <button className="btn small" disabled={busy} onClick={answerCall}><Icon name="phone" size={15} /> Svara</button>
+              <button className="btn ghost small" disabled={busy} onClick={declineCall}><Icon name="x" size={15} /> Avvisa</button>
             </>)}
             {outgoing && call.test_mode && (
               <button className="btn ghost small" disabled={busy}
                 onClick={() => callAction(`call/${call.id}/answer`, { simulate: true },
-                  '🧪 Testläge: motparten svarade (simulerat)')}>
-                🧪 Simulera svar (test)
+                  'Testläge: motparten svarade (simulerat)')}>
+                 Simulera svar (test)
               </button>
             )}
             {call.status === 'answered' && call.provider === 'webrtc' && (
               <button className="btn ghost small" disabled={busy} onClick={toggleMute}>
-                {muted ? '🔊 Sätt på mikrofon' : '🔇 Stäng av mikrofon'}
+                <Icon name={muted ? 'mic' : 'micOff'} size={15} /> {muted ? 'Sätt på mikrofon' : 'Stäng av mikrofon'}
               </button>
             )}
             <button className="btn small call-end" disabled={busy} onClick={endCall}>
-              📵 Lägg på
+              <Icon name="phone" size={15} /> Lägg på
             </button>
           </div>
         </div>
@@ -394,7 +395,7 @@ export default function BookingChat({ b, user, showToast }) {
 
       <div className="chat-messages" ref={scrollRef}>
         {messages.length === 0
-          ? <p className="muted small-text">Inga meddelanden ännu.{chat.open && !isAdmin ? ' Säg hej eller fråga om portkod, parkering eller husdjur.' : ''}</p>
+          ? <p className="muted small-text">Inga meddelanden ännu.{chat.open && !isAdmin ? 'Säg hej eller fråga om portkod, parkering eller husdjur.' : ''}</p>
           : messages.map(m => (
             <div key={m.id} className={'chat-bubble' + (m.sender_id === user.id ? ' mine' : '')}>
               <strong>{m.sender_id === user.id ? 'Du' : m.sender_name}</strong>
@@ -411,14 +412,14 @@ export default function BookingChat({ b, user, showToast }) {
             placeholder="Skriv meddelande… (inga telefonnummer/e-post/länkar)"
             onKeyDown={e => { if (e.key === 'Enter') send(); }} />
           <label className="btn ghost small chat-attach">
-            📷{image ? ' ✓' : ''}
+            <Icon name="camera" size={18} />{image ? <Icon name="check" size={14} /> : null}
             <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" hidden
               onChange={e => setImage(e.target.files?.[0] || null)} />
           </label>
           <button className="btn small" disabled={busy || (!text.trim() && !image)} onClick={send}>
             Skicka
           </button>
-          {image && <span className="muted small-text">📷 {image.name}</span>}
+          {image && <span className="muted small-text"> {image.name}</span>}
         </div>
       )}
       {(data?.calls || []).length > 0 && (

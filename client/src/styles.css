@@ -559,3 +559,21 @@ main div[style] { min-width:0 !important; }
   .admin-modal-backdrop { padding:14px 10px calc(92px + env(safe-area-inset-bottom)); }
   .admin-delete-modal { padding:16px; }
 }
+
+/* ---------- classic line icons (no emoji UI) ---------- */
+.dc-icon { flex:none; vertical-align:-3px; color:inherit; }
+.btn .dc-icon, .tabs button .dc-icon, .chip .dc-icon { vertical-align:-3px; }
+.service-icon { color:#1d4ed8; background:#eff6ff; font-size:0; }
+.empty .big { color:#64748b; line-height:0; }
+.bell { color:#334155; display:inline-grid; place-items:center; }
+.heart { color:#64748b; } .heart.on { color:#1d4ed8; border-color:#bfdbfe; background:#eff6ff; }
+.rating-line .star { color:#334155; display:inline-flex; vertical-align:-2px; }
+.level-badge { display:inline-flex; align-items:center; gap:4px; }
+.verified-badge { display:inline-flex; color:#1d4ed8; vertical-align:-2px; }
+.mobile-nav-icon { display:grid; place-items:center; color:#64748b; line-height:0; }
+.mobile-bottom-nav button.active .mobile-nav-icon { color:#1d4ed8; }
+.live-step-icon { display:grid; place-items:center; color:#64748b; }
+.live-steps li.current .live-step-icon, .live-steps li.done .live-step-icon { color:#1d4ed8; }
+.chat-attach { display:inline-flex; align-items:center; gap:3px; color:#334155; }
+.level-card-icon { color:#1d4ed8; line-height:0; }
+.map-pin .dc-icon { vertical-align:-3px; }
