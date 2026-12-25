@@ -2047,8 +2047,9 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
           : 'Enkelt att börja som kund: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS, och kompletterar adress och betalning efter inloggning (steg 2).'}
       </p>
       {mode === 'login' ? (<>
+        {/* One BankID button for login: the identity itself finds the
+            existing account, whether it is a customer or a worker. */}
         <BankIdAuth role="customer" purpose="login" onAuthed={onAuthed} showToast={showToast} />
-        <BankIdAuth role="worker" purpose="login" onAuthed={onAuthed} showToast={showToast} />
         <div className="auth-divider"><span>eller med e-post</span></div>
       </>) : (<>
         <BankIdAuth role={registerRole} purpose="register" onAuthed={onAuthed} showToast={showToast} />
