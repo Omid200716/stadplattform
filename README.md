@@ -1048,3 +1048,42 @@ stadplattform/
   rensar bara sparad token vid 401 (inte vid nätverksfel), så sessionen
   överlever omladdning och e-postverifieringen fungerar efter registrering
   och inloggning.
+
+
+## BankID som huvudväg, 18-årsgräns och trygghet (2026-12-25)
+
+- **Fortsätt med Mobilt BankID** separat för kund och arbetare på
+  inloggning/registrering (testläge: simulerad identitet med testnamn,
+  testfödelsedatum och testidentitet). E-postinloggning finns kvar som
+  reserv. BankID ger namn + ålder, **inte adress** – adressen bekräftas
+  på karta och platsen sparas samtidigt.
+- **18-årsgräns på servern** för både bokning och arbete; under 18
+  blockeras (`UNDER_18`), overifierad ålder kräver BankID
+  (`AGE_VERIFICATION_REQUIRED`). Befintliga undantagna konton låses inte ute.
+- **Ett konto per person**: personnummer lagras aldrig, endast en
+  HMAC-hash av leverantörens identitetsnyckel (`identity_hash`, unikt
+  index) + födelsedatum för ålderskontroll. Dubblett blockeras
+  (`IDENTITY_ALREADY_REGISTERED`).
+- Riktig koppling kräver företag + avtal med BankID-leverantör
+  (Criipto/Signicat): sätt `BANKID_PROVIDER`, `BANKID_API_URL`,
+  `BANKID_CLIENT_ID/SECRET`, `BANKID_IDENTITY_SECRET` och
+  `BANKID_TEST_MODE=0` (se `server/.env.example`). Simuleringen stängs
+  då av; identiteten ska hämtas från leverantörens svar.
+- **Automatisk riskgranskning** i admin: ålder, dubblettidentitet,
+  saknade uppgifter, kontaktvarningar och historik (bokningar,
+  reklamationer, SOS) i ansökan + `GET /api/admin/risk-review`.
+- **Trygghetsgaranti**: UI på startsidan, i villkoren och i
+  reklamationsflödet; 48h, fryst utbetalning, admin beslutar om
+  omstädning/prisavdrag/full utbetalning (`guarantee_outcome`).
+- **SOS-knapp** för arbetare under uppdrag: larmar admin direkt
+  (live-vyn), pausar jobbet, kunden får lugnt besked. Ersätter inte 112.
+- **Smart ruttplanering** i adminplaneringen + `GET /api/admin/route-plan`:
+  dagordning per arbetare, avstånd/restid mellan stopp, åk-senast-tid,
+  tight-schema-varningar och föreslagen närmaste-ordning.
+- **Automatiska påminnelser** 24h och 2h före bokning till kund och
+  arbetare med tid, adress och materialchecklista (notiser i appen,
+  `booking_reminders` hindrar dubbletter; körs varje minut).
+- **Kvalitet**: före/efter-bilder med samtycke, kvalitetsstatus på
+  bokningen och adminlarm vid reklamation med bildantal.
+- **Tillgänglighet**: A+-knapp för större text/knappar (sparas),
+  hjälpknapp (?) med tydlig hjälp på svenska/engelska, SV|EN som förut.
