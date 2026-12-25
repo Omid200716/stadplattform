@@ -1087,3 +1087,14 @@ stadplattform/
   bokningen och adminlarm vid reklamation med bildantal.
 - **Tillgänglighet**: A+-knapp för större text/knappar (sparas),
   hjälpknapp (?) med tydlig hjälp på svenska/engelska, SV|EN som förut.
+
+## Admin Live-karta
+
+Admin har en egen flik **Live-karta** som visar alla godkända arbetare på en
+karta med automatisk uppdatering var 15:e sekund. Filter: aktiva live, lediga,
+på uppdrag, gamla, av och alla. Nålar/kort visar foto/initialer, namn, status
+(ledig/på väg/på uppdrag/paus/SOS/gammal/av), stad, senast sedd och aktuellt
+uppdrag; klick fokuserar arbetaren. Exakt position visas endast för admin och
+endast för arbetare som aktivt godkänt live-delning (`GET /api/admin/workers/live`).
+Google Maps JS används om `VITE_GOOGLE_MAPS_API_KEY` finns, annars
+OpenStreetMap/inbyggd karta tydligt markerad i gränssnittet.
