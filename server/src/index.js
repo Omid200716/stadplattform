@@ -22,7 +22,7 @@ const { distanceKm, distanceBetween, approxCoord, fallbackGeocode, nearestCity, 
   normalizeSuppliesMode, normalizeSuppliesChoice, suppliesCompatible, suppliesChecklist, suppliesInfo,
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
-  ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit,
+  ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit, visibilityScore, estimatedTaxPct, paymentBreakdown,
   SUPPORT_CATEGORIES, supportAssistantAnswer } = require('./logic');
 const { smsProvider, smsTestMode, smsCodeTtlSeconds, smsMaxAttempts,
   smsResendCooldownSeconds, normalizeSwedishMobile, isValidSwedishMobile,
@@ -2410,6 +2410,43 @@ app.get('/api/services', (req, res) => {
 });
 // Arbetarkatalog : profiler med betyg, pris, avstånd och badges.
 // Kontaktuppgifter (e-post/telefon/exakt adress) visas aldrig publikt.
+
+function parseDbDate(v) {
+  if (!v) return null;
+  const d = new Date(String(v).includes('T') ? v : String(v).replace(' ', 'T') + 'Z');
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+function workerVisibilityMetrics(w) {
+  const rows = db.prepare(`SELECT status, cancelled_by, dispute_status, created_at, accepted_at
+    FROM bookings WHERE worker_id=?`).all(w.id);
+  const completed = rows.filter(r => ['completed', 'reviewed'].includes(r.status)).length;
+  const workerCancellations = rows.filter(r => r.status === 'cancelled' && r.cancelled_by === w.id).length;
+  const complaints = rows.filter(r => ['open', 'resolved'].includes(r.dispute_status)).length;
+  const denominator = completed + workerCancellations;
+  const reliability = denominator
+    ? Math.max(0, Math.min(1, 1 - (workerCancellations + complaints) / denominator)) : null;
+  const responses = rows.map(r => {
+    const a = parseDbDate(r.created_at), b = parseDbDate(r.accepted_at);
+    return a && b ? (b - a) / 60000 : null;
+  }).filter(v => v !== null && v >= 0 && v <= 60 * 24 * 30);
+  const created = parseDbDate(w.created_at);
+  return {
+    completed_jobs: completed,
+    worker_cancellations: workerCancellations,
+    complaints,
+    reliability_rate: reliability,
+    reliability_pct: reliability === null ? null : Math.round(reliability * 100),
+    avg_response_minutes: responses.length
+      ? Math.round(responses.reduce((a, b) => a + b, 0) / responses.length) : null,
+    account_age_days: created ? Math.max(0, Math.floor((Date.now() - created.getTime()) / 86400000)) : null,
+  };
+}
+function workerVisibility(w, context = {}) {
+  const metrics = workerVisibilityMetrics(w);
+  const level = workerLevel({ ...w, completed_jobs: metrics.completed_jobs });
+  const visibility = visibilityScore({ ...w, ...metrics, level }, context);
+  return { ...visibility, metrics, level };
+}
 function workerCard(w, customerPos, favoriteIds, calendarQuery = null) {
   const suggestion = suggestPrice(w);
   const from = typeof customerPos === 'string'? { postal_code: customerPos } : (customerPos || {});
@@ -2446,6 +2483,13 @@ function workerCard(w, customerPos, favoriteIds, calendarQuery = null) {
             return { start: win.start, end: win.end, source: win.source }; })() };
   }
   card.badges = badgesFor({ ...w, completed_jobs: card.completed_jobs });
+  const vis = workerVisibility(w, { distance_km: dist.km,
+    available: calendarQuery?.date ? card.availability_on_date?.available : Boolean(w.available) });
+  card.visibility = vis;
+  card.visibility_score = vis.score;
+  card.is_new_worker = vis.is_new;
+  card.reliability_pct = vis.metrics.reliability_pct;
+  card.avg_response_minutes = vis.metrics.avg_response_minutes;
   return card;
 }
 const workerSelect =`SELECT u.*,
@@ -2478,12 +2522,19 @@ app.get('/api/workers', (req, res) => {
     : workerAvailableOnDate(w, calendarQuery.date));
   const favs = favoriteIdsFor(req);
   let cards = rows.map(w => workerCard(w, customerPos, favs, calendarQuery));
-  // Guld syns först som standard; vid avstånd/pris styr kundens val,
-  // med nivån som skiljedomare vid lika värden.
-  if (sort === 'price') cards.sort((a, b) => a.hourly_rate - b.hourly_rate || b.level.rank - a.level.rank);
-  else if (sort === 'distance') cards.sort((a, b) =>
-    (a.distance_km ?? 9999) - (b.distance_km ?? 9999) || b.level.rank - a.level.rank || b.rating_avg - a.rating_avg);
-  else cards.sort((a, b) => b.level.rank - a.level.rank || b.rating_avg - a.rating_avg || b.rating_count - a.rating_count);
+  // Rekommenderad = rättvis synlighetspoäng (feedback, jobb, pålitlighet,
+  // svarstid, nivå, avstånd, tillgänglighet + nybörjarrotation).
+  // Kunden kan alltid välja billigast, bäst betyg eller närmast i stället.
+  if (sort === 'price' || sort === 'cheapest') cards.sort((a, b) =>
+    a.hourly_rate - b.hourly_rate || b.visibility_score - a.visibility_score);
+  else if (sort === 'distance' || sort === 'nearest') cards.sort((a, b) =>
+    (a.distance_km ?? 9999) - (b.distance_km ?? 9999) || b.visibility_score - a.visibility_score);
+  else if (sort === 'rating' || sort === 'best_rated') cards.sort((a, b) =>
+    b.visibility.bayesian_rating - a.visibility.bayesian_rating ||
+    b.rating_count - a.rating_count || b.visibility_score - a.visibility_score);
+  else cards.sort((a, b) => b.visibility_score - a.visibility_score ||
+    (a.distance_km ?? 9999) - (b.distance_km ?? 9999) || a.hourly_rate - b.hourly_rate);
+  cards.forEach((c, i) => { c.visibility_rank = i + 1; });
   res.json(cards);
 });
 app.get('/api/workers/:id', (req, res) => {
@@ -3061,7 +3112,7 @@ app.post('/api/bookings/:id/accept', auth, requireRole('worker'), requireAdult('
   if (pending && !suppliesCompatible(req.user, normalizeSuppliesChoice(pending.supplies_choice)))
     return res.status(409).json({ error: 'Uppdragets materialval passar inte din profil (egna medel/kundens). Uppdatera materialvalet i profilen om du vill ta sådana uppdrag.',
       code: 'SUPPLIES_INCOMPATIBLE', worker_supplies: suppliesInfo(req.user) });
-  const result = db.prepare(`UPDATE bookings SET worker_id=?, status= 'accepted'
+  const result = db.prepare(`UPDATE bookings SET worker_id=?, status= 'accepted', accepted_at=datetime('now')
     WHERE id=? AND status= 'pending'AND worker_id IS NULL
     AND (mode= 'auto'OR requested_worker_id=?)`).run(req.user.id, req.params.id, req.user.id);
   if (result.changes === 0) return res.status(409).json({ error: 'Uppdraget är redan taget av en annan arbetare'});
@@ -4751,66 +4802,25 @@ app.get('/api/worker/price-suggestion', auth, requireRole('worker'), (req, res) 
   res.json({ ...suggestPrice(req.user), current_rate: req.user.hourly_rate || null });
 });
 app.get('/api/worker/income', auth, requireRole('worker'), (req, res) => {
-  processDueConfirmations();
-  const rows = db.prepare(`SELECT b.id, b.date, b.price, b.commission_amount,
-      CASE WHEN b.status= 'cancelled'THEN b.cancellation_worker_amount
-           ELSE COALESCE(p.worker_amount, b.worker_amount) END AS worker_amount, b.status,
-      b.confirmation_deadline, b.dispute_status, b.tip_amount, b.cancellation_fee,
-      b.cancellation_worker_amount,
-      s.name service_name, p.payout_status, p.payout_date, p.refund_amount
-    FROM bookings b JOIN services s ON s.id=b.service_id
-    LEFT JOIN payments p ON p.id=(SELECT MIN(p2.id) FROM payments p2 WHERE p2.booking_id=b.id)
-    WHERE b.worker_id=? AND (b.status IN ('completed', 'reviewed')
-      OR (b.status= 'cancelled'AND b.cancellation_worker_amount>0)) ORDER BY b.id DESC`).all(req.user.id);
-  const tipRows = db.prepare(`SELECT t.*, p.payout_status, p.payout_date FROM tips t
-    LEFT JOIN payments p ON p.id=t.payment_id WHERE t.worker_id=? ORDER BY t.id DESC`).all(req.user.id);
-  const tipsReleased = tipRows.filter(t => t.payout_status === 'released')
-    .reduce((sum, t) => sum + t.amount, 0);
-  const tipsPaid = tipRows.filter(t => t.payout_status === 'paid')
-    .reduce((sum, t) => sum + t.amount, 0);
-  const tipsTotal = tipRows.reduce((sum, t) => sum + t.amount, 0);
-  const completedJobs = db.prepare(
-    "SELECT COUNT(*) c FROM bookings WHERE worker_id=? AND status IN ('completed', 'reviewed')")
-    .get(req.user.id).c;
-  const today = new Date().toISOString().slice(0, 10);
-  const sum = (list) => list.reduce((s, r) => s + r.worker_amount, 0);
-  // Tillgängligt saldo: släppt och utbetalningsdatum passerat (eller redan utbetalt räknas separat)
-  const available = rows.filter(r => r.payout_status === 'released'&& r.payout_date && r.payout_date <= today);
-  const awaiting = rows.filter(r => r.payout_status === 'awaiting_confirmation');
-  const frozen = rows.filter(r => r.payout_status === 'disputed');
-  const pending = [...awaiting, ...frozen,
-    ...rows.filter(r => r.payout_status === 'released'&& (!r.payout_date || r.payout_date > today))];
-  const paid = rows.filter(r => r.payout_status === 'paid');
-  // Bokade men ej slutförda jobb = kommande intäkt
-  const upcomingJobs = db.prepare(`SELECT COALESCE(SUM(worker_amount),0) c FROM bookings
-    WHERE worker_id=? AND status IN ('accepted', 'in_progress')`).get(req.user.id).c;
+  const summary = earningsSummary(req.user.id, workerTaxPct(req));
   const reviews = db.prepare(`SELECT r.*, c.name customer_name FROM reviews r JOIN users c ON c.id=r.customer_id
     WHERE r.worker_id=? ORDER BY r.id DESC`).all(req.user.id);
   res.json({
-    level: workerLevel({ ...req.user, completed_jobs: completedJobs }),
-    completed_jobs: completedJobs,
-    tips_total: tipsTotal, tips_released: tipsReleased, tips_paid: tipsPaid, tips: tipRows,
-    cancellation_compensation_total: rows
-      .filter(r => r.status === 'cancelled')
-      .reduce((sum, r) => sum + (r.cancellation_worker_amount || 0), 0),
-    balance_available: sum(available) + tipsReleased,
-    balance_pending: sum(pending),
-    balance_awaiting_confirmation: sum(awaiting),
-    balance_frozen_dispute: sum(frozen),
-    total_earned: sum(rows) + tipsTotal,
-    total_paid_out: sum(paid) + tipsPaid,
-    upcoming_jobs_amount: upcomingJobs,
-    upcoming_payouts: pending.map(r => ({ booking_id: r.id, amount: r.worker_amount, payout_date: r.payout_date,
-      status: r.payout_status, confirmation_deadline: r.confirmation_deadline })),
+    ...summary,
+    level: workerLevel({ ...req.user, completed_jobs: summary.completed_jobs }),
+    visibility: workerVisibility(req.user, { available: Boolean(req.user.available) }),
     bank_masked: maskBank(req.user),
     swish_masked: maskSwish(req.user.swish_number),
     has_swish: Boolean(req.user.swish_number),
     bankid_verified: Boolean(req.user.bankid_verified),
     has_bank: Boolean(maskBank(req.user)),
-    payout_mode: 'test', // riktiga banköverföringar kräver bank-/Stripeavtal
-    total: sum(rows) + tipsTotal, // bakåtkompatibilitet
-    bookings: rows, reviews,
+    payout_mode: 'test',
+    total: summary.total_earned,
+    reviews,
   });
+});
+app.get('/api/worker/visibility', auth, requireRole('worker'), (req, res) => {
+  res.json({ visibility: workerVisibility(req.user, { available: Boolean(req.user.available) }) });
 });
 
 const uploadDir = path.join(__dirname, '..', 'uploads');
@@ -5010,20 +5020,29 @@ app.get('/api/me/live-location/reminder', auth, requireRole('worker'), (req, res
 });
 
 
+function workerTaxPct(req) {
+  const q = req?.query?.tax_pct;
+  return estimatedTaxPct(q !== undefined ? q : (process.env.WORKER_ESTIMATED_TAX_PCT ?? 30));
+}
 // ---------- Saldo/intäkter (delas av support, admin-detalj) ----------
 // Samma definitioner som GET /api/worker/income: tillgängligt saldo är
 // släppta betalningar vars utbetalningsdatum passerat (+ släppt dricks),
 // väntande är kundbekräftelse (48h), fryst reklamation och släppt med
 // framtida utbetalningsdatum.
-function earningsSummary(userId) {
+function earningsSummary(userId, taxPct = estimatedTaxPct(process.env.WORKER_ESTIMATED_TAX_PCT ?? 30)) {
   processDueConfirmations();
-  const rows = db.prepare(`SELECT b.id, b.date, b.price, b.commission_amount,
+  const pct = estimatedTaxPct(taxPct);
+  const rows = db.prepare(`SELECT b.id, b.date, b.time, b.hours, b.price, b.commission_amount,
+      b.supplies_fee,
       CASE WHEN b.status='cancelled' THEN b.cancellation_worker_amount
            ELSE COALESCE(p.worker_amount, b.worker_amount) END AS worker_amount,
       b.status, b.confirmation_deadline, b.dispute_status, b.tip_amount,
-      b.cancellation_fee, b.cancellation_worker_amount,
-      s.name service_name, p.payout_status, p.payout_date, p.refund_amount
+      b.cancellation_fee, b.cancellation_worker_amount, b.completed_at,
+      s.name service_name, c.name customer_name,
+      p.amount payment_amount, p.supplies_fee payment_supplies_fee,
+      p.payout_status, p.payout_date, p.refund_amount, p.paid_at, p.released_at
     FROM bookings b JOIN services s ON s.id=b.service_id
+    JOIN users c ON c.id=b.customer_id
     LEFT JOIN payments p ON p.id=(SELECT MIN(p2.id) FROM payments p2 WHERE p2.booking_id=b.id)
     WHERE b.worker_id=? AND (b.status IN ('completed','reviewed')
       OR (b.status='cancelled' AND b.cancellation_worker_amount>0))
@@ -5039,31 +5058,77 @@ function earningsSummary(userId) {
     "SELECT COUNT(*) c FROM bookings WHERE worker_id=? AND status IN ('completed','reviewed')")
     .get(userId).c;
   const today = new Date().toISOString().slice(0, 10);
-  const sum = (list) => list.reduce((s, r) => s + (Number(r.worker_amount) || 0), 0);
+  const sum = (list) => list.reduce((s2, r) => s2 + (Number(r.worker_amount) || 0), 0);
   const available = rows.filter(r => r.payout_status === 'released' && r.payout_date && r.payout_date <= today);
   const awaiting = rows.filter(r => r.payout_status === 'awaiting_confirmation');
   const frozen = rows.filter(r => r.payout_status === 'disputed');
   const pending = [...awaiting, ...frozen,
     ...rows.filter(r => r.payout_status === 'released' && (!r.payout_date || r.payout_date > today))];
   const paid = rows.filter(r => r.payout_status === 'paid');
-  const upcomingJobsAmount = db.prepare(`SELECT COALESCE(SUM(worker_amount),0) c FROM bookings
-    WHERE worker_id=? AND status IN ('accepted','in_progress')`).get(userId).c;
+  const history = rows.map(r => {
+    const breakdown = paymentBreakdown({
+      ...r, customer_paid: r.payment_amount ?? r.price,
+      supplies_fee: r.payment_supplies_fee ?? r.supplies_fee,
+    }, pct);
+    const autoDate = r.confirmation_deadline ? String(r.confirmation_deadline).slice(0, 10)
+      : (r.payout_date || '');
+    return { ...r, breakdown, auto_payout_date: autoDate,
+      payout_status: r.payout_status || '', status_date: r.paid_at || r.released_at || autoDate || r.date };
+  });
+  const monthlyMap = new Map();
+  for (const h of history) {
+    const month = String(h.completed_at || h.date || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month)) continue;
+    const m = monthlyMap.get(month) || { month, jobs: 0, customer_paid: 0, work_price: 0,
+      material_amount: 0, service_fee: 0, refund_amount: 0, tip_amount: 0,
+      worker_gross: 0, worker_total_gross: 0, estimated_tax: 0, estimated_net: 0,
+      paid_out: 0, pending_amount: 0 };
+    m.jobs += 1;
+    for (const k of ['customer_paid','work_price','material_amount','service_fee','refund_amount',
+      'tip_amount','worker_gross','worker_total_gross','estimated_tax','estimated_net'])
+      m[k] += h.breakdown[k] || 0;
+    if (h.payout_status === 'paid') m.paid_out += h.breakdown.worker_total_gross;
+    else if (['awaiting_confirmation','disputed','released','held'].includes(h.payout_status))
+      m.pending_amount += h.breakdown.worker_total_gross;
+    monthlyMap.set(month, m);
+  }
+  const upcomingRows = db.prepare(`SELECT b.id, b.date, b.time, b.hours, b.price,
+      b.commission_amount, b.supplies_fee, b.worker_amount, b.status, b.tip_amount,
+      s.name service_name, c.name customer_name
+    FROM bookings b JOIN services s ON s.id=b.service_id JOIN users c ON c.id=b.customer_id
+    WHERE b.worker_id=? AND b.status IN ('accepted','in_progress')
+    ORDER BY b.date, b.time`).all(userId);
+  const upcomingJobs = upcomingRows.map(r => ({ ...r,
+    breakdown: paymentBreakdown({ ...r, tip_amount: 0 }, pct) }));
+  const totalGross = sum(rows) + tipsTotal;
+  const totalTax = Math.round(totalGross * pct / 100);
   return {
     completed_jobs: completedJobs,
     balance_available: sum(available) + tipsReleased,
     balance_pending: sum(pending),
     balance_awaiting_confirmation: sum(awaiting),
     balance_frozen_dispute: sum(frozen),
-    total_earned: sum(rows) + tipsTotal,
+    total_earned: totalGross,
     total_paid_out: sum(paid) + tipsPaid,
-    upcoming_jobs_amount: upcomingJobsAmount,
-    tips_total: tipsTotal, tips_released: tipsReleased, tips_paid: tipsPaid,
+    upcoming_jobs_amount: upcomingJobs.reduce((a, r) => a + (Number(r.worker_amount) || 0), 0),
+    upcoming_jobs: upcomingJobs,
+    tips_total: tipsTotal, tips_released: tipsReleased, tips_paid: tipsPaid, tips: tipRows,
     cancellation_compensation_total: rows.filter(r => r.status === 'cancelled')
-      .reduce((s, r) => s + (r.cancellation_worker_amount || 0), 0),
-    upcoming_payouts: pending.map(r => ({ booking_id: r.id, amount: r.worker_amount,
-      payout_date: r.payout_date, status: r.payout_status,
-      confirmation_deadline: r.confirmation_deadline })),
-    bookings: rows,
+      .reduce((s2, r) => s2 + (r.cancellation_worker_amount || 0), 0),
+    estimated_tax_pct: pct, estimated_tax_total: totalTax,
+    estimated_net_total: totalGross - totalTax,
+    tax_is_estimate: true, tax_deducted: false,
+    tax_note: 'Skatten är en uppskattning för din egen planering och dras inte av Dclean.',
+    upcoming_payouts: pending.map(r => {
+      const h = history.find(x => x.id === r.id);
+      return { booking_id: r.id, amount: r.worker_amount, payout_date: r.payout_date,
+        auto_payout_date: h?.auto_payout_date || r.payout_date || '',
+        status: r.payout_status, confirmation_deadline: r.confirmation_deadline,
+        breakdown: h?.breakdown || null };
+    }),
+    monthly_summary: [...monthlyMap.values()].sort((a, b) => b.month.localeCompare(a.month)),
+    history,
+    bookings: history,
   };
 }
 function customerSpendingSummary(userId) {
@@ -6130,6 +6195,7 @@ app.get('/api/admin/users/:id/detail', auth, requireRole('admin'), (req, res) =>
     bookings_as_worker: bookingsAsWorker,
     payments,
     earnings,
+    visibility: user.role === 'worker' ? workerVisibility(user, { available: Boolean(user.available) }) : null,
     balance: earnings ? {
       available: earnings.balance_available,
       pending: earnings.balance_pending,

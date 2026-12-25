@@ -231,6 +231,112 @@ function workerLevel(w) {
   };
 }
 
+// ---------- Rättvis synlighet / rekommenderad rankning ----------
+// 0-100 poäng. Feedback väger tungt men en enda recension kan inte
+// dominera: betyget jämnas ut mot ett neutralt startvärde (Bayes), nya
+// arbetare får introduktionspoäng + daglig rotation så de kan få sina
+// första jobb, och avstånd/tillgänglighet avgör för den enskilda kunden.
+function visibilityScore(w = {}, context = {}) {
+  const clamp = (v, min, max) => Math.max(min, Math.min(max, Number.isFinite(Number(v)) ? Number(v) : min));
+  const round1 = (v) => Math.round(v * 10) / 10;
+  const ratingAvg = clamp(w.rating_avg, 0, 5);
+  const ratingCount = Math.max(0, Number(w.rating_count) || 0);
+  const completed = Math.max(0, Number(w.completed_jobs) || 0);
+  const bayesianRating = (ratingAvg * ratingCount + 4.3 * 5) / (ratingCount + 5);
+  const reliability = w.reliability_rate === null || w.reliability_rate === undefined
+    ? null : clamp(w.reliability_rate, 0, 1);
+  const response = w.avg_response_minutes === null || w.avg_response_minutes === undefined
+    ? null : Math.max(0, Number(w.avg_response_minutes) || 0);
+  const levelRank = clamp(w.level?.rank ?? w.level_rank ?? 1, 1, 3);
+  const distance = context.distance_km ?? w.distance_km;
+  const available = context.available ?? w.available_on_date ?? w.available;
+  const accountAgeDays = w.account_age_days === null || w.account_age_days === undefined
+    ? null : Math.max(0, Number(w.account_age_days) || 0);
+  const isNew = completed < 5;
+  const responsePoints = response === null ? 5
+    : response <= 15 ? 10 : response <= 60 ? 8 : response <= 240 ? 6 : response <= 1440 ? 3 : 1;
+  const distancePoints = distance === null || distance === undefined || !Number.isFinite(Number(distance)) ? 5
+    : Number(distance) <= 2 ? 10 : Number(distance) <= 5 ? 8.5 : Number(distance) <= 10 ? 7
+    : Number(distance) <= 20 ? 4.5 : Number(distance) <= 40 ? 2 : 0.5;
+  // Introduktionsboost trappas av med jobb och kontots ålder (max 5 p).
+  let newBoost = 0;
+  if (isNew) {
+    const jobFactor = 1 - completed / 5;
+    const ageFactor = accountAgeDays === null ? 1 : accountAgeDays <= 90 ? 1 : accountAgeDays <= 180 ? 0.5 : 0.25;
+    newBoost = 5 * jobFactor * ageFactor;
+  }
+  // Daglig rotation (0-2 p) bara för nya: olika nya arbetare lyfts olika
+  // dagar i stället för att samma person alltid ligger överst/underst.
+  let rotation = 0;
+  if (isNew && w.id) {
+    const day = context.rotation_day || new Date().toISOString().slice(0, 10);
+    let hash = 0; const seed = `${day}:${w.id}`;
+    for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+    rotation = (hash % 21) / 10;
+  }
+  const factors = [
+    { key: 'rating', label: 'Betyg (feedback)', points: round1(bayesianRating / 5 * 25), max: 25,
+      detail: ratingCount ? `${ratingAvg.toFixed(1).replace('.', ',')} av 5 från ${ratingCount} recensioner (utjämnat mot neutral start)` : 'Inga recensioner ännu – neutral start så nya inte straffas' },
+    { key: 'reviews', label: 'Antal recensioner', points: round1(Math.min(10, Math.log1p(ratingCount) / Math.log1p(50) * 10)), max: 10,
+      detail: `${ratingCount} recensioner` },
+    { key: 'completed', label: 'Slutförda jobb', points: round1(Math.min(15, Math.log1p(completed) / Math.log1p(100) * 15)), max: 15,
+      detail: `${completed} slutförda jobb` },
+    { key: 'reliability', label: 'Pålitlighet', points: round1(reliability === null ? 10.5 : reliability * 15), max: 15,
+      detail: reliability === null ? 'Ingen historik ännu – neutral start' : `${Math.round(reliability * 100)} % utan arbetaravbokning/reklamation` },
+    { key: 'response', label: 'Svarstid', points: responsePoints, max: 10,
+      detail: response === null ? 'Ingen svarstid uppmätt ännu – neutral start' : `Accepterar i snitt inom ${Math.round(response)} min` },
+    { key: 'level', label: 'Nivå', points: [0, 2, 3.5, 5][levelRank], max: 5,
+      detail: w.level?.name || ['','Brons','Silver','Guld'][levelRank] },
+    { key: 'distance', label: 'Avstånd till kunden', points: distancePoints, max: 10,
+      detail: distance === null || distance === undefined ? 'Avstånd okänt – neutralt' : `${distance} km bort` },
+    { key: 'availability', label: 'Tillgänglighet', points: available === null || available === undefined ? 2.5 : available ? 5 : 0, max: 5,
+      detail: available ? 'Tillgänglig för uppdrag' : 'Inte tillgänglig just nu' },
+    { key: 'new_worker', label: 'Ny arbetare – introduktion & rotation', points: round1(newBoost + rotation), max: 7,
+      detail: isNew ? 'Extra synlighet tills de första 5 jobben är gjorda, roteras dagligen' : 'Etablerad arbetare – ingen introduktionsboost' },
+  ];
+  const score = round1(Math.min(100, factors.reduce((sum, f) => sum + f.points, 0)));
+  return { score, max: 100, is_new: isNew, bayesian_rating: Math.round(bayesianRating * 100) / 100,
+    factors, explanation: 'Poängen bygger på betyg, recensioner, slutförda jobb, pålitlighet, svarstid, nivå, avstånd och tillgänglighet. Nya arbetare får introduktionspoäng och daglig rotation.' };
+}
+
+// ---------- Betalningsuppdelning för arbetarens saldo ----------
+// Skatten är bara en uppskattning för egen planering (konfigurerbar %).
+// Den dras ALDRIG av Dclean i appen; arbetaren ansvarar själv för skatt
+// enligt sin företagsform (F-skatt/anställning avgör riktig hantering).
+function estimatedTaxPct(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(60, n)) : 30;
+}
+function paymentBreakdown(row = {}, taxPct = 30) {
+  const pct = estimatedTaxPct(taxPct);
+  const customerPaid = Math.max(0, Math.round(Number(row.customer_paid ?? row.payment_amount ?? row.price) || 0));
+  const serviceFee = Math.max(0, Math.round(Number(row.commission_amount) || 0));
+  const material = Math.max(0, Math.round(Number(row.supplies_fee) || 0));
+  const refund = Math.max(0, Math.round(Number(row.refund_amount) || 0));
+  const tip = Math.max(0, Math.round(Number(row.tip_amount) || 0));
+  const workerGross = Math.max(0, Math.round(Number(row.worker_amount) || 0));
+  // Kundens pris = arbetspris + material. Serviceavgiften dras från
+  // arbetspriset: arbetarens brutto = arbetspris - avgift + material.
+  const workPrice = Math.max(0, customerPaid - material);
+  const workerTotalGross = workerGross + tip;
+  const tax = Math.round(workerTotalGross * pct / 100);
+  return {
+    customer_paid: customerPaid, work_price: workPrice, material_amount: material,
+    service_fee: serviceFee, refund_amount: refund, tip_amount: tip,
+    worker_gross: workerGross, worker_total_gross: workerTotalGross,
+    estimated_tax_pct: pct, estimated_tax: tax,
+    estimated_net: workerTotalGross - tax,
+    tax_is_estimate: true, tax_deducted: false,
+    // Kontrollsummor: arbetspris + material = kundens betalning, och
+    // avgift + arbetarens brutto + återbetalning = kundens betalning
+    // (dricksen är separat och går oavkortat till arbetaren).
+    check_total: serviceFee + workerGross + refund,
+    check_expected: customerPaid,
+    sums_match: workPrice + material === customerPaid &&
+      serviceFee + workerGross + refund === customerPaid,
+  };
+}
+
 // ---------- Återkommande bokning, RUT, avbokning ----------
 // Rabatt per intervall: varje vecka 10 %, varannan 5 %, var fjärde 3 %.
 const RECURRING_DISCOUNTS = { 1: 10, 2: 5, 4: 3 };
@@ -860,6 +966,6 @@ module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, ap
   normalizeSuppliesMode, normalizeSuppliesChoice, suppliesCompatible, suppliesChecklist, suppliesInfo,
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
-  suggestPrice, effectiveRate, badgesFor, analyzeApplication,
+  suggestPrice, effectiveRate, badgesFor, analyzeApplication, visibilityScore, estimatedTaxPct, paymentBreakdown,
   TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit,
   SUPPORT_CATEGORIES, supportAssistantAnswer };

@@ -695,6 +695,7 @@ addColumn('addresses', 'lat', 'REAL');
 addColumn('addresses', 'lng', 'REAL');
 addColumn('addresses', 'location_source', "TEXT DEFAULT ''");
 addColumn('addresses', 'location_updated_at', "TEXT DEFAULT ''");
+addColumn('bookings', 'accepted_at', "TEXT DEFAULT ''"); // svarstid för synlighetsalgoritmen
 addColumn('bookings', 'location_source', "TEXT DEFAULT ''");
 addColumn('bookings', 'location_updated_at', "TEXT DEFAULT ''");
 addColumn('recurring_bookings', 'location_source', "TEXT DEFAULT ''");
