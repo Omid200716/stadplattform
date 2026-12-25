@@ -1834,9 +1834,9 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
       </section>
       <h2 className="section reveal">Så fungerar det</h2>
       <div className="steps">
-        <div className="card reveal"><div className="step-num">1</div><h3>Boka på ditt sätt</h3><p className="muted"><strong>Välj städare själv</strong> bland profiler med betyg, galleri och recensioner – eller <strong>snabboka</strong> så går uppdraget automatiskt till närmaste lediga. Betalningen dras och hålls säkert.</p></div>
+        <div className="card reveal"><div className="step-num">1</div><h3>Boka på ditt sätt</h3><p className="muted"><strong>Välj städare själv</strong> bland profiler med betyg, galleri och recensioner – eller <strong>snabboka</strong> så går uppdraget automatiskt till närmaste lediga. Betalningen godkänns och reserveras säkert vid bokning.</p></div>
         <div className="card reveal"><div className="step-num">2</div><h3>Städaren kommer</h3><p className="muted">Din valda städare får uppdraget direkt – vid snabbokning accepterar första lediga städare nära dig. Varje städare har ett personligt Dclean-ID som du kontrollerar vid dörren, så du vet att rätt person kommer.</p></div>
-        <div className="card reveal"><div className="step-num">3</div><h3>Rent &amp; klart</h3><p className="muted">Bekräfta att du är nöjd inom 48 timmar (eller reklamera) – sedan släpps betalningen. Lämna gärna feedback till din städare!</p></div>
+        <div className="card reveal"><div className="step-num">3</div><h3>Rent &amp; klart</h3><p className="muted">Du behöver inte göra något efteråt. Betalningen släpps automatiskt efter 48 timmar om du inte reklamerar. Feedback är valfri.</p></div>
       </div>
 
       <section id="jobba" className="cta-band reveal">
@@ -2018,7 +2018,7 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
             ? <p className="price">{kr(rate)}<span className="per"> / timme</span></p>
             : <p className="muted">Pris enligt vald tjänst</p>}
           <p className="muted" style={{ margin: '8px 0 16px' }}>
-            Serviceavgiften ingår i priset. Betalningen hålls säkert och släpps till {w.name.split(' ')[0]} först när arbetet är slutfört.
+            Serviceavgiften ingår i priset. Betalningen reserveras vid bokning och släpps automatiskt till {w.name.split(' ')[0]} 48 timmar efter slutfört arbete om ingen reklamation görs.
           </p>
           <button className="btn block booking-submit" onClick={() => onBookWorker(w)}> Boka {w.name.split(' ')[0]} direkt</button>
           {(!user || user.role === 'customer') && (
@@ -2874,7 +2874,7 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
   const checklist = Array.isArray(b.preparation_checklist) ? b.preparation_checklist : [];
   const paymentLabel = b.payment_status === 'paid_out' ? 'Utbetald till städaren'
     : b.payment_status === 'released' ? 'Släppt till städaren'
-    : b.payment_status === 'awaiting_confirmation' ? 'Väntar på kundens bekräftelse (48 timmar)'
+    : b.payment_status === 'awaiting_confirmation' ? 'Släpps automatiskt efter 48 timmar'
     : b.payment_status === 'disputed' ? 'Fryst under reklamation'
     : 'Hålls säkert av Dclean';
 
@@ -3308,7 +3308,7 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
       <p className="job-step-lead">
         {early
           ? 'Du blev klar tidigare. Kunden bekräftar den nya tiden och priset innan uppdraget avslutas.'
-          : 'Kontrollera tiden och avsluta uppdraget. Kunden har sedan 48 timmar att bekräfta eller reklamera.'}
+          : 'Kontrollera tiden och avsluta uppdraget. Betalningen släpps automatiskt efter 48 timmar om kunden inte reklamerar.'}
       </p>
       <div className="job-summary-rows">
         <div><span>Planerad tid</span><strong>{fmtDuration(plannedMinutes)}</strong></div>
@@ -3368,8 +3368,8 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
     return <>
       <p className="job-step-lead">
         {b.status === 'cancelled' ? 'Uppdraget är avbrutet.'
-          : isWorker ? 'Uppdraget är avslutat. Betalningen släpps när kunden bekräftar eller efter 48 timmar.'
-          : isCustomer ? 'Uppdraget är avslutat. Bekräfta att du är nöjd eller reklamera inom 48 timmar.'
+          : isWorker ? `Uppdraget är avslutat. Betalningen släpps automatiskt ${b.payment_auto?.auto_payout_date ? fmtDate(b.payment_auto.auto_payout_date) : 'efter 48 timmar'} om kunden inte reklamerar.`
+          : isCustomer ? 'Städningen är klar. Du behöver inte göra något. Reklamera inom 48h om något är fel.'
           : 'Uppdraget är avslutat och betalningen följs upp här.'}
       </p>
       {summaryRows}
@@ -3377,7 +3377,7 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
         <div><span>Arbetad tid</span><strong>{fmtDuration(workedMinutes)}</strong></div>
         <div><span>Betalning</span><strong>{paymentLabel}</strong></div>
         {b.confirmation_deadline && b.payment_status === 'awaiting_confirmation' &&
-          <div><span>Bekräfta senast</span><strong>{fmtDate(b.confirmation_deadline)}</strong></div>}
+          <div><span>Automatisk utbetalning</span><strong>{fmtDate(b.payment_auto?.auto_release_at || b.confirmation_deadline)}</strong></div>}
         <div><span>Bilder</span>
           <strong>{b.photo_counts?.before || 0} före · {b.photo_counts?.after || 0} efter</strong></div>
       </div>
@@ -3703,7 +3703,7 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
               {b.chat && !b.chat.open && b.status !== 'cancelled' && <> Chatten är stängd.</>}</p>
           )}
           {b.payment_status === 'awaiting_confirmation' && b.confirmation_deadline && (
-            <p className="muted"> Betalningen släpps automatiskt {fmtDate(b.confirmation_deadline)} om ingen reklamation görs.</p>
+            <p className="muted"> Du behöver inte göra något. Betalningen släpps automatiskt {fmtDate(b.confirmation_deadline)} om ingen reklamation görs.</p>
           )}
           {b.dispute_status === 'open' && <p><span className="badge disputed"> Reklamation öppen – utbetalningen är fryst</span></p>}
           <p style={{ marginTop: 8 }}>
@@ -4194,8 +4194,8 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
       else showToast(data.payment?.swish
         ? 'Bokning skapad! ' + data.payment.swish.message
         : data.payment?.simulated
-          ? 'Bokning skapad! Testläge: betalningen simulerades och hålls tills arbetet är klart.'
-          : 'Bokning skapad! Betalningen hålls säkert och släpps efter slutfört arbete.');
+          ? 'Bokning skapad! Betalningen är godkänd och reserverad (testläge) och släpps automatiskt efter städningen.'
+          : 'Bokning skapad! Betalningen är godkänd och reserverad och släpps automatiskt efter städningen.');
       setBookingSuccess({ booking: data.booking || data, workerName: selectedWorker?.name,
         date: form.date, time: form.time, total, mode: form.mode });
       clearPreset?.(); setLockedWorker(null);
@@ -4246,14 +4246,14 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
   const sendReview = async () => {
     try {
       await api(`/api/bookings/${reviewFor}/review`, { method: 'POST', body: { stars, text: reviewText } });
-      showToast('Tack för din recension!');
+      showToast('Tack för feedbacken! Den påverkar inte betalningen.');
       setReviewFor(null); setReviewText(''); loadBookings();
     } catch (err) { showToast( err.message); }
   };
   const confirmSatisfied = async (id) => {
     try {
       await api(`/api/bookings/${id}/confirm-satisfaction`, { method: 'POST' });
-      showToast('Tack! Betalningen har släppts till städaren.');
+      showToast('Tack! Betalningen släpptes i förtid till städaren.');
       loadBookings();
     } catch (err) { showToast( err.message); }
   };
@@ -4381,7 +4381,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
             <div className="price-row"><span>Datum och tid</span><span>{fmtDate(bookingSuccess.date)} kl {bookingSuccess.time}</span></div>
             <div className="price-row total"><span>Totalt</span><span>{kr(bookingSuccess.total)}</span></div>
           </div>
-          <p className="muted small-text">Betalningen hålls säkert och släpps först när arbetet är slutfört och du är nöjd.</p>
+          <p className="muted small-text">Betalningen godkänns och reserveras vid bokning. Efter städningen behöver du inte göra något – den släpps automatiskt efter 48 timmar om du inte reklamerar.</p>
           <button type="button" className="btn block big-cta" onClick={() => setTab('mine')}>Se mina bokningar</button>
           <button type="button" className="btn ghost block" onClick={() => setTab('messages')}>Meddelanden</button>
           <button type="button" className="btn ghost block" onClick={() => setTab('home')}>Till startsidan</button>
@@ -4683,7 +4683,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                   onChange={e => setForm(f => ({ ...f, swishNumber: e.target.value }))}
                   placeholder={user.swish_masked || user.phone || '07X-XXX XX XX'} />
               </>)}
-              <p className="muted small-text">Beloppet hålls säkert av Dclean och släpps först när arbetet är slutfört. Du har 48 timmar att bekräfta eller reklamera.</p>
+              <p className="muted small-text">Beloppet godkänns och reserveras vid bokning och hålls säkert av Dclean. Efter städningen behöver du inte göra något: betalningen släpps automatiskt efter 48 timmar om du inte reklamerar.</p>
               {user.profile_completion && !user.profile_completion.required_complete && (
                 <div className="error">Komplettera profilen först ({user.profile_completion.percent} % klart) för att kunna boka.</div>
               )}
@@ -4737,23 +4737,26 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                   {b.status === 'accepted' &&
                     <button className="btn ghost" onClick={() => cancelBooking(b)}>Avboka</button>}
                   {b.payment_status === 'awaiting_confirmation' && b.dispute_status !== 'open' && (<>
-                    <button className="btn" onClick={() => confirmSatisfied(b.id)}>Jag är nöjd – släpp betalningen</button>
+                    <p className="muted" style={{ width: '100%', margin: 0 }}>
+                      Du behöver inte göra något. Betalningen släpps automatiskt efter 48 timmar om du inte reklamerar.
+                    </p>
                     <button className="btn ghost" onClick={() => setComplaintFor(b.id)}>Reklamera</button>
+                    <button className="btn ghost small" onClick={() => confirmSatisfied(b.id)}>Allt bra (valfritt)</button>
                   </>)}
                   {['completed', 'reviewed'].includes(b.status) && (<>
                     <button className="btn soft" onClick={() => rebook(b.id)}><Icon name="refresh" size={15} /> Boka igen</button>
-                    {!b.tip_amount &&
-                      <button className="btn ghost" onClick={() => { setTipFor(tipFor === b.id ? null : b.id); setTipAmount(100); }}>Ge dricks</button>}
                     {b.status !== 'reviewed' &&
-                      <button className="btn" onClick={() => setReviewFor(b.id)}>Betygsätt städaren</button>}
+                      <button className="btn ghost" onClick={() => setReviewFor(b.id)}>Feedback (valfritt)</button>}
+                    {b.status === 'reviewed' && !b.tip_amount &&
+                      <button className="btn ghost small" onClick={() => { setTipFor(tipFor === b.id ? null : b.id); setTipAmount(50); }}>Dricks (valfritt)</button>}
                   </>)}
                 </div>
               </div>
             )}
             {tipFor === b.id && (
               <div className="card list-card">
-                <h3> Ge dricks{b.worker_name ? ` till ${b.worker_name}` : ''}</h3>
-                <p className="muted">Hela dricksen går oavkortat till städaren – ingen serviceavgift.</p>
+                <h3>Dricks (valfritt){b.worker_name ? ` till ${b.worker_name}` : ''}</h3>
+                <p className="muted">Helt valfritt. Hela dricksen går oavkortat till städaren och påverkar inte den ordinarie utbetalningen.</p>
                 <div className="chips" style={{ margin: '12px 0' }}>
                   {[50, 100, 200].map(v => (
                     <button key={v} type="button" className={'btn small ' + (tipAmount === v ? '' : 'ghost')}
@@ -4771,7 +4774,8 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
             )}
             {reviewFor === b.id && (
               <div className="card list-card">
-                <h3>Hur var städningen{b.worker_name ? ` med ${b.worker_name}` : ''}?</h3>
+                <h3>Feedback (valfritt): hur var städningen{b.worker_name ? ` med ${b.worker_name}` : ''}?</h3>
+                <p className="muted">Enkel 1–5. Feedback påverkar aldrig betalningen.</p>
                 <div className="stars">
                   {[1, 2, 3, 4, 5].map(n => (
                     <button key={n} type="button" className={n <= stars ? 'on' : ''} onClick={() => setStars(n)} aria-label={`${n} av 5 stjärnor`}><Icon name="star" size={30} filled={n <= stars} /></button>
@@ -5263,10 +5267,10 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
             <div className="stat"><div className="num">{upcoming.length}</div><div className="muted">Kommande utbetalningar</div></div>
           </div>
           <div className="info-box">
-             <strong>Så funkar utbetalning:</strong> kundens betalning hålls av plattformen under uppdraget.
-            När du markerat arbetet klart har kunden 48 timmar att bekräfta nöjdhet eller reklamera.
-            Vid reklamation fryses utbetalningen tills admin beslutat; annars släpps pengarna till ditt saldo.
-            {income?.balance_awaiting_confirmation > 0 && <> <strong>{kr(income.balance_awaiting_confirmation)}</strong> väntar på kundbekräftelse.</>}
+             <strong>Så funkar utbetalning:</strong> kunden godkänner och reserverar betalningen vid bokning.
+            När du markerat arbetet klart släpps pengarna automatiskt efter 48 timmars reklamationsfönster – kunden behöver inte bekräfta.
+            Vid reklamation fryses utbetalningen tills admin beslutat.
+            {income?.balance_awaiting_confirmation > 0 && <> <strong>{kr(income.balance_awaiting_confirmation)}</strong> väntar på automatisk utbetalning (se datum nedan).</>}
             {income?.balance_frozen_dispute > 0 && <> <strong>{kr(income.balance_frozen_dispute)}</strong> är fryst på grund av reklamation.</>}
             {income?.tips_total > 0 && <> Dricks totalt: <strong>{kr(income.tips_total)}</strong> (går oavkortat till dig).</>}
             {income?.cancellation_compensation_total > 0 && <> Sen avbokningsersättning totalt: <strong>{kr(income.cancellation_compensation_total)}</strong>.</>}
@@ -7325,7 +7329,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
             <div className="stat"><div className="num">{kr(stats.commission)}</div><div className="muted">Serviceavgifter ({stats.commissionPct ?? commission} %)</div></div>
             <div className="stat highlight"><div className="num">{kr(stats.heldAmount)}</div><div className="muted">Hålls just nu (pågående jobb)</div></div>
             <div className="stat"><div className="num">{kr(stats.payoutsDue)}</div><div className="muted">Att betala ut till arbetare</div></div>
-            <div className="stat"><div className="num">{stats.awaitingConfirmation ?? 0}</div><div className="muted">Väntar på kundbekräftelse (48h)</div></div>
+            <div className="stat"><div className="num">{stats.awaitingConfirmation ?? 0}</div><div className="muted">Automatisk utbetalning (48h)</div></div>
             <div className="stat"><div className="num">{stats.openComplaints ?? 0}</div><div className="muted">Öppna reklamationer ({kr(stats.frozenAmount)} fryst)</div></div>
             <div className="stat"><div className="num">{stats.contactWarnings ?? 0}</div><div className="muted">Stoppade kontaktförsök utanför plattformen</div></div>
             <div className="stat"><div className="num">{stats.blockedIdCards ?? 0}</div><div className="muted">Spärrade arbetar-ID</div></div>
@@ -7441,8 +7445,8 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
         <>
           <p className="muted">
             Flöde: <span className="badge held">Hållen</span> under uppdraget <Icon name="arrowRight" size={13} />{' '}
-            <span className="badge awaiting_confirmation">Väntar på kundbekräftelse (48h)</span> <Icon name="arrowRight" size={13} />{' '}
-            <span className="badge released">Släppt</span> vid nöjd kund eller efter 48h utan reklamation <Icon name="arrowRight" size={13} />{' '}
+            <span className="badge awaiting_confirmation">Automatisk utbetalning efter 48h</span> <Icon name="arrowRight" size={13} />{' '}
+            <span className="badge released">Släppt</span> automatiskt efter 48h utan reklamation (eller valfritt Allt bra i förtid) <Icon name="arrowRight" size={13} />{' '}
             <span className="badge paid">Utbetald</span> när du betalat arbetaren.
             Utbetalningar körs i <strong>testläge</strong> (banköverföring simuleras) tills riktigt bank-/betaltjänstavtal kopplats.
           </p>
@@ -7479,7 +7483,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
                           </span>
                         ) : <span className="muted">{st === 'paid' ? 'Klar'
                           : st === 'disputed' ? 'Fryst – reklamation'
-                          : st === 'awaiting_confirmation' ? ' Väntar på kund (48h)'
+                          : st === 'awaiting_confirmation' ? ' Släpps automatiskt efter 48h'
                           : 'Väntar på slutförande'}</span>}</td>
                       </tr>
                     );

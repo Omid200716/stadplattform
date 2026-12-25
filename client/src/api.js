@@ -53,7 +53,7 @@ export const STATUS_LABEL = {
 
 export const PAYMENT_STATUS_LABEL = {
   held: 'Hållen av Dclean',
-  awaiting_confirmation: 'Väntar på kundens bekräftelse (48h)',
+  awaiting_confirmation: 'Släpps automatiskt efter 48h',
   disputed: 'Fryst – reklamation granskas',
   partially_refunded: 'Prisavdrag beslutat – resten släppt',
   released: 'Släppt – redo för utbetalning',
