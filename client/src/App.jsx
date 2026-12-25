@@ -262,7 +262,8 @@ function ConversationList({ bookings, user, onOpenChat }) {
   );
 }
 
-function SettingsPage({ lang, changeLang, largeText, setLargeText, onHelp, onLogout }) {
+function SettingsPage({ lang, changeLang, largeText, setLargeText, onHelp, onLogout, onSupport, showToast }) {
+  const [showPassword, setShowPassword] = useState(false);
   return (
     <div className="card app-page-card">
       <h3>Språk</h3>
@@ -275,9 +276,23 @@ function SettingsPage({ lang, changeLang, largeText, setLargeText, onHelp, onLog
         <input type="checkbox" checked={largeText} onChange={e => setLargeText(e.target.checked)} />
         Större text och knappar
       </label>
-      <button type="button" className="btn soft block" style={{ marginTop: 18 }} onClick={onHelp}>
+      {onSupport && (
+        <button type="button" className="btn block" style={{ marginTop: 18 }} onClick={onSupport}>
+          <Icon name="sparkles" size={18} /> AI-assistent & support
+        </button>
+      )}
+      <button type="button" className="btn soft block" style={{ marginTop: 12 }} onClick={onHelp}>
         <Icon name="info" size={18} /> Hjälp – så fungerar Dclean
       </button>
+      <button type="button" className="btn ghost block" style={{ marginTop: 12 }}
+        onClick={() => setShowPassword(v => !v)}>
+        <Icon name="key" size={18} /> {showPassword ? 'Dölj byt lösenord' : 'Byt lösenord'}
+      </button>
+      {showPassword && (
+        <div style={{ marginTop: 14 }}>
+          <ChangePasswordForm showToast={showToast} onDone={() => setShowPassword(false)} />
+        </div>
+      )}
       <button type="button" className="btn ghost block" style={{ marginTop: 12 }} onClick={onLogout}>
         <Icon name="logout" size={18} /> Logga ut
       </button>
@@ -1252,7 +1267,7 @@ export default function App() {
   useEffect(() => {
     if (user?.role === 'admin' && view !== 'admin') setView('admin');
   }, [user?.role, view]);
-  const logout = () => { setToken(null); setUser(null); setView('home'); setPanelPage('home'); setNotifications([]); setBookingPreset(null); };
+  const logout = () => { setToken(null); setUser(null); setView('home'); setPanelPage('home'); setAdminTab('planning'); setNotifications([]); setBookingPreset(null); setShowHelp(false); setShowNotif(false); };
   const unread = notifications.filter(n => !n.is_read).length;
   const openNotif = async () => {
     setShowNotif(s => !s);
@@ -1280,21 +1295,24 @@ export default function App() {
     { key: 'register', icon: 'plus', label: 'Boka', active: view === 'register-customer', onClick: () => goView('register-customer') },
   ] : user.role === 'admin' ? [
     { key: 'planning', icon: 'pin', label: 'Planering', active: adminTab === 'planning', onClick: () => { setAdminTab('planning'); goView('admin'); } },
-    { key: 'live-map', icon: 'pin', label: 'Live-karta', active: adminTab === 'live-map', onClick: () => { setAdminTab('live-map'); goView('admin'); } },
     { key: 'bookings', icon: 'calendar', label: 'Bokningar', active: adminTab === 'bookings', onClick: () => { setAdminTab('bookings'); goView('admin'); } },
+    { key: 'customers', icon: 'users', label: 'Kunder', active: adminTab === 'customers', onClick: () => { setAdminTab('customers'); goView('admin'); } },
     { key: 'workers', icon: 'briefcase', label: 'Arbetare', active: adminTab === 'workers', onClick: () => { setAdminTab('workers'); goView('admin'); } },
-    { key: 'notiser', icon: 'bell', label: 'Notiser', active: showNotif, badge: unread, onClick: openNotif },
+    { key: 'konto', icon: 'user', label: 'Konto', active: ['account', 'settings', 'support', 'audit'].includes(adminTab), badge: unread, onClick: () => { setAdminTab('account'); goView('admin'); } },
+    { key: 'logout', icon: 'logout', label: 'Logga ut', danger: true, onClick: logout },
   ] : user.role === 'customer' ? [
     { key: 'home', icon: 'home', label: 'Hem', active: view === 'customer' && panelPage === 'home', onClick: () => goPanel('home') },
     { key: 'workers', icon: 'users', label: 'Städare', active: view === 'home' || view === 'worker-profile', onClick: () => goHomeSection('stadare') },
     { key: 'bookings', icon: 'calendar', label: 'Bokningar', active: view === 'customer' && ['mine', 'detail', 'book', 'recurring'].includes(panelPage), onClick: () => goPanel('mine') },
-    { key: 'messages', icon: 'message', label: 'Meddelanden', active: view === 'customer' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
+    { key: 'messages', icon: 'message', label: 'Chatt', active: view === 'customer' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
+    { key: 'support', icon: 'sparkles', label: 'AI-hjälp', active: view === 'customer' && panelPage === 'support', onClick: () => goPanel('support') },
     { key: 'konto', icon: 'user', label: 'Konto', active: view === 'customer' && ['account', 'profile', 'address', 'addresses', 'payment', 'security', 'settings', 'favorites'].includes(panelPage), onClick: () => goPanel('account') },
   ] : [
     { key: 'home', icon: 'home', label: 'Hem', active: view === 'worker' && panelPage === 'home', onClick: () => goPanel('home') },
     { key: 'jobs', icon: 'briefcase', label: 'Uppdrag', active: view === 'worker' && ['mine', 'available', 'detail'].includes(panelPage), onClick: () => goPanel('mine') },
-    { key: 'messages', icon: 'message', label: 'Meddelanden', active: view === 'worker' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
+    { key: 'messages', icon: 'message', label: 'Chatt', active: view === 'worker' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
     { key: 'calendar', icon: 'calendar', label: 'Kalender', active: view === 'worker' && panelPage === 'calendar', onClick: () => goPanel('calendar') },
+    { key: 'support', icon: 'sparkles', label: 'AI-hjälp', active: view === 'worker' && panelPage === 'support', onClick: () => goPanel('support') },
     { key: 'konto', icon: 'user', label: 'Konto', active: view === 'worker' && ['account', 'profile', 'price', 'income', 'reviews', 'idcard', 'docs', 'address', 'payment', 'security', 'settings'].includes(panelPage), onClick: () => goPanel('account') },
   ];
   const openWorker = (id) => { setProfileWorkerId(id); setView('worker-profile'); window.scrollTo({ top: 0 }); };
@@ -1327,6 +1345,8 @@ export default function App() {
               <button className="nav-link" onClick={() => { setAdminTab('customers'); setView('admin'); }}>Kunder</button>
               <button className="nav-link" onClick={() => { setAdminTab('workers'); setView('admin'); }}>Arbetare</button>
               <button className="nav-link" onClick={() => { setAdminTab('live'); setView('admin'); }}>Live-uppdrag</button>
+              <button className="nav-link" onClick={() => { setAdminTab('support'); setView('admin'); }}>Support</button>
+              <button className="nav-link" onClick={() => { setAdminTab('account'); setView('admin'); }}>Konto</button>
             </>) : (<>
               <button className="nav-link" onClick={() => setView('home')}>Hem</button>
               <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('stadare')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
@@ -1362,7 +1382,7 @@ export default function App() {
                 </span>
                 <Avatar name={user.name} size="sm" photoUrl={user.photo_url} />
                 <span className="muted top-user-name" style={{ fontWeight: 600 }}>{user.name}</span>
-                <button className="btn ghost small top-logout" onClick={logout}>Logga ut</button>
+                <button className="btn ghost small top-logout" onClick={logout}><Icon name="logout" size={16} /> Logga ut</button>
               </>
             ) : (
               <>
@@ -1399,21 +1419,25 @@ export default function App() {
           {view === 'customer' && user?.role === 'customer' && (
             <CustomerPanel user={user} setUser={setUser} showToast={showToast}
               page={panelPage} setPage={setPanelPage}
-              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout }}
+              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout, onSupport: () => goPanel('support'), showToast }}
               preset={bookingPreset} clearPreset={() => setBookingPreset(null)} onOpenWorker={openWorker} />
           )}
           {view === 'worker' && user?.role === 'worker' && (
             <WorkerPanel user={user} setUser={setUser} showToast={showToast}
               page={panelPage} setPage={setPanelPage}
-              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout }} />
+              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout, onSupport: () => goPanel('support'), showToast }} />
           )}
-          {view === 'admin' && user?.role === 'admin' && <AdminPanel showToast={showToast} tab={adminTab} setTab={setAdminTab} />}
+          {view === 'admin' && user?.role === 'admin' && (
+            <AdminPanel showToast={showToast} tab={adminTab} setTab={setAdminTab} user={user} onLogout={logout}
+              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true),
+                onLogout: logout, onSupport: () => { setAdminTab('support'); setView('admin'); }, showToast }} />
+          )}
         </ViewErrorBoundary>
       </main>
 
-      <nav className="mobile-bottom-nav" aria-label="Mobilmeny">
+      <nav className="mobile-bottom-nav" aria-label="Mobilmeny" style={{ gridTemplateColumns: `repeat(${bottomItems.length}, minmax(0, 1fr))` }}>
         {bottomItems.map(item => (
-          <button key={item.key} type="button" className={item.active ? 'active' : ''}
+          <button key={item.key} type="button" className={(item.active ? 'active' : '') + (item.danger ? ' danger' : '')}
             aria-current={item.active ? 'page' : undefined} onClick={item.onClick}>
             <span className="mobile-nav-icon" aria-hidden="true"><Icon name={item.icon} size={22} />
               {item.badge > 0 && <span className="mobile-nav-badge">{item.badge}</span>}
@@ -1450,9 +1474,18 @@ export default function App() {
             <h3>Tillgänglighet</h3>
             <p>Tryck på A+ för större text och knappar. Byt språk med SV | EN.
               Du får påminnelser i appen före bokningen med tid och materialchecklista.</p>
-            <button type="button" className="btn block" onClick={() => setShowHelp(false)}>Stäng</button>
+             {user && user.role !== 'admin' && (
+              <button type="button" className="btn block" style={{ marginTop: 18 }}
+                onClick={() => { setShowHelp(false); goPanel('support'); }}>
+                <Icon name="sparkles" size={18} /> Fråga AI-assistenten
+              </button>
+            )}
+            <button type="button" className="btn ghost block" style={{ marginTop: 10 }} onClick={() => setShowHelp(false)}>Stäng</button>
           </div>
         </div>
+      )}
+      {user?.must_change_password && (
+        <MustChangePassword user={user} setUser={setUser} showToast={showToast} onLogout={logout} />
       )}
       {toast && <div className="toast">{toast}</div>}
     </>
@@ -1510,6 +1543,7 @@ function RutCalculator({ services }) {
 
 function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
   const [services, setServices] = useState([]);
+  const [detailUser, setDetailUser] = useState(null); // {id, fallback} – egen detaljsida
   const [workers, setWorkers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -2154,6 +2188,7 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
   const [busy, setBusy] = useState(false);
   const [pendingSms, setPendingSms] = useState(null); // {user, sms, email, method}
   const [activationMethod, setActivationMethod] = useState('email');
+  const [showForgot, setShowForgot] = useState(false);
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
   const isWorker = registerRole === 'worker'; // rollen är fast per flöde, ingen växling i formuläret
 
@@ -2183,6 +2218,11 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
     } catch (err) { setError(err.message); }
     setBusy(false);
   };
+
+  if (showForgot) {
+    return <ForgotPassword initialEmail={form.email} showToast={showToast}
+      onBack={() => setShowForgot(false)} />;
+  }
 
   if (pendingSms) {
     return (
@@ -2252,7 +2292,12 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
             <input type={mode === 'login' ? 'text' : 'email'} value={form.email} onChange={set('email')}
               required={mode === 'login' || activationMethod === 'email'} autoComplete="username"
               placeholder={mode === 'login' ? '07X-XXX XX XX' : 'namn@exempel.se'} /></div>
-          <div><label>Lösenord</label><input type="password" value={form.password} onChange={set('password')} required minLength={mode === 'register' ? 6 : undefined} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} placeholder={mode === 'register' ? 'Minst 6 tecken' : ''} /></div>
+          <div><label>Lösenord</label><input type="password" value={form.password} onChange={set('password')} required minLength={mode === 'register' ? 6 : undefined} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} placeholder={mode === 'register' ? 'Minst 6 tecken' : ''} />
+            {mode === 'login' && (
+              <button type="button" className="forgot-link" onClick={() => setShowForgot(true)}>
+                Glömt lösenord?
+              </button>
+            )}</div>
         </div>
 
         {mode === 'register' && (
@@ -3922,6 +3967,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           { key: 'messages', icon: 'message', label: 'Meddelanden', hint: 'Skriv eller ring i appen', badge: unreadChats, onClick: () => setTab('messages') },
           { key: 'favorites', icon: 'heart', label: 'Favoriter', hint: `${favorites.length} sparade städare`, onClick: () => setTab('favorites') },
           { key: 'recurring', icon: 'refresh', label: 'Återkommande', hint: 'Pausa, hoppa över eller avsluta', onClick: () => setTab('recurring') },
+          { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', hint: 'Fråga direkt eller skapa supportärende', onClick: () => setTab('support') },
           { key: 'account', icon: 'user', label: 'Konto', hint: 'Profil, adress, betalning och säkerhet', onClick: () => setTab('account') },
         ]} />
       </>)}
@@ -3938,9 +3984,14 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           { key: 'security', icon: 'shield', label: 'Säkerhet / BankID', hint: 'Mobil, e-post och identitet', onClick: () => setTab('security') },
           { key: 'favorites', icon: 'heart', label: 'Favoriter', onClick: () => setTab('favorites') },
           { key: 'recurring', icon: 'refresh', label: 'Återkommande bokningar', onClick: () => setTab('recurring') },
+          { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', hint: 'Frågor, supportärenden och svar', onClick: () => setTab('support') },
           { key: 'settings', icon: 'settings', label: 'Inställningar', hint: 'Språk, textstorlek och hjälp', onClick: () => setTab('settings') },
         ]} />
       </>)}
+
+      {tab === 'support' && (
+        <SupportAssistantPage user={user} showToast={showToast} onBack={() => setTab('home')} />
+      )}
 
       {tab === 'messages' && (<>
         <PageHeader title="Meddelanden" subtitle="Skriv eller ring direkt i appen." onBack={() => setTab('home')} />
@@ -4641,6 +4692,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       { key: 'address', icon: 'pin', label: 'Adress & live-plats', onClick: () => setTab('address') },
       { key: 'payment', icon: 'wallet', label: 'Betalning', hint: 'Bank och Swish för utbetalning', onClick: () => setTab('payment') },
       { key: 'security', icon: 'shield', label: 'Säkerhet / BankID', onClick: () => setTab('security') },
+      { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', hint: 'Frågor, supportärenden och svar', onClick: () => setTab('support') },
       { key: 'settings', icon: 'settings', label: 'Inställningar', hint: 'Språk, textstorlek och hjälp', onClick: () => setTab('settings') },
     ]} />
   );
@@ -4674,6 +4726,9 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       <PageHeader title="Mitt ID-kort" onBack={() => setTab('account')} />
       <WorkerIdCard user={user} showToast={showToast} />
     </>)}
+    {tab === 'support' && (
+      <SupportAssistantPage user={user} showToast={showToast} onBack={() => setTab('home')} />
+    )}
   </>);
 
   /* ---- Pending / nekad: egna sidor, ingen lång scroll ---- */
@@ -4697,6 +4752,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
             { key: 'profile', icon: 'user', label: 'Komplettera profil', onClick: () => setTab('profile') },
             { key: 'docs', icon: 'file', label: 'Dokument & galleri', onClick: () => setTab('docs') },
             { key: 'calendar', icon: 'calendar', label: 'Kalender', onClick: () => setTab('calendar') },
+            { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', onClick: () => setTab('support') },
             { key: 'account', icon: 'settings', label: 'Konto', onClick: () => setTab('account') },
           ]} />
         </>)}
@@ -4756,6 +4812,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           { key: 'messages', icon: 'message', label: 'Meddelanden', hint: 'Skriv eller ring kunden i appen', badge: unreadChats, onClick: () => setTab('messages') },
           { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
           { key: 'income', icon: 'wallet', label: 'Saldo', hint: `${kr(balanceAvailable)} tillgängligt`, onClick: () => setTab('income') },
+          { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', hint: 'Fråga direkt eller skapa supportärende', onClick: () => setTab('support') },
           { key: 'account', icon: 'user', label: 'Konto', hint: 'Profil, pris, ID och inställningar', onClick: () => setTab('account') },
         ]} />
         {income?.level && (
@@ -5008,7 +5065,7 @@ const COMPLETION_FALLBACK = {
   sms: 'SMS-verifiering saknas', bankid: 'BankID-verifiering saknas',
   address: 'Adress/postnummer ofullständig', price: 'Timpriset behöver ses över',
 };
-function ApplicationCard({ app, onDecide, onRequestCompletion }) {
+function ApplicationCard({ app, onDecide, onRequestCompletion, onOpenDetail }) {
   const u = app.user || app;
   const a = app.analysis || {};
   const [note, setNote] = useState('');
@@ -5158,6 +5215,8 @@ function ApplicationCard({ app, onDecide, onRequestCompletion }) {
       <textarea rows="2" value={note} onChange={e => setNote(e.target.value)}
         placeholder="T.ex. Hej! Ladda upp CV och ID så godkänner vi dig direkt." />
       <div style={{ display: 'flex', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
+        {onOpenDetail && <button className="btn soft" disabled={busy} onClick={() => onOpenDetail(u)}>
+          <Icon name="user" size={16} /> Visa alla uppgifter</button>}
         <button className="btn" disabled={busy} onClick={() => decide('approved')}> Godkänn</button>
         <button className="btn coral" disabled={busy || (!items.length && note.trim().length < 5)}
           onClick={requestCompletion}> Begär komplettering</button>
@@ -5174,10 +5233,34 @@ function ApplicationCard({ app, onDecide, onRequestCompletion }) {
 }
 
 function ComplaintCard({ c, onDecide }) {
-  const [discountPct, setDiscountPct] = useState(25);
+  const [refundPct, setRefundPct] = useState(25);
+  const [preview, setPreview] = useState(null); // {pct, data} – exakt split från servern
+  const [previewState, setPreviewState] = useState('idle'); // idle|loading|ok|error
+  const [previewError, setPreviewError] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [photoUrl, setPhotoUrl] = useState('');
+  const pctNumber = Number(refundPct);
+  const pctValid = Number.isFinite(pctNumber) && pctNumber >= 1 && pctNumber <= 100;
+  /* Förhandsvisning hämtas automatiskt vid ändrad % – beslutsknappen
+     aktiveras först när serverns exakta split för just den % visas. */
+  useEffect(() => {
+    if (c.status !== 'open' || !pctValid) { setPreview(null); setPreviewState('idle'); return undefined; }
+    let cancelled = false;
+    setPreviewState('loading'); setPreviewError('');
+    const t = setTimeout(() => {
+      api(`/api/admin/complaints/${c.id}/refund-preview?refund_pct=${encodeURIComponent(pctNumber)}`)
+        .then(d => { if (!cancelled) { setPreview({ pct: pctNumber, data: d?.preview || d }); setPreviewState('ok'); } })
+        .catch(err => { if (!cancelled) { setPreview(null); setPreviewState('error'); setPreviewError(err.message); } });
+    }, 350);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [c.id, c.status, pctNumber, pctValid]);
+  const previewReady = previewState === 'ok' && preview?.pct === pctNumber;
+  const pv = preview?.data?.split || preview?.data?.breakdown || preview?.data || {};
+  const pvRefund = pickVal(pv, ['refund_amount', 'customer_refund', 'customer_amount', 'refund', 'amount_refunded']);
+  const pvWorker = pickVal(pv, ['worker_amount', 'worker_payout', 'worker_gets', 'payout_amount', 'worker_remaining']);
+  const pvCommission = pickVal(pv, ['commission_amount', 'platform_amount', 'service_fee', 'commission']);
+  const pvTotal = pickVal(pv, ['price', 'total', 'total_amount', 'booking_price'], c.price);
   useEffect(() => {
     if (!c.photo) return;
     let url = '';
@@ -5188,8 +5271,9 @@ function ComplaintCard({ c, onDecide }) {
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [c.id]); // eslint-disable-line
   const decide = async (resolution) => {
+    if (resolution === 'discount' && !previewReady) return;
     setBusy(true);
-    await onDecide(c, resolution, discountPct, note);
+    await onDecide(c, resolution, pctNumber, note);
     setBusy(false);
   };
   const RES = { recleaning: 'Omstädning', discount: 'Prisavdrag', full_payout: 'Full utbetalning' };
@@ -5203,8 +5287,8 @@ function ComplaintCard({ c, onDecide }) {
       <p className="muted" style={{ marginTop: 5 }}>
         {c.service_name} · {fmtDate(c.date)} kl {c.time} · {c.address}, {c.postal_code} {c.city}
         <br />Kund: {c.customer_name} ({c.customer_phone || c.customer_email}) · Städare: {c.worker_name || '–'} ({c.worker_phone || c.worker_email || ''})
-        <br />Pris {kr(c.price)} · städaren skulle få {kr(c.worker_amount)} · serviceavgift {kr(c.commission_amount)}
-        {c.refund_amount > 0 && <> · återbetalt {kr(c.refund_amount)}</>}
+        <br />Pris {krExact(c.price)} · städaren skulle få {krExact(c.worker_amount)} · serviceavgift {krExact(c.commission_amount)}
+        {c.refund_amount > 0 && <> · återbetalt {krExact(c.refund_amount)}{c.refund_pct ? ` (${c.refund_pct} %)` : ''}</>}
       </p>
       <p className="muted small-text" style={{ marginTop: 6 }}>
         Kvalitetsunderlag: före-bilder {(c.booking_photos || []).filter(x => x.phase === 'before').length} ·
@@ -5238,16 +5322,56 @@ function ComplaintCard({ c, onDecide }) {
       {c.admin_note && <p className="muted" style={{ marginTop: 8 }}>Adminanteckning: {c.admin_note}</p>}
       {c.status === 'open' && (
         <>
-          <div className="form-grid" style={{ marginTop: 14 }}>
-            <div><label>Prisavdrag (%) <span className="opt">vid prisavdrag</span></label>
-              <input type="number" min="1" max="100" value={discountPct} onChange={e => setDiscountPct(e.target.value)} /></div>
-            <div><label>Anteckning <span className="opt">(skickas till kund & städare)</span></label>
-              <input value={note} onChange={e => setNote(e.target.value)} placeholder="Motivering…" /></div>
+          <label style={{ marginTop: 16 }}>Återbetalning till kunden (%)</label>
+          <div className="refund-presets" role="group" aria-label="Återbetalning i procent">
+            {[10, 25, 50, 75, 100].map(pct => (
+              <button key={pct} type="button" aria-pressed={pctNumber === pct}
+                className={'chip chip-btn refund-preset' + (pctNumber === pct ? ' selected' : '')}
+                onClick={() => setRefundPct(pct)}>{pct} %</button>
+            ))}
+            <span className="refund-custom">
+              <input type="number" min="1" max="100" step="1" value={refundPct}
+                aria-label="Egen återbetalningsprocent"
+                onChange={e => setRefundPct(e.target.value)} />
+              <span aria-hidden="true">% egen</span>
+            </span>
           </div>
-          <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
-            <button className="btn" disabled={busy} onClick={() => decide('recleaning')}> Omstädning</button>
-            <button className="btn coral" disabled={busy} onClick={() => decide('discount')}> Prisavdrag {discountPct} %</button>
-            <button className="btn ghost" disabled={busy} onClick={() => decide('full_payout')}> Full utbetalning</button>
+          {!pctValid && <p className="error" role="alert">Ange en procent mellan 1 och 100.</p>}
+          <div className="refund-preview" aria-live="polite">
+            <strong>Förhandsvisning – exakt fördelning innan du bekräftar</strong>
+            {previewState === 'loading' && <p className="muted">Räknar ut fördelningen för {pctNumber} %…</p>}
+            {previewState === 'error' && (
+              <p className="error" role="alert">
+                Kunde inte hämta förhandsvisning: {previewError} Beslut om återbetalning
+                kan inte bekräftas förrän fördelningen visas.
+              </p>
+            )}
+            {previewReady && (
+              <div className="price-box refund-split">
+                <div className="price-row"><span>Bokningens pris</span><span>{krExact(pvTotal)}</span></div>
+                <div className="price-row"><span>Tillbaka till kunden ({pctNumber} %)</span>
+                  <strong>{pvRefund !== undefined ? krExact(pvRefund) : '–'}</strong></div>
+                <div className="price-row"><span>Till städaren</span>
+                  <strong>{pvWorker !== undefined ? krExact(pvWorker) : '–'}</strong></div>
+                <div className="price-row"><span>Serviceavgift till Dclean</span>
+                  <span>{pvCommission !== undefined ? krExact(pvCommission) : '–'}</span></div>
+                {pv.remaining_amount !== undefined && (
+                  <div className="price-row"><span>Kvar efter återbetalning</span><span>{krExact(pv.remaining_amount)}</span></div>
+                )}
+              </div>
+            )}
+          </div>
+          <label>Anteckning <span className="opt">(skickas till kund & städare)</span></label>
+          <input value={note} onChange={e => setNote(e.target.value)} placeholder="Motivering…" />
+          <div className="admin-actions" style={{ marginTop: 14 }}>
+            <button className="btn" disabled={busy} onClick={() => decide('recleaning')}>Omstädning</button>
+            <button className="btn coral" disabled={busy || !previewReady}
+              title={previewReady ? '' : 'Vänta på förhandsvisningen av exakt fördelning'}
+              onClick={() => decide('discount')}>
+              Bekräfta återbetalning {pctValid ? pctNumber : '–'} %
+              {previewReady && pvRefund !== undefined ? ` (${krExact(pvRefund)})` : ''}
+            </button>
+            <button className="btn ghost" disabled={busy} onClick={() => decide('full_payout')}>Full utbetalning</button>
           </div>
         </>
       )}
@@ -5420,7 +5544,7 @@ function AdminUserCreateForm({ role, onCancel, onCreated, showToast }) {
   );
 }
 
-function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestCompletion, onSaved, onChanged, showToast }) {
+function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestCompletion, onSaved, onChanged, showToast, onOpenDetail }) {
   const isWorker = role === 'worker';
   const [q, setQ] = useState('');
   const [status, setStatusFilter] = useState('all');
@@ -5541,7 +5665,15 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
             <div className="admin-user-main">
               <Avatar name={u.name} photoUrl={u.photo_url} />
               <div className="admin-user-identity">
-                <h4>{u.name}</h4>
+                <h4>
+                  <button type="button" className="admin-user-name-link"
+                    onClick={() => onOpenDetail?.(u)} title="Visa alla uppgifter">
+                    {u.name} <Icon name="chevronRight" size={16} />
+                  </button>
+                </h4>
+                <p className="muted small-text">Internt ID #{u.id}
+                  {(u.worker_code || u.dclean_id) ? ` · Dclean-ID ${u.worker_code || u.dclean_id}` : ''}
+                  {u.blocked || u.is_blocked || u.status === 'blocked' ? ' · Blockerad' : ''}</p>
                 <p>{u.email}{u.phone ? <> · <a href={`tel:${u.phone}`}>{u.phone}</a></> : ''}</p>
                 <p className="muted">{[u.address, u.postal_code, u.city, u.area].filter(Boolean).join(', ') || 'Adress saknas'}</p>
                 {isWorker && <p className="muted">
@@ -5567,7 +5699,10 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
               </div>
             </div>
             <div className="admin-actions">
-              <button className="btn small" onClick={() => setEditingId(editingId === u.id ? null : u.id)}>
+              <button className="btn small" onClick={() => onOpenDetail?.(u)}>
+                <Icon name="user" size={15} /> Visa detaljer
+              </button>
+              <button className="btn ghost small" onClick={() => setEditingId(editingId === u.id ? null : u.id)}>
                 {editingId === u.id ? 'Stäng redigering' : 'Redigera'}
               </button>
               {u.status !== 'approved' && <button className="btn small" onClick={() => onStatus(u.id, 'approved')}>Godkänn</button>}
@@ -5630,7 +5765,1038 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
   );
 }
 
-function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
+
+/* ================= Lösenord, AI-support, admin-detalj, audit =================
+   Backend byggs parallellt: svar normaliseras defensivt (flera möjliga
+   fältnamn) och några POST-vägar har 404-fallback till synonym endpoint. */
+
+const asArray = (d, keys = []) => {
+  if (Array.isArray(d)) return d;
+  for (const k of keys) if (Array.isArray(d?.[k])) return d[k];
+  return [];
+};
+const pickVal = (o, keys, fallback = undefined) => {
+  for (const k of keys) if (o?.[k] !== undefined && o?.[k] !== null && o?.[k] !== '') return o[k];
+  return fallback;
+};
+/* Exakt belopp: öre visas när de finns (reklamationssplit får ej avrundas bort). */
+const krExact = (n) => {
+  const v = Number(n || 0);
+  return v.toLocaleString(locale(), {
+    minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2,
+  }) + ' kr';
+};
+const fmtDateTime = (d) => {
+  if (!d) return '–';
+  const date = new Date(d);
+  if (Number.isNaN(date.getTime())) return String(d);
+  return date.toLocaleString(locale(), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+const yesNo = (v) => (v ? 'Ja' : 'Nej');
+/* Prova synonyma endpoints bara när den första saknas (404/405/501). */
+async function apiTry(calls) {
+  let lastErr = null;
+  for (const call of calls) {
+    try { return await call(); } catch (err) {
+      lastErr = err;
+      if (![404, 405, 501].includes(err.status)) throw err;
+    }
+  }
+  throw lastErr;
+}
+async function copyToClipboard(text, showToast) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast?.('Kopierat');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); showToast?.('Kopierat'); }
+    catch { showToast?.('Kunde inte kopiera – markera texten manuellt'); }
+    ta.remove();
+  }
+}
+
+function DetailRow({ label, children }) {
+  if (children === undefined || children === null || children === '') return null;
+  return (
+    <div className="detail-row">
+      <span className="detail-label">{label}</span>
+      <span className="detail-value">{children}</span>
+    </div>
+  );
+}
+function DetailSection({ title, icon, children }) {
+  return (
+    <section className="card detail-section">
+      <h3>{icon && <Icon name={icon} size={19} />} {title}</h3>
+      {children}
+    </section>
+  );
+}
+
+/* ---------- byt lösenord (tvång efter tillfälligt lösenord + frivilligt) ---------- */
+function ChangePasswordForm({ showToast, onDone = null, forced = false }) {
+  const [form, setForm] = useState({ current: '', next: '', confirm: '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
+  const submit = async (e) => {
+    e.preventDefault(); setError('');
+    if (form.next.length < 6) { setError('Det nya lösenordet måste vara minst 6 tecken.'); return; }
+    if (form.next !== form.confirm) { setError('Lösenorden matchar inte. Kontrollera och försök igen.'); return; }
+    if (form.current && form.next === form.current) { setError('Det nya lösenordet måste skilja sig från det tillfälliga/nuvarande.'); return; }
+    setBusy(true);
+    try {
+      const data = await api('/api/auth/change-password', {
+        method: 'POST',
+        body: { current_password: form.current, old_password: form.current, new_password: form.next, password: form.next },
+      });
+      setForm({ current: '', next: '', confirm: '' });
+      showToast?.('Lösenordet är bytt');
+      onDone?.(data);
+    } catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+  return (
+    <form onSubmit={submit}>
+      {error && <div className="error" role="alert">{error}</div>}
+      <label>{forced ? 'Tillfälligt lösenord (det du loggade in med)' : 'Nuvarande lösenord'}</label>
+      <input type="password" value={form.current} onChange={set('current')} required
+        autoComplete="current-password" />
+      <label>Nytt lösenord</label>
+      <input type="password" value={form.next} onChange={set('next')} required minLength={6}
+        autoComplete="new-password" placeholder="Minst 6 tecken" />
+      <label>Upprepa nytt lösenord</label>
+      <input type="password" value={form.confirm} onChange={set('confirm')} required minLength={6}
+        autoComplete="new-password" />
+      <button className="btn block" style={{ marginTop: 18 }} disabled={busy}>
+        <Icon name="key" size={18} /> {busy ? 'Byter…' : 'Byt lösenord'}
+      </button>
+    </form>
+  );
+}
+
+function MustChangePassword({ user, setUser, showToast, onLogout }) {
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Byt lösenord">
+      <div className="modal-card must-change-card">
+        <h2><Icon name="shield" size={24} /> Byt lösenord</h2>
+        <p className="muted" style={{ marginTop: 8 }}>
+          Hej {user.name?.split(' ')[0]}! Du loggade in med ett tillfälligt lösenord.
+          Välj ett eget lösenord för att fortsätta – det tillfälliga slutar gälla direkt.
+        </p>
+        <ChangePasswordForm forced showToast={showToast}
+          onDone={(data) => setUser(data?.user || { ...user, must_change_password: false })} />
+        <button type="button" className="btn ghost block" style={{ marginTop: 12 }} onClick={onLogout}>
+          <Icon name="logout" size={18} /> Logga ut i stället
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- glömt lösenord: e-postkod ---------- */
+function ForgotPassword({ initialEmail = '', onBack, showToast }) {
+  const [step, setStep] = useState('email'); // email | code | done
+  const [email, setEmail] = useState(initialEmail || '');
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const sendCode = async (e) => {
+    e.preventDefault(); setError(''); setInfo(''); setBusy(true);
+    try {
+      const data = await api('/api/auth/forgot-password', { method: 'POST', body: { email: email.trim(), identifier: email.trim() } });
+      setInfo(data?.message || 'Om e-postadressen har ett konto har vi skickat en kod dit. Koden gäller en begränsad tid.');
+      setStep('code');
+    } catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+  const reset = async (e) => {
+    e.preventDefault(); setError('');
+    if (password.length < 6) { setError('Det nya lösenordet måste vara minst 6 tecken.'); return; }
+    if (password !== confirm) { setError('Lösenorden matchar inte. Kontrollera och försök igen.'); return; }
+    setBusy(true);
+    try {
+      await api('/api/auth/reset-password', {
+        method: 'POST',
+        body: { email: email.trim(), identifier: email.trim(), code: code.trim(), token: code.trim(), new_password: password, password },
+      });
+      setStep('done');
+      showToast?.('Lösenordet är återställt – logga in med det nya');
+    } catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="card form-card">
+      <PageHeader title="Glömt lösenord?" onBack={onBack} />
+      {error && <div className="error" role="alert">{error}</div>}
+      {info && step !== 'done' && <div className="success" role="status">{info}</div>}
+      {step === 'email' && (
+        <form onSubmit={sendCode}>
+          <p className="muted">Ange e-postadressen för ditt konto så skickar vi en återställningskod dit.</p>
+          <label>E-post</label>
+          <input type="email" value={email} onChange={e => setEmail(e.target.value)} required
+            autoComplete="email" placeholder="namn@exempel.se" />
+          <button className="btn block" style={{ marginTop: 18 }} disabled={busy}>
+            <Icon name="mail" size={18} /> {busy ? 'Skickar…' : 'Skicka kod via e-post'}
+          </button>
+        </form>
+      )}
+      {step === 'code' && (
+        <form onSubmit={reset}>
+          <p className="muted">Ange koden från e-postmeddelandet till <strong>{email}</strong> och välj ett nytt lösenord.</p>
+          <label>Kod från e-post</label>
+          <input value={code} onChange={e => setCode(e.target.value)} required inputMode="numeric"
+            autoComplete="one-time-code" placeholder="6-siffrig kod" className="code-input" />
+          <label>Nytt lösenord</label>
+          <input type="password" value={password} onChange={e => setPassword(e.target.value)} required
+            minLength={6} autoComplete="new-password" placeholder="Minst 6 tecken" />
+          <label>Upprepa nytt lösenord</label>
+          <input type="password" value={confirm} onChange={e => setConfirm(e.target.value)} required
+            minLength={6} autoComplete="new-password" />
+          <button className="btn block" style={{ marginTop: 18 }} disabled={busy}>
+            <Icon name="key" size={18} /> {busy ? 'Återställer…' : 'Återställ lösenord'}
+          </button>
+          <button type="button" className="btn ghost block" style={{ marginTop: 10 }} disabled={busy}
+            onClick={() => { setStep('email'); setCode(''); }}>
+            Fick du ingen kod? Skicka igen
+          </button>
+        </form>
+      )}
+      {step === 'done' && (
+        <>
+          <div className="success" role="status">Klart! Ditt lösenord är återställt.</div>
+          <button type="button" className="btn block" onClick={onBack}>
+            <Icon name="login" size={18} /> Logga in med nytt lösenord
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ---------- support: AI-assistent + mina ärenden ---------- */
+const TICKET_STATUS_LABEL = {
+  open: 'Öppet', pending: 'Väntar', in_progress: 'Pågår', answered: 'Besvarat',
+  waiting_customer: 'Väntar på dig', waiting_admin: 'Väntar på admin',
+  resolved: 'Löst', closed: 'Stängt',
+};
+const ticketStatusLabel = (s) => TICKET_STATUS_LABEL[s] || s || 'Öppet';
+const ticketMessages = (t) => asArray(t, ['messages', 'replies', 'thread']);
+const msgText = (m) => pickVal(m, ['body', 'message', 'text', 'content'], '');
+const msgFromAdmin = (m) => Boolean(m?.is_admin) || ['admin', 'support', 'agent'].includes(m?.sender_role || m?.author_role || m?.role);
+
+function TicketThread({ ticket, onReply, replyBusy }) {
+  const [draft, setDraft] = useState('');
+  const messages = ticketMessages(ticket);
+  const closed = ['resolved', 'closed'].includes(ticket.status);
+  return (
+    <div className="ticket-thread">
+      {messages.length === 0 && ticket.message && (
+        <div className="chat-bubble"><p>{ticket.message}</p></div>
+      )}
+      <div className="chat-messages ticket-messages">
+        {messages.map((m, i) => (
+          <div key={m.id ?? i} className={'chat-bubble' + (msgFromAdmin(m) ? ' from-admin' : ' mine')}>
+            <small className="muted">
+              {m.sender_name || m.author_name || (msgFromAdmin(m) ? 'Dclean support' : 'Du')}
+              {m.created_at ? ` · ${fmtDateTime(m.created_at)}` : ''}
+            </small>
+            <p>{msgText(m)}</p>
+          </div>
+        ))}
+      </div>
+      {!closed && onReply && (
+        <form className="chat-compose" onSubmit={async (e) => {
+          e.preventDefault();
+          if (!draft.trim()) return;
+          await onReply(ticket, draft.trim());
+          setDraft('');
+        }}>
+          <input value={draft} onChange={e => setDraft(e.target.value)}
+            placeholder="Skriv ett svar…" aria-label="Skriv ett svar" />
+          <button className="btn chat-send" disabled={replyBusy || !draft.trim()}>Skicka</button>
+        </form>
+      )}
+      {closed && <p className="muted small-text">Ärendet är {ticketStatusLabel(ticket.status).toLowerCase()}. Skapa ett nytt ärende via AI-assistenten om du behöver mer hjälp.</p>}
+    </div>
+  );
+}
+
+function SupportAssistantPage({ user, showToast, onBack }) {
+  const [tab, setTab] = useState('assistant'); // assistant | tickets
+  const [messages, setMessages] = useState([{
+    role: 'assistant',
+    text: `Hej ${user?.name?.split(' ')[0] || ''}! Jag är Dcleans AI-assistent. Fråga mig om bokningar, betalning, reklamation eller ditt konto – kan jag inte hjälpa skapar jag ett ärende till en människa.`,
+  }]);
+  const [draft, setDraft] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
+  const [canEscalate, setCanEscalate] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [tickets, setTickets] = useState(null);
+  const [openTicketId, setOpenTicketId] = useState(null);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const context = { role: user?.role, page: 'support', lang: getLang() };
+
+  const loadTickets = () => api('/api/support/tickets')
+    .then(d => setTickets(asArray(d, ['tickets', 'items'])))
+    .catch(err => { setTickets([]); showToast?.(err.message); });
+  useEffect(() => { if (tab === 'tickets' && tickets === null) loadTickets(); }, [tab]); // eslint-disable-line
+
+  const ask = async (text) => {
+    const message = String(text || '').trim();
+    if (!message || busy) return;
+    setMessages(prev => [...prev, { role: 'user', text: message }]);
+    setDraft(''); setSuggestions([]); setBusy(true);
+    try {
+      const data = await api('/api/support/assistant', { method: 'POST', body: { message, context } });
+      const answer = pickVal(data, ['answer', 'reply', 'message', 'text'],
+        'Jag kunde inte svara på det just nu. Vill du att jag skapar ett supportärende?');
+      setMessages(prev => [...prev, { role: 'assistant', text: answer }]);
+      setSuggestions(asArray(data, ['suggestions', 'quick_replies']));
+      setCanEscalate(Boolean(data?.can_escalate ?? data?.canEscalate));
+    } catch (err) {
+      setMessages(prev => [...prev, {
+        role: 'assistant',
+        text: 'Assistenten är inte tillgänglig just nu. Du kan ändå skapa ett supportärende så hjälper en människa dig.',
+      }]);
+      setCanEscalate(true);
+      showToast?.(err.message);
+    }
+    setBusy(false);
+  };
+
+  const escalate = async () => {
+    if (busy) return;
+    setBusy(true);
+    const lastUser = [...messages].reverse().find(m => m.role === 'user')?.text || '';
+    const transcript = messages.map(m => `${m.role === 'user' ? 'Användare' : 'AI-assistent'}: ${m.text}`).join('\n');
+    const body = {
+      escalate: true, message: lastUser || 'Behöver hjälp av support',
+      subject: lastUser ? lastUser.slice(0, 90) : 'Supportärende från AI-assistenten',
+      context, conversation: transcript,
+    };
+    try {
+      const data = await apiTry([
+        () => api('/api/support/assistant', { method: 'POST', body }),
+        () => api('/api/support/tickets', { method: 'POST', body }),
+      ]);
+      const ticket = data?.ticket || data;
+      showToast?.(ticket?.id ? `Supportärende #${ticket.id} skapat – vi svarar här i appen` : 'Supportärende skapat – vi svarar här i appen');
+      setMessages(prev => [...prev, {
+        role: 'assistant',
+        text: ticket?.id
+          ? `Klart! Supportärende #${ticket.id} är skapat. Du hittar det under Mina ärenden och får notis när vi svarar.`
+          : 'Klart! Supportärendet är skapat. Du hittar det under Mina ärenden och får notis när vi svarar.',
+      }]);
+      setCanEscalate(false);
+      setTickets(null);
+    } catch (err) { showToast?.(err.message); }
+    setBusy(false);
+  };
+
+  const replyTicket = async (ticket, message) => {
+    setReplyBusy(true);
+    try {
+      await apiTry([
+        () => api(`/api/support/tickets/${ticket.id}/messages`, { method: 'POST', body: { message } }),
+        () => api(`/api/support/tickets/${ticket.id}/reply`, { method: 'POST', body: { message } }),
+      ]);
+      showToast?.('Svar skickat');
+      await loadTickets();
+    } catch (err) { showToast?.(err.message); }
+    setReplyBusy(false);
+  };
+
+  const askedSomething = messages.some(m => m.role === 'user');
+  return (
+    <div className="app-page">
+      <PageHeader title="AI-assistent & hjälp" subtitle="Fråga direkt eller skapa ett supportärende." onBack={onBack} />
+      <div className="segmented support-tabs" role="tablist" aria-label="Support">
+        <button type="button" role="tab" aria-selected={tab === 'assistant'}
+          className={tab === 'assistant' ? 'active' : ''} onClick={() => setTab('assistant')}>
+          <Icon name="sparkles" size={17} /> AI-assistent
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'tickets'}
+          className={tab === 'tickets' ? 'active' : ''} onClick={() => setTab('tickets')}>
+          <Icon name="message" size={17} /> Mina ärenden
+        </button>
+      </div>
+
+      {tab === 'assistant' && (
+        <div className="card support-card">
+          <div className="chat-messages support-messages" aria-live="polite">
+            {messages.map((m, i) => (
+              <div key={i} className={'chat-bubble' + (m.role === 'user' ? ' mine' : ' from-admin')}>
+                <small className="muted">{m.role === 'user' ? 'Du' : 'Dclean AI-assistent'}</small>
+                <p>{m.text}</p>
+              </div>
+            ))}
+            {busy && <div className="chat-bubble from-admin"><p className="muted">Assistenten skriver…</p></div>}
+          </div>
+          {suggestions.length > 0 && (
+            <div className="quick-messages" aria-label="Förslag">
+              {suggestions.map((s, i) => {
+                const label = typeof s === 'string' ? s : (s.label || s.text || s.message || '');
+                if (!label) return null;
+                return <button key={i} type="button" disabled={busy} onClick={() => ask(label)}>{label}</button>;
+              })}
+            </div>
+          )}
+          <form className="chat-compose" onSubmit={(e) => { e.preventDefault(); ask(draft); }}>
+            <input value={draft} onChange={e => setDraft(e.target.value)}
+              placeholder="Skriv din fråga…" aria-label="Skriv din fråga" />
+            <button className="btn chat-send" disabled={busy || !draft.trim()}>
+              <Icon name="arrowUp" size={17} /> Fråga
+            </button>
+          </form>
+          {askedSomething && (
+            <button type="button" disabled={busy} onClick={escalate}
+              className={'btn block support-escalate' + (canEscalate ? '' : ' soft')}>
+              <Icon name="users" size={18} />
+              {canEscalate ? 'Skapa supportärende till en människa' : 'Behöver du mänsklig hjälp? Skapa ärende'}
+            </button>
+          )}
+          <p className="muted small-text" style={{ marginTop: 10 }}>
+            Vid akut fara ring alltid 112. Dela aldrig lösenord eller BankID-koder i chatten.
+          </p>
+        </div>
+      )}
+
+      {tab === 'tickets' && (
+        tickets === null
+          ? <p className="muted">Hämtar dina ärenden…</p>
+          : tickets.length === 0
+            ? <Empty icon="message" title="Inga supportärenden ännu"
+                text="Fråga AI-assistenten först – kan den inte hjälpa skapar du ett ärende där med ett tryck." />
+            : <div className="ticket-list">
+                {tickets.map(t => (
+                  <article className="card ticket-card" key={t.id}>
+                    <button type="button" className="ticket-head"
+                      onClick={() => setOpenTicketId(openTicketId === t.id ? null : t.id)}
+                      aria-expanded={openTicketId === t.id}>
+                      <span className="ticket-head-text">
+                        <strong>#{t.id} {t.subject || t.title || 'Supportärende'}</strong>
+                        <small className="muted">{fmtDateTime(t.updated_at || t.created_at)}</small>
+                      </span>
+                      <span className={'badge ' + (['resolved', 'closed'].includes(t.status) ? 'approved' : 'pending')}>
+                        {ticketStatusLabel(t.status)}
+                      </span>
+                      <Icon name="chevronRight" size={19} />
+                    </button>
+                    {openTicketId === t.id && (
+                      <TicketThread ticket={t} onReply={replyTicket} replyBusy={replyBusy} />
+                    )}
+                  </article>
+                ))}
+              </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- admin: supportkö ---------- */
+function AdminSupportQueue({ showToast }) {
+  const [tickets, setTickets] = useState(null);
+  const [filter, setFilter] = useState('all');
+  const [selected, setSelected] = useState(null);
+  const [reply, setReply] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = () => api('/api/admin/support/tickets')
+    .then(d => setTickets(asArray(d, ['tickets', 'items'])))
+    .catch(err => { setTickets([]); showToast?.(err.message); });
+  useEffect(() => { load(); }, []); // eslint-disable-line
+
+  const openTicket = async (t) => {
+    setSelected(t); setReply('');
+    try {
+      const d = await api(`/api/admin/support/tickets/${t.id}`);
+      setSelected(d?.ticket || d || t);
+    } catch { /* listobjektet räcker om detalj-endpoint saknas */ }
+    window.scrollTo({ top: 0 });
+  };
+  const sendReply = async (e) => {
+    e.preventDefault();
+    if (!reply.trim() || busy) return;
+    setBusy(true);
+    try {
+      await apiTry([
+        () => api(`/api/admin/support/tickets/${selected.id}/reply`, { method: 'POST', body: { message: reply.trim() } }),
+        () => api(`/api/admin/support/tickets/${selected.id}/messages`, { method: 'POST', body: { message: reply.trim() } }),
+      ]);
+      showToast?.('Svar skickat till användaren');
+      setReply('');
+      await load();
+      const fresh = await api(`/api/admin/support/tickets/${selected.id}`).catch(() => null);
+      if (fresh) setSelected(fresh.ticket || fresh);
+    } catch (err) { showToast?.(err.message); }
+    setBusy(false);
+  };
+  const setStatus = async (status) => {
+    setBusy(true);
+    try {
+      await apiTry([
+        () => api(`/api/admin/support/tickets/${selected.id}/status`, { method: 'PUT', body: { status } }),
+        () => api(`/api/admin/support/tickets/${selected.id}/status`, { method: 'PATCH', body: { status } }),
+        () => api(`/api/admin/support/tickets/${selected.id}`, { method: 'PUT', body: { status } }),
+      ]);
+      setSelected(s => ({ ...s, status }));
+      showToast?.(`Ärendet markerat: ${ticketStatusLabel(status)}`);
+      load();
+    } catch (err) { showToast?.(err.message); }
+    setBusy(false);
+  };
+
+  if (selected) {
+    return (
+      <div className="app-page">
+        <PageHeader title={`Supportärende #${selected.id}`}
+          subtitle={selected.subject || selected.title || ''}
+          onBack={() => setSelected(null)} />
+        <div className="card">
+          <p className="muted">
+            {selected.user_name || selected.customer_name || selected.worker_name || 'Användare'}
+            {(selected.user_role || selected.role) ? ` (${selected.user_role || selected.role})` : ''}
+            {selected.user_email ? ` · ${selected.user_email}` : ''}
+            {selected.booking_id ? ` · bokning #${selected.booking_id}` : ''}
+            {' · '}{fmtDateTime(selected.created_at)}
+          </p>
+          <div className="admin-actions" role="group" aria-label="Ärendestatus">
+            {['open', 'in_progress', 'answered', 'resolved', 'closed'].map(s => (
+              <button key={s} type="button" disabled={busy || selected.status === s}
+                className={'btn small' + (selected.status === s ? '' : ' ghost')}
+                onClick={() => setStatus(s)}>{ticketStatusLabel(s)}</button>
+            ))}
+          </div>
+          <TicketThread ticket={selected} />
+          <form onSubmit={sendReply} style={{ marginTop: 14 }}>
+            <label>Svara användaren</label>
+            <textarea rows="3" value={reply} onChange={e => setReply(e.target.value)}
+              placeholder="Skriv svaret som användaren ser i appen…" />
+            <button className="btn block" style={{ marginTop: 12 }} disabled={busy || !reply.trim()}>
+              <Icon name="message" size={18} /> {busy ? 'Skickar…' : 'Skicka svar'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const visible = (tickets || []).filter(t => filter === 'all'
+    || (filter === 'active' ? !['resolved', 'closed'].includes(t.status) : t.status === filter));
+  return (
+    <>
+      <div className="admin-list-head">
+        <div>
+          <h3>Supportkö{tickets ? ` (${tickets.length})` : ''}</h3>
+          <p className="muted">Ärenden som eskalerats från AI-assistenten. Tryck på ett ärende för att svara.</p>
+        </div>
+        <button type="button" className="btn ghost small" onClick={load}>
+          <Icon name="refresh" size={15} /> Uppdatera
+        </button>
+      </div>
+      <div className="tabs" role="tablist" aria-label="Filtrera ärenden">
+        {[['all', 'Alla'], ['active', 'Aktiva'], ['open', 'Öppna'], ['in_progress', 'Pågår'],
+          ['answered', 'Besvarade'], ['resolved', 'Lösta'], ['closed', 'Stängda']].map(([id, label]) => (
+          <button key={id} type="button" className={filter === id ? 'active' : ''}
+            onClick={() => setFilter(id)}>{label}</button>
+        ))}
+      </div>
+      {tickets === null
+        ? <p className="muted">Hämtar supportärenden…</p>
+        : visible.length === 0
+          ? <Empty icon="message" title="Inga ärenden här" text="Nya eskaleringar från AI-assistenten dyker upp i kön direkt." />
+          : <div className="ticket-list">
+              {visible.map(t => (
+                <button type="button" className="card ticket-card ticket-row" key={t.id} onClick={() => openTicket(t)}>
+                  <span className="ticket-head-text">
+                    <strong>#{t.id} {t.subject || t.title || 'Supportärende'}</strong>
+                    <small className="muted">
+                      {t.user_name || t.customer_name || t.worker_name || 'Användare'}
+                      {(t.user_role || t.role) ? ` · ${t.user_role || t.role}` : ''}
+                      {' · '}{fmtDateTime(t.updated_at || t.created_at)}
+                    </small>
+                    {(t.last_message || t.message) && (
+                      <small className="ticket-preview">{t.last_message || t.message}</small>
+                    )}
+                  </span>
+                  <span className={'badge ' + (['resolved', 'closed'].includes(t.status) ? 'approved' : 'pending')}>
+                    {ticketStatusLabel(t.status)}
+                  </span>
+                  <Icon name="chevronRight" size={19} />
+                </button>
+              ))}
+            </div>}
+    </>
+  );
+}
+
+/* ---------- admin: auditlogg ---------- */
+function AdminAuditLog({ showToast }) {
+  const [entries, setEntries] = useState(null);
+  const [q, setQ] = useState('');
+  const load = () => api('/api/admin/audit-log')
+    .then(d => setEntries(asArray(d, ['entries', 'logs', 'items', 'audit_log'])))
+    .catch(err => { setEntries([]); showToast?.(err.message); });
+  useEffect(() => { load(); }, []); // eslint-disable-line
+  const needle = q.trim().toLowerCase();
+  const visible = (entries || []).filter(e => !needle
+    || JSON.stringify(e).toLowerCase().includes(needle));
+  const detailText = (e) => {
+    const d = pickVal(e, ['details', 'detail', 'description', 'message', 'note', 'metadata', 'meta', 'changes']);
+    if (!d) return '';
+    if (typeof d === 'string') return d;
+    try { return JSON.stringify(d); } catch { return ''; }
+  };
+  return (
+    <>
+      <div className="admin-list-head">
+        <div>
+          <h3>Auditlogg{entries ? ` (${entries.length})` : ''}</h3>
+          <p className="muted">Vem gjorde vad och när: lösenordsåtgärder, blockeringar, beslut och ändringar.</p>
+        </div>
+        <button type="button" className="btn ghost small" onClick={load}>
+          <Icon name="refresh" size={15} /> Uppdatera
+        </button>
+      </div>
+      <label htmlFor="audit-search">Sök i loggen</label>
+      <input id="audit-search" type="search" value={q} onChange={e => setQ(e.target.value)}
+        placeholder="Åtgärd, person, användar-ID…" style={{ maxWidth: 480 }} />
+      {entries === null
+        ? <p className="muted" style={{ marginTop: 14 }}>Hämtar auditlogg…</p>
+        : visible.length === 0
+          ? <div style={{ marginTop: 14 }}><Empty icon="file" title="Inga loggposter" text="Adminåtgärder loggas här automatiskt." /></div>
+          : <div className="audit-list">
+              {visible.map((e, i) => (
+                <article className="card audit-row" key={e.id ?? i}>
+                  <div className="audit-main">
+                    <strong>{pickVal(e, ['action_label', 'action', 'event', 'type'], 'Åtgärd')}</strong>
+                    <span className="muted">
+                      {pickVal(e, ['actor_name', 'admin_name', 'actor', 'admin', 'user_name'], 'Admin')}
+                      {e.actor_id ? ` (#${e.actor_id})` : ''}
+                      {(e.target_name || e.target_user_name) ? ` → ${e.target_name || e.target_user_name}` : ''}
+                      {(e.target_id || e.target_user_id) ? ` (#${e.target_id || e.target_user_id})` : ''}
+                      {e.target_type ? ` · ${e.target_type}` : ''}
+                    </span>
+                    {detailText(e) && <span className="audit-detail">{detailText(e)}</span>}
+                  </div>
+                  <span className="muted audit-time">
+                    {fmtDateTime(e.created_at || e.timestamp || e.at)}
+                    {e.ip_address || e.ip ? <><br />{e.ip_address || e.ip}</> : null}
+                  </span>
+                </article>
+              ))}
+            </div>}
+    </>
+  );
+}
+
+/* ---------- admin: användardetalj (egen sida) ---------- */
+const SENSITIVE_KEY = /password|passwd|hash|token|secret|personnummer|personal_number|ssn|bank_account|account_number|clearing|iban|otp|code_hash|reset|activation_code/i;
+const SHOWN_USER_KEYS = new Set([
+  'id', 'name', 'email', 'phone', 'role', 'status', 'worker_code', 'dclean_id', 'customer_code',
+  'public_id', 'code', 'username', 'photo_url', 'address', 'postal_code', 'city', 'area', 'bio',
+  'headline', 'experience_years', 'languages', 'skills', 'hourly_rate', 'suggested_rate',
+  'supplies_mode', 'supplies_fee', 'supplies_note', 'available', 'rating_avg', 'rating_count',
+  'account_activated', 'email_verified', 'phone_verified', 'bankid_verified', 'identity_linked',
+  'profile_completion', 'admin_note', 'created_at', 'updated_at', 'last_login_at', 'last_login',
+  'blocked', 'is_blocked', 'blocked_at', 'block_reason', 'must_change_password',
+  'password_changed_at', 'id_card_blocked', 'documents', 'bookings', 'earnings', 'reviews',
+  'bank_masked', 'worker_bank_masked', 'swish_masked', 'worker_swish_masked', 'has_bank',
+  'has_swish', 'bank_holder', 'needs_completion', 'resubmitted_at', 'completion_message',
+]);
+
+function AdminUserDetail({ userId, fallbackUser = null, onBack, showToast, onChanged }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busyAction, setBusyAction] = useState('');
+  const [tempPassword, setTempPassword] = useState(''); // visas en gång, sparas aldrig
+  const [contact, setContact] = useState({ email: '', phone: '' });
+
+  const load = async () => {
+    setLoading(true); setError('');
+    try {
+      const d = await api(`/api/admin/users/${userId}/detail`);
+      setData(d);
+      const u = d?.user || d;
+      setContact({ email: u?.email || '', phone: u?.phone || '' });
+    } catch (err) {
+      setError(err.message);
+      if (fallbackUser) {
+        setData({ user: fallbackUser });
+        setContact({ email: fallbackUser.email || '', phone: fallbackUser.phone || '' });
+      }
+    }
+    setLoading(false);
+  };
+  useEffect(() => { load(); }, [userId]); // eslint-disable-line
+  useEffect(() => () => setTempPassword(''), []);
+
+  const u = data?.user || data || fallbackUser || {};
+  const bookings = asArray(data, ['bookings']) .length ? asArray(data, ['bookings']) : asArray(u, ['bookings']);
+  const documents = asArray(data, ['documents', 'docs']).length
+    ? asArray(data, ['documents', 'docs']) : asArray(u, ['documents', 'docs']);
+  const reviews = asArray(data, ['reviews']).length ? asArray(data, ['reviews']) : asArray(u, ['reviews']);
+  const earningsRaw = pickVal(data, ['earnings', 'income'], pickVal(u, ['earnings', 'income'], {}));
+  const earnings = earningsRaw && typeof earningsRaw === 'object' && !Array.isArray(earningsRaw) ? earningsRaw : {};
+  const payments = asArray(data, ['payments', 'payouts']).length
+    ? asArray(data, ['payments', 'payouts'])
+    : Array.isArray(earningsRaw) ? earningsRaw
+    : asArray(earnings, ['payments', 'payouts', 'bookings']);
+  const stats = (data?.stats && typeof data.stats === 'object') ? data.stats : {};
+  const isWorker = u.role === 'worker';
+  const dcleanId = pickVal(u, ['worker_code', 'dclean_id', 'customer_code', 'public_id', 'code']);
+  const isBlocked = Boolean(u.blocked || u.is_blocked || u.blocked_at || u.status === 'blocked');
+  const extraEntries = Object.entries(u).filter(([k, v]) => !SHOWN_USER_KEYS.has(k)
+    && !SENSITIVE_KEY.test(k) && v !== null && v !== undefined && v !== ''
+    && typeof v !== 'object');
+
+  const runAction = async (key, fn, successMsg) => {
+    setBusyAction(key);
+    try {
+      const result = await fn();
+      if (successMsg) showToast?.(typeof successMsg === 'function' ? successMsg(result) : successMsg);
+      onChanged?.();
+      await load();
+      return result;
+    } catch (err) { showToast?.(err.message); return null; }
+    finally { setBusyAction(''); }
+  };
+
+  const sendReset = () => {
+    if (!window.confirm(`Skicka återställning av lösenord till ${u.name} (${u.email || 'e-post saknas'})?`)) return;
+    runAction('reset', () => apiTry([
+      () => api(`/api/admin/users/${userId}/send-password-reset`, { method: 'POST', body: {} }),
+      () => api(`/api/admin/users/${userId}/password-reset`, { method: 'POST', body: {} }),
+      () => api(`/api/admin/users/${userId}/reset-password`, { method: 'POST', body: { send_email: true } }),
+    ]), (d) => d?.message || `Återställningskod/länk skickad till ${u.email}`);
+  };
+
+  const makeTempPassword = async () => {
+    if (!window.confirm(`Skapa ett tillfälligt lösenord för ${u.name}? Det gamla lösenordet slutar gälla och personen måste byta vid nästa inloggning.`)) return;
+    setBusyAction('temp');
+    try {
+      const d = await apiTry([
+        () => api(`/api/admin/users/${userId}/temporary-password`, { method: 'POST', body: {} }),
+        () => api(`/api/admin/users/${userId}/temp-password`, { method: 'POST', body: {} }),
+        () => api(`/api/admin/users/${userId}/reset-password`, { method: 'POST', body: { temporary: true } }),
+      ]);
+      const pw = pickVal(d, ['temporary_password', 'temp_password', 'password', 'new_password']);
+      if (pw) {
+        setTempPassword(String(pw));
+        showToast?.('Tillfälligt lösenord skapat – visas bara en gång');
+      } else {
+        showToast?.(d?.message || 'Tillfälligt lösenord skapat och skickat till användaren');
+      }
+      onChanged?.();
+      setData(d => (d?.user
+        ? { ...d, user: { ...d.user, must_change_password: true } }
+        : { ...d, must_change_password: true }));
+    } catch (err) { showToast?.(err.message); }
+    setBusyAction('');
+  };
+
+  const resendActivation = () => runAction('activation', () => apiTry([
+    () => api(`/api/admin/users/${userId}/resend-activation`, { method: 'POST', body: {} }),
+    () => api(`/api/admin/users/${userId}/resend-activation-code`, { method: 'POST', body: {} }),
+  ]), (d) => d?.message || 'Ny aktiveringskod skickad');
+
+  const toggleBlock = () => {
+    if (isBlocked) {
+      if (!window.confirm(`Avblockera ${u.name}? Personen kan logga in igen.`)) return;
+      runAction('block', () => apiTry([
+        () => api(`/api/admin/users/${userId}/unblock`, { method: 'POST', body: {} }),
+        () => api(`/api/admin/users/${userId}/status`, {
+          method: 'PUT', body: { status: u.status_before_block || 'approved', note: '' },
+        }),
+      ]), `${u.name} är avblockerad`);
+    } else {
+      const reason = window.prompt(`Varför blockeras ${u.name}? (syns i auditloggen)`, '');
+      if (reason === null) return;
+      runAction('block', () => apiTry([
+        () => api(`/api/admin/users/${userId}/block`, { method: 'POST', body: { reason: reason.trim() } }),
+        () => api(`/api/admin/users/${userId}/status`, {
+          method: 'PUT', body: { status: 'blocked', note: reason.trim() },
+        }),
+      ]), `${u.name} är blockerad och kan inte logga in`);
+    }
+  };
+
+  const saveContact = async (e) => {
+    e.preventDefault();
+    /* Befintlig PUT tar hela formuläret: skicka med övriga fält oförändrade
+       så inget skrivs över när bara e-post/telefon ändras. */
+    const body = {
+      name: u.name || '', email: contact.email.trim(), phone: contact.phone.trim(),
+      address: u.address || '', postal_code: u.postal_code || '', city: u.city || '',
+      area: u.area || '', bio: u.bio || '', admin_note: u.admin_note || '',
+      headline: u.headline || '', experience_years: Number(u.experience_years) || 0,
+      languages: toList(u.languages).join(', '), skills: toList(u.skills).join(', '),
+      hourly_rate: Number(u.hourly_rate) || 0,
+      supplies_mode: u.supplies_mode || 'own',
+      supplies_fee: Number(u.supplies_fee) || 0, supplies_note: u.supplies_note || '',
+      available: Boolean(u.available),
+    };
+    await runAction('contact',
+      () => api(`/api/admin/users/${userId}`, { method: 'PUT', body }),
+      'E-post/telefon uppdaterat. Personen kan behöva aktivera kontot med ny kod.');
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="app-page">
+        <PageHeader title="Användardetaljer" onBack={onBack} />
+        <p className="muted">Hämtar alla uppgifter…</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-page admin-detail-page">
+      <PageHeader title={u.name || 'Användardetaljer'}
+        subtitle={`${isWorker ? 'Arbetare' : u.role === 'admin' ? 'Admin' : 'Kund'} · internt ID #${u.id ?? userId}`}
+        onBack={onBack}
+        action={<button type="button" className="btn ghost small" onClick={load} disabled={loading}>
+          <Icon name="refresh" size={15} /> Uppdatera
+        </button>} />
+      {error && <div className="error" role="alert">{error} Visar grunduppgifter från listan.</div>}
+
+      <div className="card detail-hero">
+        <Avatar name={u.name} photoUrl={u.photo_url} size="lg" />
+        <div className="detail-hero-text">
+          <h3>{u.name}</h3>
+          <p className="muted">{u.email}{u.phone ? ` · ${u.phone}` : ''}</p>
+          <div className="chips" style={{ marginTop: 8 }}>
+            <span className={'badge ' + (isBlocked ? 'rejected' : u.status)}>
+              {isBlocked ? 'Blockerad' : (STATUS_LABEL[u.status] || u.status || '–')}
+            </span>
+            <span className={'badge ' + (u.account_activated ? 'approved' : 'pending')}>
+              {u.account_activated ? 'Aktiverad' : 'Ej aktiverad'}
+            </span>
+            {u.bankid_verified && <span className="badge approved">BankID-verifierad</span>}
+            {u.must_change_password && <span className="badge pending">Måste byta lösenord</span>}
+            {isWorker && u.id_card_blocked && <span className="badge disputed">ID-kort spärrat</span>}
+          </div>
+        </div>
+        <div className="detail-ids">
+          <div><span>Internt ID</span><strong>#{u.id ?? userId}</strong></div>
+          <div><span>Dclean-ID</span><strong className="worker-code">{dcleanId || '–'}</strong></div>
+          {u.username && <div><span>Användarnamn</span><strong>{u.username}</strong></div>}
+        </div>
+      </div>
+
+      <DetailSection title="Alla uppgifter" icon="user">
+        <div className="detail-grid">
+          <DetailRow label="Namn">{u.name}</DetailRow>
+          <DetailRow label="Roll">{isWorker ? 'Arbetare' : u.role === 'admin' ? 'Admin' : 'Kund'}</DetailRow>
+          <DetailRow label="E-post">{u.email}</DetailRow>
+          <DetailRow label="Mobilnummer">{u.phone}</DetailRow>
+          <DetailRow label="Adress">{[u.address, u.postal_code, u.city].filter(Boolean).join(', ')}</DetailRow>
+          <DetailRow label="Område">{u.area}</DetailRow>
+          <DetailRow label="Rubrik">{u.headline}</DetailRow>
+          <DetailRow label="Beskrivning">{u.bio}</DetailRow>
+          {isWorker && <>
+            <DetailRow label="Timpris">{u.hourly_rate ? `${kr(u.hourly_rate)}/tim` : ''}</DetailRow>
+            <DetailRow label="Erfarenhet">{u.experience_years != null && u.experience_years !== '' ? `${u.experience_years} år` : ''}</DetailRow>
+            <DetailRow label="Språk">{toList(u.languages).join(', ')}</DetailRow>
+            <DetailRow label="Färdigheter">{toList(u.skills).join(', ')}</DetailRow>
+            <DetailRow label="Material">{suppliesChip(u)}</DetailRow>
+            <DetailRow label="Tillgänglig">{yesNo(u.available)}</DetailRow>
+            <DetailRow label="Betyg">{u.rating_count
+              ? `${Number(u.rating_avg || 0).toFixed(1).replace('.', ',')} (${u.rating_count} recensioner)` : 'Ny arbetare'}</DetailRow>
+          </>}
+          <DetailRow label="Profil komplett">{u.profile_completion
+            ? `${u.profile_completion.percent ?? 0} %${u.profile_completion.missing_labels?.length
+              ? ` · saknas: ${u.profile_completion.missing_labels.join(', ')}` : ''}` : ''}</DetailRow>
+          <DetailRow label="Konto aktiverat">{yesNo(u.account_activated)}</DetailRow>
+          <DetailRow label="E-post verifierad">{yesNo(u.email_verified)}</DetailRow>
+          <DetailRow label="SMS verifierad">{yesNo(u.phone_verified)}</DetailRow>
+          <DetailRow label="BankID-verifierad">{yesNo(u.bankid_verified)}</DetailRow>
+          <DetailRow label="Identitet kopplad">{u.identity_linked === undefined ? '' : yesNo(u.identity_linked)}</DetailRow>
+          <DetailRow label="Bankkonto">{pickVal(u, ['bank_masked', 'worker_bank_masked'])
+            || (u.has_bank ? 'Sparat (maskerat)' : '')}</DetailRow>
+          <DetailRow label="Swish">{pickVal(u, ['swish_masked', 'worker_swish_masked'])
+            || (u.has_swish ? 'Sparat (maskerat)' : '')}</DetailRow>
+          <DetailRow label="Registrerad">{u.created_at ? fmtDateTime(u.created_at) : ''}</DetailRow>
+          <DetailRow label="Senast uppdaterad">{u.updated_at ? fmtDateTime(u.updated_at) : ''}</DetailRow>
+          <DetailRow label="Senaste inloggning">{(u.last_login_at || u.last_login) ? fmtDateTime(u.last_login_at || u.last_login) : ''}</DetailRow>
+          <DetailRow label="Admin-notering">{u.admin_note}</DetailRow>
+          {isBlocked && <DetailRow label="Blockerad">{`${u.blocked_at ? fmtDateTime(u.blocked_at) : 'Ja'}${u.block_reason ? ` · ${u.block_reason}` : ''}`}</DetailRow>}
+          {extraEntries.map(([k, v]) => (
+            <DetailRow key={k} label={k.replace(/_/g, ' ')}>
+              {typeof v === 'boolean' ? yesNo(v) : String(v)}
+            </DetailRow>
+          ))}
+        </div>
+      </DetailSection>
+
+      <DetailSection title="Lösenord & kontoåtgärder" icon="shield">
+        <div className="info-box" style={{ marginTop: 0 }}>
+          <Icon name="key" size={17} /> <strong>Lösenordet visas aldrig</strong> – inte ens för admin.
+          Det lagras endast som en säker hash och kan inte läsas tillbaka.
+          {u.password_changed_at ? ` Senast bytt ${fmtDateTime(u.password_changed_at)}.` : ''}
+          {u.must_change_password ? ' Personen måste byta lösenord vid nästa inloggning.' : ''}
+        </div>
+        {tempPassword && (
+          <div className="warn-box temp-password-box" role="alert">
+            <strong>Tillfälligt lösenord – visas bara en gång:</strong>
+            <div className="temp-password-row">
+              <code>{tempPassword}</code>
+              <button type="button" className="btn small" onClick={() => copyToClipboard(tempPassword, showToast)}>
+                Kopiera
+              </button>
+              <button type="button" className="btn ghost small" onClick={() => setTempPassword('')}>
+                Dölj nu
+              </button>
+            </div>
+            <p className="small-text">
+              Ge det till personen på ett säkert sätt. Vid nästa inloggning tvingas personen
+              välja ett eget lösenord. Lämnar du sidan försvinner det härifrån.
+            </p>
+          </div>
+        )}
+        <div className="admin-actions detail-actions">
+          <button type="button" className="btn" disabled={!!busyAction} onClick={sendReset}>
+            <Icon name="mail" size={17} /> {busyAction === 'reset' ? 'Skickar…' : 'Skicka återställning av lösenord'}
+          </button>
+          <button type="button" className="btn soft" disabled={!!busyAction} onClick={makeTempPassword}>
+            <Icon name="key" size={17} /> {busyAction === 'temp' ? 'Skapar…' : 'Skapa tillfälligt lösenord'}
+          </button>
+          <button type="button" className="btn ghost" disabled={!!busyAction} onClick={resendActivation}>
+            <Icon name="refresh" size={17} /> {busyAction === 'activation' ? 'Skickar…' : 'Skicka aktiveringskod igen'}
+          </button>
+          <button type="button" disabled={!!busyAction} onClick={toggleBlock}
+            className={'btn ' + (isBlocked ? '' : 'danger')}>
+            <Icon name="shield" size={17} />
+            {busyAction === 'block' ? 'Vänta…' : isBlocked ? 'Avblockera konto' : 'Blockera konto'}
+          </button>
+        </div>
+        <form onSubmit={saveContact} className="detail-contact-form">
+          <h4>Ändra e-post / mobilnummer</h4>
+          <p className="muted small-text">
+            Ändras e-post eller nummer måste personen aktivera kontot med en ny kod.
+          </p>
+          <div className="form-grid">
+            <div><label>E-post</label>
+              <input type="email" value={contact.email} required
+                onChange={e => setContact(c => ({ ...c, email: e.target.value }))} /></div>
+            <div><label>Mobilnummer</label>
+              <input value={contact.phone} required inputMode="tel"
+                onChange={e => setContact(c => ({ ...c, phone: e.target.value }))} /></div>
+          </div>
+          <button className="btn" style={{ marginTop: 14 }} disabled={!!busyAction}>
+            {busyAction === 'contact' ? 'Sparar…' : 'Spara e-post / telefon'}
+          </button>
+        </form>
+      </DetailSection>
+
+      <DetailSection title={`Bokningar (${bookings.length})`} icon="calendar">
+        {bookings.length === 0
+          ? <p className="muted">Inga bokningar ännu.</p>
+          : <div className="detail-booking-list">
+              {bookings.map(b => (
+                <div className="detail-booking" key={b.id}>
+                  <span className="detail-booking-main">
+                    <strong>#{b.id} {b.service_name || 'Städning'}</strong>
+                    <small className="muted">
+                      {fmtDate(b.date)} kl {b.time} · {b.hours} tim
+                      {isWorker
+                        ? (b.customer_name ? ` · Kund: ${b.customer_name}` : '')
+                        : (b.worker_name ? ` · Städare: ${b.worker_name}` : ' · Ingen städare ännu')}
+                      {b.city ? ` · ${b.city}` : ''}
+                    </small>
+                  </span>
+                  <span className={'badge ' + b.status}>{STATUS_LABEL[b.status] || b.status}</span>
+                  <strong>{krExact(b.price)}</strong>
+                </div>
+              ))}
+            </div>}
+      </DetailSection>
+
+      <DetailSection title={`Dokument (${documents.length})`} icon="file">
+        {documents.length === 0
+          ? <p className="muted">Inga dokument uppladdade.</p>
+          : documents.map(d => (
+            <p key={d.id} className="detail-doc-row">
+              <span>
+                <strong>{d.original_name || d.filename || `Dokument ${d.id}`}</strong>
+                <span className="muted"> ({d.doc_type || 'dokument'})
+                  {d.created_at ? ` · ${fmtDateTime(d.created_at)}` : ''}
+                  {d.status ? ` · ${d.status}` : ''}</span>
+              </span>
+              <button type="button" className="btn ghost small"
+                onClick={() => downloadDocument(d).catch(err => showToast?.(err.message))}>
+                Granska
+              </button>
+            </p>
+          ))}
+      </DetailSection>
+
+      <DetailSection title={isWorker ? 'Intäkter & utbetalningar' : 'Betalningar'} icon="wallet">
+        <div className="stats detail-stats">
+          <div className="stat"><div className="num">{krExact(pickVal(earnings,
+            ['total_earned', 'earnings_total', 'total', 'total_spent', 'spent_total'],
+            pickVal(stats, ['total_earned', 'total_spent'], 0)))}</div>
+            <div className="muted">{isWorker ? 'Totalt intjänat' : 'Totalt betalat'}</div></div>
+          <div className="stat"><div className="num">{krExact(pickVal(earnings,
+            ['balance_available', 'available_balance', 'balance'], 0))}</div>
+            <div className="muted">Tillgängligt saldo</div></div>
+          <div className="stat"><div className="num">{krExact(pickVal(earnings,
+            ['balance_pending', 'pending_balance', 'balance_frozen_dispute', 'frozen'], 0))}</div>
+            <div className="muted">Väntar / fryst</div></div>
+          <div className="stat"><div className="num">{krExact(pickVal(earnings,
+            ['total_paid_out', 'paid_out', 'payouts_total', 'refunded_total'], 0))}</div>
+            <div className="muted">{isWorker ? 'Utbetalt totalt' : 'Återbetalt totalt'}</div></div>
+          <div className="stat"><div className="num">{pickVal(stats,
+            ['completed_bookings', 'completed_jobs'], bookings.filter(b => ['completed', 'reviewed'].includes(b.status)).length)}</div>
+            <div className="muted">Slutförda bokningar</div></div>
+          <div className="stat"><div className="num">{pickVal(stats,
+            ['open_complaints', 'complaints'], 0)}</div>
+            <div className="muted">Reklamationer</div></div>
+        </div>
+        {payments.length > 0 && (
+          <div className="detail-booking-list">
+            {payments.map((p, i) => (
+              <div className="detail-booking" key={p.id ?? i}>
+                <span className="detail-booking-main">
+                  <strong>Bokning #{p.booking_id ?? p.id}</strong>
+                  <small className="muted">{fmtDate(p.date || p.created_at)}
+                    {p.commission_amount != null ? ` · serviceavgift ${krExact(p.commission_amount)}` : ''}
+                    {p.worker_amount != null ? ` · till arbetaren ${krExact(p.worker_amount)}` : ''}</small>
+                </span>
+                <span className={'badge ' + (p.payout_status || p.status)}>
+                  {paymentStatusLabel(p.payout_status || p.status)}
+                </span>
+                <strong>{krExact(p.amount ?? p.price)}</strong>
+              </div>
+            ))}
+          </div>
+        )}
+      </DetailSection>
+
+      {reviews.length > 0 && (
+        <DetailSection title={`Recensioner (${reviews.length})`} icon="star">
+          {reviews.map((r, i) => (
+            <div key={r.id ?? i} className="review-card">
+              <Stars value={r.stars} /> <span className="muted">{fmtDate(r.created_at)}</span>
+              <p style={{ marginTop: 5 }}>{r.text}</p>
+            </div>
+          ))}
+        </DetailSection>
+      )}
+    </div>
+  );
+}
+
+function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUser, settings, onLogout }) {
   const [tabState, setTabState] = useState('planning');
   const tab = tabProp || tabState;
   const setTab = setTabProp || setTabState;
@@ -5701,14 +6867,16 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
       load();
     } catch (err) { showToast( err.message); }
   };
-  const decideComplaint = async (c, resolution, discountPct, note) => {
+  const decideComplaint = async (c, resolution, refundPct, note) => {
     try {
       const d = await api(`/api/admin/complaints/${c.id}/decide`, {
         method: 'POST',
-        body: { resolution, discount_pct: resolution === 'discount' ? Number(discountPct) : undefined, note },
+        body: { resolution,
+          refund_pct: resolution === 'discount' ? Number(refundPct) : undefined,
+          discount_pct: resolution === 'discount' ? Number(refundPct) : undefined, note },
       });
       showToast(resolution === 'discount'
-        ? `Prisavdrag beslutat: ${kr(d.refund_amount)} tillbaka till kunden`
+        ? `Återbetalning beslutad: ${krExact(d.refund_amount)} tillbaka till kunden`
         : resolution === 'recleaning' ? 'Omstädning beslutad – jobbet görs om'
         : 'Full utbetalning beslutad');
       load();
@@ -5741,8 +6909,20 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
     ['complaints', `Reklamationer${complaints.filter(c => c.status === 'open').length ? ` (${complaints.filter(c => c.status === 'open').length})` : ''}`],
     ['payments', 'Betalningar & utbetalningar'],
     ['reviews', 'Recensioner'],
+    ['support', 'Supportkö'],
+    ['audit', 'Auditlogg'],
     ['settings', 'Inställningar & tjänster'],
+    ['account', 'Konto'],
   ];
+
+  const openDetail = (u) => { setDetailUser({ id: u.id, fallback: u }); window.scrollTo({ top: 0 }); };
+  if (detailUser) {
+    return (
+      <AdminUserDetail userId={detailUser.id} fallbackUser={detailUser.fallback}
+        showToast={showToast} onChanged={load}
+        onBack={() => { setDetailUser(null); load(); window.scrollTo({ top: 0 }); }} />
+    );
+  }
 
   return (
     <>
@@ -5803,7 +6983,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
             <p className="muted">AI-analysen bedömer kompletthet och risk – beslutet är alltid ditt. Godkänn, begär komplettering med meddelande om vad som saknas, eller avslå med motivering. Personen får alltid notis.</p>
             {applications.map(app => (
               <ApplicationCard key={(app.user || app).id} app={app} onDecide={setStatus}
-                onRequestCompletion={requestCompletion} />
+                onRequestCompletion={requestCompletion} onOpenDetail={openDetail} />
             ))}
           </>
         ))}
@@ -5812,6 +6992,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
         <AdminUserList role={tab === 'customers' ? 'customer' : 'worker'} users={users}
           onStatus={setStatus} onIdCardBlocked={setIdCardBlocked}
           onRequestCompletion={requestCompletion} showToast={showToast}
+          onOpenDetail={openDetail}
           onSaved={() => load()} onChanged={() => load()} />
       )}
 
@@ -5959,8 +7140,40 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
           </div>
         )))}
 
+      {tab === 'support' && <AdminSupportQueue showToast={showToast} />}
+      {tab === 'audit' && <AdminAuditLog showToast={showToast} />}
+
+      {tab === 'account' && (
+        <div className="app-page">
+          <PageHeader title="Konto" subtitle={adminUser?.name || 'Admin'} onBack={() => setTab('planning')} />
+          <MenuList items={[
+            { key: 'customers', icon: 'users', label: 'Kunder', hint: 'Sök, öppna detaljer, blockera, lösenord', onClick: () => setTab('customers') },
+            { key: 'workers', icon: 'briefcase', label: 'Arbetare', hint: 'Sök, öppna detaljer, dokument och intäkter', onClick: () => setTab('workers') },
+            { key: 'support', icon: 'message', label: 'Supportkö', hint: 'Ärenden eskalerade från AI-assistenten', onClick: () => setTab('support') },
+            { key: 'audit', icon: 'file', label: 'Auditlogg', hint: 'Vem gjorde vad och när', onClick: () => setTab('audit') },
+            { key: 'settings', icon: 'settings', label: 'Inställningar & tjänster', hint: 'Serviceavgift och tjänster', onClick: () => setTab('settings') },
+          ]} />
+          {settings
+            ? <SettingsPage {...settings} />
+            : onLogout && (
+              <button type="button" className="btn ghost block" onClick={onLogout}>
+                <Icon name="logout" size={18} /> Logga ut
+              </button>
+            )}
+        </div>
+      )}
+
       {tab === 'settings' && (
         <>
+          {onLogout && (
+            <div className="card" style={{ maxWidth: 560, marginBottom: 18 }}>
+              <h3>Konto</h3>
+              <p className="muted">Inloggad som {adminUser?.name || 'admin'}. Utloggning tar bort din session på den här enheten.</p>
+              <button type="button" className="btn ghost block" style={{ marginTop: 14 }} onClick={onLogout}>
+                <Icon name="logout" size={18} /> Logga ut
+              </button>
+            </div>
+          )}
           <div className="card" style={{ maxWidth: 560 }}>
             <h3>Serviceavgift (provision)</h3>
             <p className="muted">Andel av varje bokning som plattformen behåller. Ingår i priset kunden ser.</p>
