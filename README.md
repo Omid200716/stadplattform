@@ -157,7 +157,12 @@ Registreringen sker i **två steg** för både kund och arbetare:
 - **Saldo & inkomster (egen sida):** tillgängligt saldo, belopp som
   väntar på automatisk utbetalning med datum, totalt intjänat före skatt,
   utbetalt totalt, kommande accepterade uppdrag, månadssammanfattning och
-  historik per uppdrag. Varje betalning visar tydligt **du får före skatt**
+  historik per uppdrag. Enkla **Bokade timmar**-kort för idag, denna
+  vecka och denna månad visar uppdrag/timmar totalt, kommande
+  accepterade uppdrag/timmar med beräknat arvode, klara uppdrag/timmar,
+  arvode som kommit in i saldot och klart arvode som väntar på
+  släppning. Kommande arvode är bara en uppskattning och räknas in i
+  saldot först när uppdraget är klart och betalningen har släppts. Varje betalning visar tydligt **du får före skatt**
   stort, plus kundens betalning, arbetspris, material, Dclean
   serviceavgift, eventuell återbetalning/dricks, arbetarens brutto,
   uppskattad skatt och uppskattat kvar. Skatteprocenten är konfigurerbar
@@ -255,7 +260,11 @@ Registreringen sker i **två steg** för både kund och arbetare:
   senast vid uppdragets start.
 - **Arbetarens schema:** Egen sida **Schema** i mobilmenyn med
   dag-/vecka-/månadsvy: uppdrag med exakt adress och reseplan, lediga
-  luckor, inkomst per dag/vecka och tryck på uppdrag för stegflödet.
+  luckor och tryck på uppdrag för stegflödet. Samma **Bokade
+  timmar**-kort som i Saldo & inkomster visar idag/denna vecka/denna
+  månad med kommande och klara uppdrag/timmar, beräknat kommande
+  arvode och arvode i saldo (`booked_hours_summary` i
+  `GET /api/worker/schedule` och `GET /api/worker/income`).
   Kalendern för arbetsdagar/blockerade dagar nås från schemat.
 - **Admin:** Fliken **Erbjudanden & skip** visar erbjudanden
   (skickade/lästa/accepterade/tagna/utgångna/nej) med adress,
@@ -1385,3 +1394,37 @@ bekräftelsesida.
 - **Admin problemcenter** (`GET /api/admin/problem-center`): bara
   reklamationer, SOS, sena skip och uppdrag utan städare. Admin landar
   där; kund/arbetare landar på enkla startsidor per roll.
+
+## Månadslön den 27:e
+
+- Släppta uppdrag (efter 48 timmars reklamationsfönster) samlas i
+  arbetarens saldo och betalas ut en gång i månaden, precis som en
+  vanlig lön: **lönedag den 27:e**, eller närmaste vardag före om
+  27:e är lördag, söndag eller svensk bankhelgdag.
+- **Brytdatum den 20:e:** släppt till saldot senast 20:e ingår i
+  månadens lön den 27:e; släppt efter 20:e ingår i nästa månads lön.
+  Sen reklamationslösning efter att en periods lön körts rullar
+  vidare till nästa öppna period.
+- **Arbetare – Saldo & inkomster:** aktuell löneperiod med brutto,
+  serviceavgift, beräknad skatt och kvar efter skatt, nästa lönedag,
+  uppdrag i perioden och redan samlat till nästa period.
+- **Lönespecifikationer** på egen sida per månad: alla uppdrag med
+  kundpris, arbetspris, material, serviceavgift, återbetalning,
+  dricks, brutto, beräknad skatt och kvar efter skatt, status
+  samlas/klar/utbetald samt utskrift/PDF-vy. Notis i app + e-post
+  när specifikationen är klar efter brytdatumet och när lönen
+  betalats ut.
+- **Admin – Lön den 27:e:** välj period, se arbetare och summor,
+  kör förfallen lön, markera enskild arbetare betald (inte före
+  lönedagen) och exportera CSV. Scheduler/lazy-process skapar
+  lönespecar och notifierar efter brytdatum; själva utbetalningen
+  körs av admin (testläge tills bankavtal kopplats).
+- Skatten visas alltid som **uppskattning** (konfigurerbar %,
+  standard 30) och dras inte av Dclean förrän företags- och
+  anställningsmodellen är klar.
+- API: `GET /api/worker/payroll`, `GET /api/worker/payslips`,
+  `GET /api/worker/payslips/:period`, `GET /api/payroll/calendar`,
+  `GET /api/admin/payroll?period=YYYY-MM`,
+  `POST /api/admin/payroll/process-due`,
+  `POST /api/admin/payroll/:period/workers/:workerId/mark-paid`,
+  `GET /api/admin/payroll/:period/export.csv`.
