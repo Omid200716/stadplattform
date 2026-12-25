@@ -233,7 +233,9 @@ function workedSeconds(b, now = new Date()) {
   const started = parseDbTime(b.started_at);
   if (!started) return null;
   const completed = parseDbTime(b.completed_at);
-  const end = ['completed', 'reviewed'].includes(b.status) && completed ? completed : now;
+  const cleaningDone = parseDbTime(b.job_cleaning_done_at);
+  const end = ['completed', 'reviewed'].includes(b.status) && completed ? completed
+    : cleaningDone && b.status === 'in_progress' ? cleaningDone : now;
   const pausedAt = parseDbTime(b.paused_at);
   const currentPause = b.live_phase === 'paused'&& pausedAt
     ? Math.max(0, (now - pausedAt) / 1000) : 0;
@@ -866,6 +868,80 @@ function liveInfo(b, canSeeLocation) {
     server_now: now.toISOString(),
   };
 }
+
+// Guidat uppdragsflöde: exakt ett aktuellt steg, tidigare klara med
+// bock, framtida låsta. Samma steg speglas till arbetare, kund och admin.
+const JOB_FLOW_STEPS = [
+  ['accepted', 'Uppdrag accepterat'],
+  ['on_the_way', 'På väg'],
+  ['arrived', 'Framme och insläpp'],
+  ['before_photos', 'Före-bilder'],
+  ['cleaning', 'Städning pågår'],
+  ['after_photos', 'Efter-bilder'],
+  ['finish', 'Klart med städningen'],
+  ['summary', 'Sammanfattning'],
+];
+function bookingPhotoCount(bookingId, phase) {
+  try {
+    return db.prepare('SELECT COUNT(*) c FROM booking_photos WHERE booking_id=? AND phase=?')
+      .get(bookingId, phase).c;
+  } catch { return 0; }
+}
+function earlyFinishPreview(b) {
+  if (b.status !== 'in_progress' || !b.started_at) return null;
+  const worked = workedSeconds(b);
+  const actualMinutes = Math.max(1, Math.round((worked || 0) / 60));
+  const billedMinutes = Math.max(EARLY_FINISH_MIN_BILLED_MINUTES, Math.ceil(actualMinutes / 15) * 15);
+  const plannedMinutes = Math.round((Number(b.hours) || 0) * 60);
+  if (!plannedMinutes || billedMinutes >= plannedMinutes) return null;
+  const calc = priceForHours(b, billedMinutes / 60).calc;
+  return {
+    actual_minutes: actualMinutes, billed_minutes: billedMinutes,
+    planned_minutes: plannedMinutes, current_price: Number(b.price) || 0,
+    new_price: calc.price, price_delta: calc.price - (Number(b.price) || 0),
+    refund_amount: Math.max(0, (Number(b.price) || 0) - calc.price),
+    worker_amount: calc.worker_amount, commission_amount: calc.commission_amount,
+  };
+}
+function jobFlow(b) {
+  const phase = livePhaseOf(b);
+  let current = 1;
+  if (b.status === 'cancelled') current = 8;
+  else if (['completed', 'reviewed'].includes(b.status)) current = 8;
+  else if (b.status === 'in_progress') {
+    if (!b.job_cleaning_done_at) current = 5;
+    else if (!b.job_after_photos_done_at) current = 6;
+    else current = 7;
+  } else if (b.status === 'accepted') {
+    if (b.identity_verified_at) current = 4;
+    else if (b.checkin_at || phase === 'arrived' || phase === 'no_access' ||
+      (b.remote_requested_at && !b.remote_approved_at && !b.remote_rejected_at)) current = 3;
+    else if (b.on_the_way_at || phase === 'on_the_way') current = 2;
+    else current = 1;
+  }
+  const beforeCount = b.photo_counts?.before ?? bookingPhotoCount(b.id, 'before');
+  const afterCount = b.photo_counts?.after ?? bookingPhotoCount(b.id, 'after');
+  return {
+    current_step: current,
+    current_key: JOB_FLOW_STEPS[current - 1][0],
+    total_steps: JOB_FLOW_STEPS.length,
+    paused: phase === 'paused',
+    steps: JOB_FLOW_STEPS.map(([key, label], i) => ({
+      number: i + 1, key, label,
+      state: i + 1 < current ? 'done' : i + 1 === current ? 'current' : 'locked',
+    })),
+    before_photos: {
+      count: beforeCount, consent: Boolean(b.photo_consent),
+      done_at: b.job_before_photos_done_at || '', skipped: Boolean(b.job_before_photos_skipped),
+    },
+    after_photos: {
+      count: afterCount, consent: Boolean(b.photo_consent),
+      done_at: b.job_after_photos_done_at || '', skipped: Boolean(b.job_after_photos_skipped),
+    },
+    cleaning_done_at: b.job_cleaning_done_at || '',
+    early_finish: earlyFinishPreview(b),
+  };
+}
 function recordEvent(bookingId, actorId, type, message = '') {
   db.prepare('INSERT INTO booking_events(booking_id,actor_id,type,message) VALUES(?,?,?,?)')
     .run(bookingId, actorId || null, type, message);
@@ -985,6 +1061,7 @@ function decorateBooking(row, viewer) {
   // Live-info + integritet: exakt position lämnar aldrig servern.
   const canSeeLocation = Boolean(isAdmin || isCustomer || isAssignedWorker);
   b.live = liveInfo(b, canSeeLocation);
+  b.job_flow = jobFlow(b);
   b.live_lat = b.live.location ? b.live.location.lat : null;
   b.live_lng = b.live.location ? b.live.location.lng : null;
   if (b.checkin_lat != null) b.checkin_lat = approxCoord(b.checkin_lat);
@@ -2284,8 +2361,22 @@ function idCardPayload(worker) {
     issued_at: worker.worker_code_issued_at || '',
     bankid_verified: Boolean(worker.bankid_verified),
     phone_verified: Boolean(worker.phone_verified),
+    email_verified: Boolean(worker.email_verified),
+    account_activated: Boolean(worker.phone_verified || worker.email_verified || worker.bankid_verified),
     rating_avg: worker.rating_avg, rating_count: worker.rating_count,
     area: worker.area || worker.city || '',
+    city: worker.city || '',
+    headline: worker.headline || '',
+    experience_years: Number(worker.experience_years) || 0,
+    languages: worker.languages || '',
+    skills: worker.skills || '',
+    completed_jobs: Number(worker.completed_jobs) || 0,
+    level: workerLevel(worker),
+    member_since: worker.created_at || '',
+    valid_from: worker.worker_code_issued_at || worker.created_at || '',
+    // Kortet gäller så länge kontot är godkänt och ID:t inte är spärrat.
+    validity: worker.id_card_status === 'blocked' ? 'blocked'
+      : worker.status === 'approved' ? 'active' : 'pending',
     one_time_code: worker.id_card_status === 'blocked'? '': code,
     code_expires_in_seconds: Math.ceil((ID_CODE_STEP_MS - (Date.now() % ID_CODE_STEP_MS)) / 1000),
     qr_payload: worker.id_card_status === 'blocked'? ''
@@ -2294,7 +2385,9 @@ function idCardPayload(worker) {
 }
 app.get('/api/worker/id-card', auth, requireRole('worker'), (req, res) => {
   assignWorkerCode(req.user.id);
-  const worker = db.prepare('SELECT * FROM users WHERE id=? ').get(req.user.id);
+  const worker = db.prepare(`SELECT u.*,
+    (SELECT COUNT(*) FROM bookings b WHERE b.worker_id=u.id AND b.status IN ('completed', 'reviewed')) AS completed_jobs
+    FROM users u WHERE u.id=?`).get(req.user.id);
   res.json({ id_card: idCardPayload(worker) });
 });
 
@@ -3112,6 +3205,14 @@ app.post('/api/bookings/:id/start', auth, requireRole('worker'), (req, res) => {
       code: mode === 'remote'? 'REMOTE_VERIFICATION_REQUIRED': 'IDENTITY_VERIFICATION_REQUIRED',
       entry_mode: mode });
   }
+  if (!booking.job_before_photos_done_at) {
+    if (booking.photo_consent)
+      return res.status(409).json({
+        error: 'Slutför steget Före-bilder först: ladda upp bilder eller välj Hoppa över.',
+        code: 'BEFORE_PHOTOS_STEP_REQUIRED', job_flow: jobFlow(booking) });
+    db.prepare(`UPDATE bookings SET job_before_photos_done_at=datetime('now'),
+        job_before_photos_skipped=1 WHERE id=?`).run(booking.id);
+  }
   db.prepare(`UPDATE bookings SET status= 'in_progress', live_phase= 'in_progress',
       started_at=datetime('now'), paused_at= '', pause_reason= '', pause_note= '',
       total_paused_seconds=0, live_location_consent=0, live_lat=NULL, live_lng=NULL
@@ -3131,6 +3232,8 @@ app.post('/api/bookings/:id/pause', auth, requireRole('worker'), (req, res) => {
   const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
   if (booking.status !== 'in_progress'|| booking.live_phase === 'paused')
     return res.status(409).json({ error: 'Bara ett pågående uppdrag kan pausas'});
+  if (booking.job_cleaning_done_at)
+    return res.status(409).json({ error: 'Städningen är markerad klar – fortsätt städa från avslutsteget om du behöver pausa.', code: 'CLEANING_ALREADY_DONE' });
   const reason = String(req.body?.reason || '');
   const note = String(req.body?.note || '').trim().slice(0, 500);
   if (!PAUSE_REASONS[reason])
@@ -3155,6 +3258,8 @@ app.post('/api/bookings/:id/resume', auth, requireRole('worker'), (req, res) => 
   const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
   if (booking.status !== 'in_progress'|| booking.live_phase !== 'paused')
     return res.status(409).json({ error: 'Uppdraget är inte pausat'});
+  if (booking.job_cleaning_done_at)
+    return res.status(409).json({ error: 'Städningen är markerad klar.', code: 'CLEANING_ALREADY_DONE' });
   const pausedAt = parseDbTime(booking.paused_at);
   const pauseSeconds = pausedAt ? Math.max(0, Math.round((Date.now() - pausedAt.getTime()) / 1000)) : 0;
   db.prepare(`UPDATE bookings SET live_phase= 'in_progress', paused_at= '',
@@ -3174,6 +3279,17 @@ app.post('/api/bookings/:id/complete', auth, requireRole('worker'), (req, res) =
     return res.status(409).json({ error: 'Starta uppdraget först (efter ID-verifiering) innan det kan markeras klart'});
   if (booking.live_phase === 'paused')
     return res.status(409).json({ error: 'Uppdraget är pausat – återuppta det först, eller kontakta admin om hindret inte kan lösas'});
+  if (!booking.job_cleaning_done_at)
+    return res.status(409).json({ error: 'Tryck först på ”Klart med städningen” i det pågående steget.',
+      code: 'CLEANING_DONE_STEP_REQUIRED', job_flow: jobFlow(booking) });
+  if (!booking.job_after_photos_done_at)
+    return res.status(409).json({ error: 'Slutför steget Efter-bilder först: ladda upp bilder eller välj Hoppa över.',
+      code: 'AFTER_PHOTOS_STEP_REQUIRED', job_flow: jobFlow(booking) });
+  const earlyPreview = earlyFinishPreview(booking);
+  if (earlyPreview && req.body?.confirm_ordinary_price !== true)
+    return res.status(409).json({
+      error: 'Du blev klar tidigare. Skicka prisjusteringen till kunden för bekräftelse, eller bekräfta uttryckligen avslut till ordinarie pris.',
+      code: 'EARLY_FINISH_CONFIRMATION_REQUIRED', early_finish: earlyPreview, job_flow: jobFlow(booking) });
   const pending = pendingTimeRequest(booking.id);
   if (pending?.type === 'early_finish')
     return res.status(409).json({ error: '”Klart tidigare” väntar på kundens bekräftelse. Kunden kan bekräfta prisjusteringen i appen, eller så avbryter du förfrågan och avslutar till ordinarie pris.',
@@ -3184,6 +3300,102 @@ app.post('/api/bookings/:id/complete', auth, requireRole('worker'), (req, res) =
   liveResponse(req, res, booking.id, booking.photo_consent && afterCount === 0
     ? { photo_reminder: 'Påminnelse: ladda upp efter-bilder (kök, badrum, vardagsrum) så kunden ser resultatet – det skyddar dig vid reklamation.'}
     : {});
+});
+
+
+// ---------- Guidade uppdragssteg: bilder, klar, fortsätt ----------
+// Före-bilder är ett eget steg efter insläpp/ID. Utan fototillstånd
+// hoppas steget över automatiskt; med tillstånd krävs bilder eller ett
+// uttryckligt Hoppa över av arbetaren.
+app.post('/api/bookings/:id/job/before-photos/done', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'accepted' || !booking.identity_verified_at)
+    return res.status(409).json({ error: 'Före-bilder görs efter insläpp och ID-verifiering, innan städningen startar.',
+      code: 'BEFORE_PHOTOS_STEP_LOCKED', job_flow: jobFlow(booking) });
+  const count = bookingPhotoCount(booking.id, 'before');
+  const skip = !booking.photo_consent || req.body?.skip === true;
+  if (booking.photo_consent && count === 0 && !skip)
+    return res.status(409).json({ error: 'Ladda upp minst en före-bild eller välj Hoppa över.',
+      code: 'BEFORE_PHOTOS_REQUIRED', job_flow: jobFlow(booking) });
+  db.prepare(`UPDATE bookings SET job_before_photos_done_at=datetime('now'),
+      job_before_photos_skipped=? WHERE id=?`).run(count === 0 ? 1 : 0, booking.id);
+  recordEvent(booking.id, req.user.id, 'before_photos_done',
+    count ? `Före-bilder klara (${count} bilder)` : 'Före-bilder överhoppade');
+  liveResponse(req, res, booking.id);
+});
+
+// Stor Klart-knapp under städningen: stoppar arbetstiden och går till
+// efter-bilder. Fungerar även från paus (pausen avslutas då) och vid
+// snabbt arbete – prisjusteringen bekräftas i avslutsteget.
+app.post('/api/bookings/:id/job/cleaning/done', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'in_progress')
+    return res.status(409).json({ error: 'Städningen måste pågå innan den kan markeras klar.',
+      code: 'CLEANING_STEP_LOCKED', job_flow: jobFlow(booking) });
+  if (booking.job_cleaning_done_at) return liveResponse(req, res, booking.id, { already_done: true });
+  const pending = pendingTimeRequest(booking.id);
+  if (pending)
+    return res.status(409).json({ error: 'En tidsförfrågan väntar redan på svar.',
+      code: 'TIME_REQUEST_PENDING', time_request: pending });
+  let extraPause = 0;
+  if (booking.live_phase === 'paused' && booking.paused_at) {
+    const pausedAt = parseDbTime(booking.paused_at);
+    extraPause = pausedAt ? Math.max(0, Math.round((Date.now() - pausedAt.getTime()) / 1000)) : 0;
+  }
+  db.prepare(`UPDATE bookings SET job_cleaning_done_at=datetime('now'),
+      job_after_photos_done_at='', job_after_photos_skipped=0,
+      live_phase='in_progress', paused_at='', pause_reason='', pause_note='',
+      total_paused_seconds=COALESCE(total_paused_seconds,0)+? WHERE id=?`)
+    .run(extraPause, booking.id);
+  const fresh = db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id);
+  const minutes = Math.max(1, Math.round((workedSeconds(fresh) || 0) / 60));
+  recordEvent(booking.id, req.user.id, 'cleaning_done',
+    `${req.user.name} markerade städningen klar efter ${minutes} min – efter-bilder och avslut återstår`);
+  notify(booking.customer_id, 'Städningen är klar – sista stegen återstår',
+    `${req.user.name} har markerat städningen klar efter ${minutes} minuter. Efter-bilder och avslut görs nu i appen.`);
+  liveResponse(req, res, booking.id, { worked_minutes: minutes, early_finish: earlyFinishPreview(fresh) });
+});
+
+app.post('/api/bookings/:id/job/after-photos/done', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'in_progress' || !booking.job_cleaning_done_at)
+    return res.status(409).json({ error: 'Markera först städningen klar, ta sedan efter-bilder.',
+      code: 'AFTER_PHOTOS_STEP_LOCKED', job_flow: jobFlow(booking) });
+  const count = bookingPhotoCount(booking.id, 'after');
+  const skip = !booking.photo_consent || req.body?.skip === true;
+  if (booking.photo_consent && count === 0 && !skip)
+    return res.status(409).json({ error: 'Ladda upp minst en efter-bild eller välj Hoppa över.',
+      code: 'AFTER_PHOTOS_REQUIRED', job_flow: jobFlow(booking) });
+  db.prepare(`UPDATE bookings SET job_after_photos_done_at=datetime('now'),
+      job_after_photos_skipped=? WHERE id=?`).run(count === 0 ? 1 : 0, booking.id);
+  recordEvent(booking.id, req.user.id, 'after_photos_done',
+    count ? `Efter-bilder klara (${count} bilder)` : 'Efter-bilder överhoppade');
+  liveResponse(req, res, booking.id);
+});
+
+// Om kunden avvisar klart tidigare, eller arbetaren upptäcker mer att
+// göra: gå tillbaka till städsteget. Väntetiden i avslutsteget räknas
+// inte som arbetstid (starttiden flyttas fram med samma tid).
+app.post('/api/bookings/:id/job/continue-cleaning', auth, requireRole('worker'), (req, res) => {
+  const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
+  if (booking.status !== 'in_progress' || !booking.job_cleaning_done_at)
+    return res.status(409).json({ error: 'Städningen är inte markerad klar.', code: 'CLEANING_NOT_DONE' });
+  const pending = pendingTimeRequest(booking.id);
+  if (pending)
+    return res.status(409).json({ error: 'Vänta på kundens svar eller avbryt tidsförfrågan först.',
+      code: 'TIME_REQUEST_PENDING', time_request: pending });
+  const doneAt = parseDbTime(booking.job_cleaning_done_at);
+  const startedAt = parseDbTime(booking.started_at);
+  const gapSeconds = doneAt ? Math.max(0, Math.round((Date.now() - doneAt.getTime()) / 1000)) : 0;
+  const newStarted = startedAt ? new Date(startedAt.getTime() + gapSeconds * 1000) : null;
+  db.prepare(`UPDATE bookings SET job_cleaning_done_at='',
+      job_after_photos_done_at='', job_after_photos_skipped=0,
+      started_at=CASE WHEN ?<>'' THEN ? ELSE started_at END,
+      live_phase='in_progress', paused_at='', pause_reason='', pause_note='' WHERE id=?`)
+    .run(newStarted ? sqlTime(newStarted) : '', newStarted ? sqlTime(newStarted) : '', booking.id);
+  recordEvent(booking.id, req.user.id, 'cleaning_continued', `${req.user.name} fortsätter städa`);
+  notify(booking.customer_id, 'Städningen fortsätter', `${req.user.name} fortsätter städa lite till.`);
+  liveResponse(req, res, booking.id);
 });
 
 // ---------- Insläpp: nyckel/kodlåda & fjärrverifiering ----------
@@ -3591,12 +3803,14 @@ app.post('/api/bookings/:id/time-requests', auth, requireRole('customer', 'worke
   if (type === 'early_finish') {
     if (!isWorker)
       return res.status(403).json({ error: 'Det är städaren som markerar ”Klart tidigare” – kunden bekräftar prisjusteringen.'});
-    if (booking.status !== 'in_progress'|| booking.live_phase === 'paused')
-      return res.status(409).json({ error: '”Klart tidigare” kan bara användas under pågående städning (inte pausad).'});
+    if (booking.status !== 'in_progress')
+      return res.status(409).json({ error: '”Klart tidigare” kan bara användas under pågående städning.'});
+    if (!booking.job_cleaning_done_at || !booking.job_after_photos_done_at)
+      return res.status(409).json({
+        error: 'Markera först ”Klart med städningen” och slutför efter-bilderna. Sedan bekräftar kunden prisjusteringen.',
+        code: 'FINISH_STEPS_REQUIRED', job_flow: jobFlow(booking) });
     const worked = workedSeconds(booking);
     minutes = Math.max(1, Math.round((worked || 0) / 60));
-    if (minutes < 15)
-      return res.status(409).json({ error: 'Städningen har just börjat – ”Klart tidigare” kan användas efter minst 15 minuters arbete.'});
     billedMinutes = Math.max(EARLY_FINISH_MIN_BILLED_MINUTES, Math.ceil(minutes / 15) * 15);
     const plannedMinutes = Math.round((Number(booking.hours) || 0) * 60);
     if (billedMinutes >= plannedMinutes)
@@ -3604,8 +3818,8 @@ app.post('/api/bookings/:id/time-requests', auth, requireRole('customer', 'worke
     newHours = billedMinutes / 60;
     calc = priceForHours(booking, newHours).calc;
   } else {
-    if (!['accepted', 'in_progress'].includes(booking.status))
-      return res.status(409).json({ error: 'Extra tid kan begäras för en accepterad eller pågående bokning.'});
+    if (!['accepted', 'in_progress'].includes(booking.status) || booking.job_cleaning_done_at)
+      return res.status(409).json({ error: 'Extra tid kan begäras innan städningen markerats klar. Fortsätt städa först om mer tid behövs.'});
     minutes = Math.round(Number(req.body?.minutes));
     if (!EXTRA_TIME_OPTIONS.includes(minutes))
       return res.status(400).json({ error: `Välj extra tid: ${EXTRA_TIME_OPTIONS.join(', ')} minuter`,

@@ -417,6 +417,15 @@ addColumn('bookings', 'paused_at', "TEXT DEFAULT ''");
 addColumn('bookings', 'pause_reason', "TEXT DEFAULT ''");
 addColumn('bookings', 'pause_note', "TEXT DEFAULT ''");
 addColumn('bookings', 'total_paused_seconds', 'INTEGER NOT NULL DEFAULT 0');
+// Guidat uppdragsflöde steg för steg (arbetare): före-bilder klara ->
+// städning pågår -> städaren markerar städningen klar -> efter-bilder ->
+// avslut/prisbekräftelse -> sammanfattning. Markörerna gör att steget
+// överlever omladdning och speglas live till kund/admin.
+addColumn('bookings', 'job_before_photos_done_at', "TEXT DEFAULT ''");
+addColumn('bookings', 'job_before_photos_skipped', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('bookings', 'job_cleaning_done_at', "TEXT DEFAULT ''");
+addColumn('bookings', 'job_after_photos_done_at', "TEXT DEFAULT ''");
+addColumn('bookings', 'job_after_photos_skipped', 'INTEGER NOT NULL DEFAULT 0');
 db.exec(`CREATE TABLE IF NOT EXISTS booking_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   booking_id INTEGER NOT NULL REFERENCES bookings(id),
