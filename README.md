@@ -254,10 +254,14 @@ Varje registrerad arbetare får direkt ett **unikt Dclean-ID**
 (`DC-ÅÅÅÅ-XXXX`, t.ex. `DC-2026-0005`) som aldrig ändras. Syftet är att
 arbetaren inte ska kunna skicka en annan person i sitt ställe:
 
-- **Digitalt ID-kort i arbetarpanelen** (fliken ”Mitt ID-kort”): foto,
-  namn, arbetar-ID, betyg, BankID-/SMS-status och en **QR-kod med
-  roterande 6-siffrig engångskod** som byter var 30:e sekund. En
-  skärmdump av kortet kan därför inte återanvändas av en ersättare.
+- **Digitalt ID-kort i arbetarpanelen** (fliken ”Mitt ID-kort”): ett
+  vändbart kort – tryck/klicka (eller Enter/Blanksteg) så vänds det med
+  3D-animation. **Framsidan:** foto, namn, arbetar-ID, status, betyg,
+  BankID-/SMS-status och en **QR-kod med roterande 6-siffrig engångskod**
+  som byter var 30:e sekund. En skärmdump av kortet kan därför inte
+  återanvändas av en ersättare. **Baksidan:** foto, nivå
+  (Brons/Silver/Guld), betyg, erfarenhet, språk, område, giltighet och
+  medlem sedan.
 - **Kunden ser vem som ska komma:** i bokningen visas städarens foto,
   namn och arbetar-ID. Vid dörren jämför kunden personen med kortet och
   verifierar i appen – antingen genom att skanna/klistra in QR-kodens
@@ -355,6 +359,21 @@ Bokningssvaret innehåller `entry`, `delay`, `no_access` och
 `delayOptions`, `extraTimeOptions`). Villkoren uppdaterades till
 version `2026-12-24.10` med insläpp, kommer-inte-in-avgift,
 försening samt klart tidigare/extra tid.
+
+## Guidat uppdragsflöde steg för steg
+
+Accepterat uppdrag öppnas som **en kort skärm per steg** för arbetaren,
+och samma steg speglas live till kund och admin: 1 Uppdrag accepterat
+(detaljer, Skriv/Ring/Google Maps), 2 På väg, 3 Framme/checka in +
+insläpp/ID, 4 Före-bilder, 5 Städning pågår (timer/progress, Paus,
+Extra tid, SOS, Skriv/Ring), 6 Efter-bilder, 7 Klart med städningen,
+8 Sammanfattning/väntar kund/betalning. Bara aktuellt stegs huvudknapp
+är stor och sticky; tidigare steg har bock, framtida är låsta och
+säkerhetssteg (insläpp/ID, bildsteg) kan inte hoppas över på servern.
+Den stora **Klart med städningen**-knappen kan tryckas när som helst
+under städningen (även snabbt arbete): arbetstiden stoppas, efter-bilder
+tas, sedan bekräftar kunden faktisk tid/prisjustering – eller arbetaren
+fortsätter städa/avslutar till ordinarie pris efter uttrycklig bekräftelse.
 
 ## Live-uppdrag (följ städningen i realtid)
 
