@@ -154,21 +154,12 @@ Registreringen sker i **två steg** för både kund och arbetare:
   **avsluta** när jobbet är klart.
 - **Nivå (Brons/Silver/Guld):** arbetarpanelen visar aktuell nivå och
   exakt vad som krävs för nästa (jobb/recensioner/betyg kvar).
-- **Saldo & inkomster (egen sida):** tillgängligt saldo, belopp som
-  väntar på automatisk utbetalning med datum, totalt intjänat före skatt,
-  utbetalt totalt, kommande accepterade uppdrag, månadssammanfattning och
-  historik per uppdrag. Enkla **Bokade timmar**-kort för idag, denna
-  vecka och denna månad visar uppdrag/timmar totalt, kommande
-  accepterade uppdrag/timmar med beräknat arvode, klara uppdrag/timmar,
-  arvode som kommit in i saldot och klart arvode som väntar på
-  släppning. Kommande arvode är bara en uppskattning och räknas in i
-  saldot först när uppdraget är klart och betalningen har släppts. Varje betalning visar tydligt **du får före skatt**
-  stort, plus kundens betalning, arbetspris, material, Dclean
-  serviceavgift, eventuell återbetalning/dricks, arbetarens brutto,
-  uppskattad skatt och uppskattat kvar. Skatteprocenten är konfigurerbar
-  (`WORKER_ESTIMATED_TAX_PCT`, standard 30, kan justeras i appen) och är
-  bara en planeringsuppskattning – den dras aldrig av Dclean; riktig
-  skattehantering beror på arbetarens företagsform. Serviceavgift
+- **Saldo (egen sida):** bara fyra tydliga kort – tjänat efter skatt
+  stort, nästa lön den 27:e med belopp efter skatt, bokade timmar
+  denna vecka/månad och kommande arvode efter skatt. Knappar leder
+  till egna sidor för lönespecifikationer, uppdragshistorik och
+  inkomstmål. Skatt 32 % dras automatiskt i beräkningarna; ingen
+  skatteslider och ingen synlighet på saldosidan. Serviceavgift
   standard 15 %.
 - **Rättvis synlighet (Rekommenderade):** katalogens standardordning är
   en förklarad poäng 0–100: betyg/feedback (Bayes-utjämnat så en enda
@@ -180,7 +171,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
   stället för att alltid ligga underst. Kunden kan sortera
   **Rekommenderade / Billigast / Bäst betyg / Närmast**
   (`GET /api/workers?sort=recommended|cheapest|best_rated|nearest`).
-  Arbetaren ser sin poäng med alla delfaktorer i Saldo & inkomster
+  Arbetaren ser sin poäng med alla delfaktorer på egna sidan Min synlighet under Konto
   (`GET /api/worker/visibility`, även i `GET /api/worker/income`) och
   admin ser samma förklaring i användardetaljen.
 
@@ -260,8 +251,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
   senast vid uppdragets start.
 - **Arbetarens schema:** Egen sida **Schema** i mobilmenyn med
   dag-/vecka-/månadsvy: uppdrag med exakt adress och reseplan, lediga
-  luckor och tryck på uppdrag för stegflödet. Samma **Bokade
-  timmar**-kort som i Saldo & inkomster visar idag/denna vecka/denna
+  luckor och tryck på uppdrag för stegflödet. **Bokade timmar**-kort i Schema visar idag/denna vecka/denna
   månad med kommande och klara uppdrag/timmar, beräknat kommande
   arvode och arvode i saldo (`booked_hours_summary` i
   `GET /api/worker/schedule` och `GET /api/worker/income`).
@@ -1376,7 +1366,7 @@ bekräftelsesida.
 - **Erbjudande (egen sida + popup):** exakt adress, restidskort
   (grön/gul/röd: föregående adress → nästa adress, avstånd, restid,
   buffert, ledig lucka, åk senast) och arvode med kundpris,
-  serviceavgift, beräknad skatt och kvar efter skatt. Knapparna är
+  serviceavgift, skatt och kvar efter skatt. Knapparna är
   **Jag hinner – acceptera** (ett tryck) och
   **För tight – skicka vidare** (ingen påföljd).
 - **Smart dagsplanering** (`GET /api/worker/day-plan?date=`): dagens
@@ -1405,12 +1395,12 @@ bekräftelsesida.
   månadens lön den 27:e; släppt efter 20:e ingår i nästa månads lön.
   Sen reklamationslösning efter att en periods lön körts rullar
   vidare till nästa öppna period.
-- **Arbetare – Saldo & inkomster:** aktuell löneperiod med brutto,
-  serviceavgift, beräknad skatt och kvar efter skatt, nästa lönedag,
-  uppdrag i perioden och redan samlat till nästa period.
+- **Arbetare – Saldo:** fyra kort (tjänat efter skatt, nästa lön
+  27:e, bokade timmar, kommande arvode) och egna sidor för
+  lönespecifikationer, uppdragshistorik och inkomstmål.
 - **Lönespecifikationer** på egen sida per månad: alla uppdrag med
   kundpris, arbetspris, material, serviceavgift, återbetalning,
-  dricks, brutto, beräknad skatt och kvar efter skatt, status
+  dricks, brutto, skatt och kvar efter skatt, status
   samlas/klar/utbetald samt utskrift/PDF-vy. Notis i app + e-post
   när specifikationen är klar efter brytdatumet och när lönen
   betalats ut.
@@ -1419,9 +1409,8 @@ bekräftelsesida.
   lönedagen) och exportera CSV. Scheduler/lazy-process skapar
   lönespecar och notifierar efter brytdatum; själva utbetalningen
   körs av admin (testläge tills bankavtal kopplats).
-- Skatten visas alltid som **uppskattning** (konfigurerbar %,
-  standard 30) och dras inte av Dclean förrän företags- och
-  anställningsmodellen är klar.
+- Skatt **32 %** dras automatiskt i beräkningarna; belopp i appen
+  visas efter skatt och lönespecifikationen visar hela uppdelningen.
 - API: `GET /api/worker/payroll`, `GET /api/worker/payslips`,
   `GET /api/worker/payslips/:period`, `GET /api/payroll/calendar`,
   `GET /api/admin/payroll?period=YYYY-MM`,
