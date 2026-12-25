@@ -556,7 +556,7 @@ const DELAY_OPTIONS = [10, 20, 30];     // snabbknappar "Jag blir X min sen"
 const EXTRA_TIME_OPTIONS = [30, 60, 90, 120];
 const EARLY_FINISH_MIN_BILLED_MINUTES = 60; // minst 1 timme debiteras vid klart tidigare
 
-const TERMS_VERSION = '2026-12-25.1';
+const TERMS_VERSION = '2026-12-25.2';
 const TERMS_TEXT = [
   'Registrering sker i två steg. Steg 1: namn, mobilnummer, e-post, aktiveringskod via e-post eller SMS, lösenord och godkända villkor. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare om kontot aktiverades via e-post. Steg 2 efter inloggning: komplettera profilen enligt checklistan i appen (arbetare: profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID; kund: adress, betalning/Swish och Mobilt BankID). Arbetaren syns inte i katalogen och kan inte ta uppdrag, och kunden kan inte boka, förrän de obligatoriska punkterna är klara. Dclean skickar påminnelser tills profilen är komplett.',
   'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader från första bokningen mellan kund och arbetare.',
@@ -578,7 +578,7 @@ const TERMS_TEXT = [
   'Försening: den som blir sen ska meddela det direkt i appen med snabbknapparna ”10/20/30 min sen” eller i chatten, och trycka ”Jag är framme” vid ankomst. All kommunikation sker i appen – privata nummer byts aldrig. Blir kunden försenad till insläppet gäller reglerna för ”kommer inte in” ovan.',
   'Klart tidigare och extra tid: blir städningen klar före bokad tid kan städaren trycka ”Klart tidigare”. Kunden bekräftar i appen och priset justeras då till faktisk arbetstid (avrundat uppåt till närmaste 15 minuter, minst 1 timme; paustid räknas inte), med samma timpris, rabatt och serviceavgift som bokningen. Skillnaden återbetalas till kunden och materialtillägget ändras inte. Behövs mer tid kan städaren eller kunden begära extra tid (30–120 minuter) i appen; den andra parten godkänner prisökningen innan extra tid läggs till och beloppet hålls av Dclean på samma sätt som resten av betalningen. Utan godkännande i appen debiteras ingen extra tid.',
   'Åldersgräns och identitet: du måste vara minst 18 år för att boka städning eller arbeta via Dclean. Identitet och ålder verifieras med Mobilt BankID (i testläge simulerat). Ett konto per person – samma BankID-identitet får inte användas för flera kund- eller arbetarkonton. Personnummer lagras inte av Dclean; endast en skyddad identitetshash och födelsedatum för ålderskontroll sparas. Adressen bekräftas av användaren på karta (BankID ger namn och ålder, inte adress).',
-  'Trygghetsgaranti: är kunden inte nöjd ska reklamation göras i appen inom 48 timmar efter slutfört arbete, med beskrivning och gärna bild. Utbetalningen fryses då och Dclean admin granskar före/efter-bilder (om tillstånd givits) och beslutar om omstädning, prisavdrag eller full utbetalning. Vid akut fara ska alltid 112 ringas först; arbetarens SOS-knapp i appen larmar Dclean admin men ersätter inte nödnummer.',
+  'Trygghetsgaranti: är kunden inte nöjd ska reklamation göras i appen inom 48 timmar efter slutfört arbete, med beskrivning och gärna bild. Utbetalningen fryses då och Dclean admin granskar före/efter-bilder (om tillstånd givits) och beslutar om omstädning, prisavdrag eller full utbetalning. Vid prisavdrag beräknas återbetalningsprocenten på arbetarens del av priset (arbetspris efter serviceavgift plus eventuellt materialtillägg); Dclean behåller alltid hela serviceavgiften, även vid 100 % prisavdrag. Vid akut fara ska alltid 112 ringas först; arbetarens SOS-knapp i appen larmar Dclean admin men ersätter inte nödnummer.',
   'Påminnelser: Dclean skickar påminnelser i appen före bokad städning till kund och arbetare med tid, adress (till accepterad arbetare) och materialchecklista.',
   'RUT-avdrag: priser i appen visas före eventuellt RUT-avdrag. RUT kan ge 50 % av arbetskostnaden för hushållsnära tjänster om kunden har rätt till avdraget; kalkylatorn på startsidan är en uppskattning och ingen garanti.',
 ].join('\n');
@@ -618,76 +618,100 @@ const CONTACT_WARNING = 'Kontaktuppgifter (telefon/e-post) och länkar får inte
 
 
 // ---------- Reklamation: återbetalningssplit (refund_pct 0–100) ----------
-// Admin beslutar hur stor del av ARBETSPRISET som återbetalas till kunden
-// (refund_pct). Resten av arbetspriset delas som vanligt: arbetaren får
-// återstoden minus serviceavgiften (commission_pct på återstoden) och
-// plattformen behåller serviceavgiften på återstoden – avgiften är alltså
-// proportionell mot det arbete som faktiskt betalas.
-//
-// Materialtillägget (supplies_fee, städaren tog med egna medel) går
-// oavkortat till arbetaren och återbetalas INTE vid delåterbetalning:
-// materialet har förbrukats. Undantag: refund_pct = 100 (full
-// återbetalning) återbetalar även materialtillägget, så kunden får
-// tillbaka hela det betalda beloppet och arbetare/plattform får 0.
-//
-// Invariant: refund_total + worker_amount + platform_amount
-//          = work_price + supplies_fee = total_price (kundens betalning).
+// Omids val (samma regel som Space): plattformen behåller ALLTID hela
+// serviceavgiften. refund_pct beräknas på arbetarens del av kundpriset:
+//   arbetarens del = kundpris - serviceavgift
+//                  = (arbetspris - serviceavgift) + materialtillägg
+// Återbetalningen tas alltså helt från arbetarens del, proportionellt
+// inklusive materialtillägget. Även vid refund_pct=100 behåller Dclean
+// serviceavgiften och kunden får tillbaka arbetarens hela del.
+// Exempel (Space): kundpris 740 = arbete 600 + material 50 + avgift 90,
+// arbetarens del 650; 25 % -> kund 163, arbetare 487, plattform 90.
+// Invariant: refund_total + worker_amount + platform_amount = total_price.
 function complaintRefundSplit(input = {}) {
   const suppliesFee = Math.max(0, Math.round(Number(
     input.supplies_fee ?? input.suppliesFee ?? 0) || 0));
-  const workPrice = Math.max(0, Math.round(Number(
-    input.work_price ?? input.labor_price ?? input.laborPrice ??
-    ((Number(input.price ?? input.total_price ?? 0) || 0) - suppliesFee)) || 0));
   const commissionPct = Math.max(0, Math.min(100,
     Number(input.commission_pct ?? input.commissionPct ?? 15) || 0));
   const rawPct = Number(input.refund_pct ?? input.refundPct ?? input.pct ?? 0);
   const refundPct = Math.max(0, Math.min(100,
     Math.round((Number.isFinite(rawPct) ? rawPct : 0) * 100) / 100));
 
-  const workRefund = Math.round(workPrice * refundPct / 100);
-  const remainingWork = workPrice - workRefund;
-  const materialRefund = refundPct >= 100 ? suppliesFee : 0;
-  const materialToWorker = suppliesFee - materialRefund;
-  const platformCommission = Math.round(remainingWork * commissionPct / 100);
-  const workerWorkAmount = remainingWork - platformCommission;
-  const workerAmount = workerWorkAmount + materialToWorker;
-  const refundTotal = workRefund + materialRefund;
+  // Kundpris: explicit total, annars arbete + material. I kodversionen är
+  // booking.price = arbetspris + material (avgiften dras från arbetet);
+  // i Space-exemplet ligger avgiften ovanpå. Båda ryms: serviceavgift och
+  // arbetarens del tas från bokningen när de skickas med.
+  const explicitTotal = Number(input.total_price ?? input.price ?? input.customer_paid_total);
+  const explicitWork = Number(input.work_price ?? input.labor_price ?? input.laborPrice);
+  const explicitFee = Number(input.service_fee_amount ?? input.commission_amount ??
+    input.platform_commission_amount ?? input.serviceFeeAmount);
+  const explicitWorkerShare = Number(input.worker_share_amount ?? input.worker_amount ??
+    input.workerShareAmount);
+  let workPrice = Number.isFinite(explicitWork) && explicitWork > 0
+    ? Math.round(explicitWork)
+    : Math.max(0, Math.round((Number.isFinite(explicitTotal) ? explicitTotal : 0) - suppliesFee));
+  let totalPrice = Number.isFinite(explicitTotal) && explicitTotal > 0
+    ? Math.round(explicitTotal) : workPrice + suppliesFee;
+  let platformCommission = Number.isFinite(explicitFee) && explicitFee >= 0
+    ? Math.round(explicitFee) : Math.round(workPrice * commissionPct / 100);
+  platformCommission = Math.min(platformCommission, totalPrice);
+  let workerShare = Number.isFinite(explicitWorkerShare) && explicitWorkerShare >= 0
+    ? Math.round(explicitWorkerShare) : totalPrice - platformCommission;
+  // Håll invarianten exakt även om indata avrundats olika.
+  workerShare = Math.max(0, Math.min(workerShare, totalPrice - platformCommission));
+  if (workerShare + platformCommission !== totalPrice) {
+    workerShare = totalPrice - platformCommission;
+  }
+  // Arbetspris för visning: arbetarens arbetsdel + serviceavgift.
+  const workerWorkShare = Math.max(0, workerShare - suppliesFee);
+  if (!(Number.isFinite(explicitWork) && explicitWork > 0)) {
+    workPrice = workerWorkShare + platformCommission;
+  }
+
+  const refundTotal = Math.round(workerShare * refundPct / 100);
+  const workerAmount = workerShare - refundTotal;
+  // Fördela återbetalningen proportionellt mellan arbete/material för
+  // rapportering; summan är alltid refundTotal.
+  const materialRefund = workerShare > 0
+    ? Math.round(refundTotal * Math.min(suppliesFee, workerShare) / workerShare) : 0;
+  const workRefund = refundTotal - materialRefund;
+  const materialToWorker = Math.max(0, suppliesFee - materialRefund);
+  const workerWorkAmount = Math.max(0, workerAmount - materialToWorker);
+  const remainingWork = workerWorkShare - workRefund;
 
   return {
     refund_pct: refundPct,
     commission_pct: commissionPct,
-    // Ursprungliga belopp (kundens betalning, uppdelad)
     work_price: workPrice,
     labor_price: workPrice,
     supplies_fee: suppliesFee,
     material_fee: suppliesFee,
-    total_price: workPrice + suppliesFee,
-    customer_paid_total: workPrice + suppliesFee,
-    // Till kunden
+    total_price: totalPrice,
+    customer_paid_total: totalPrice,
+    worker_share_amount: workerShare,
+    worker_share_before_refund: workerShare,
     work_refund_amount: workRefund,
     material_refund_amount: materialRefund,
     supplies_refund_amount: materialRefund,
     refund_amount: refundTotal,
     refund_total: refundTotal,
     customer_refund_total: refundTotal,
-    // Kvarvarande arbete och dess delning
     remaining_work_amount: remainingWork,
     worker_work_amount: workerWorkAmount,
     material_to_worker_amount: materialToWorker,
     supplies_to_worker_amount: materialToWorker,
     worker_amount: workerAmount,
     worker_remaining_amount: workerAmount,
-    // Plattformen: serviceavgift proportionell mot återstoden
+    // Plattformen behåller alltid hela serviceavgiften.
     platform_commission_amount: platformCommission,
     service_fee_amount: platformCommission,
     service_fee_remaining_amount: platformCommission,
     platform_amount: platformCommission,
     material_refunded: materialRefund > 0,
-    rule: 'refund_pct av arbetspriset återbetalas till kunden. Återstoden av ' +
-      'arbetspriset delas: arbetaren får återstoden minus serviceavgiften ' +
-      '(commission_pct på återstoden), plattformen behåller serviceavgiften ' +
-      'på återstoden. Materialtillägget går oavkortat till arbetaren och ' +
-      'återbetalas endast vid refund_pct=100 (full återbetalning).',
+    rule: 'refund_pct beräknas på arbetarens del av kundpriset ' +
+      '(arbetspris efter serviceavgift plus materialtillägg) och ' +
+      'återbetalas till kunden. Dclean behåller alltid hela ' +
+      'serviceavgiften, även vid refund_pct=100.',
   };
 }
 
@@ -747,7 +771,7 @@ function supportAssistantAnswer(input = {}) {
       : '') +
       'Trygghetsgarantin: är du inte nöjd reklamerar du i appen inom 48 timmar efter slutfört arbete, ' +
       'med beskrivning och gärna bild (Mina bokningar → bokningen → Reklamera). Utbetalningen fryses då ' +
-      'och admin beslutar om omstädning, prisavdrag (återbetalning i procent av arbetspriset) eller full utbetalning.';
+      'och admin beslutar om omstädning, prisavdrag (återbetalning i procent av arbetarens del; Dclean behåller alltid hela serviceavgiften) eller full utbetalning.';
     act('complaint', 'Reklamera under Mina bokningar', 'bookings');
     if (open) escalateRecommended = escalateRecommended || has('hur länge', 'väntat', 'status', 'när');
   } else if (topic === 'payment') {

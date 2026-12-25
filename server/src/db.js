@@ -817,7 +817,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS support_messages (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_support_messages_ticket ON support_messages(ticket_id, id)');
-// Reklamationssplit vid beslut (refund_pct av arbetspriset, se logic.js
+// Reklamationssplit vid beslut (refund_pct av arbetarens del, plattformen behåller hela serviceavgiften; se logic.js
 // complaintRefundSplit): sparas på reklamationen så beslutet kan visas
 // exakt i efterhand. discount_pct/refund_amount behålls för kompatibilitet.
 addColumn('complaints', 'refund_pct', 'REAL NOT NULL DEFAULT 0');

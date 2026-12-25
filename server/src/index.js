@@ -5557,15 +5557,16 @@ app.get('/api/admin/complaints', auth, requireRole('admin'), (req, res) => {
     booking_photos: bookingPhotosPayload(r.booking_id).photos })));
 });
 // Förhandsvisning av återbetalningssplit vid reklamationsbeslut.
-// refund_pct (0–100) av ARBETSPRISET återbetalas till kunden; återstoden
-// delas arbetare (minus serviceavgift) / plattform (serviceavgift på
-// återstoden). Materialtillägget återbetalas endast vid 100 %.
+// refund_pct (0–100) av ARBETARENS DEL återbetalas till kunden;
+// plattformen behåller alltid hela serviceavgiften.
 // Se complaintRefundSplit i logic.js för exakt regel + fältnamn.
 function complaintSplitFor(complaint, booking, pct) {
   return complaintRefundSplit({
     price: booking.price,
     supplies_fee: booking.supplies_fee || 0,
     commission_pct: booking.commission_pct,
+    commission_amount: booking.commission_amount,
+    worker_amount: booking.worker_amount,
     refund_pct: pct,
   });
 }
@@ -5596,6 +5597,7 @@ app.get('/api/admin/complaints/:id/refund-preview', auth, requireRole('admin'), 
     material_refund_amount: split.material_refund_amount,
     refund_amount: split.refund_total,
     refund_total: split.refund_total,
+    worker_share_amount: split.worker_share_amount,
     remaining_work_amount: split.remaining_work_amount,
     worker_work_amount: split.worker_work_amount,
     material_to_worker_amount: split.material_to_worker_amount,
@@ -5658,8 +5660,8 @@ app.post('/api/admin/complaints/:id/decide', auth, requireRole('admin'), (req, r
     }
     split = complaintSplitFor(complaint, booking, pct);
     const paymentStatus = split.refund_total > 0 ? 'partially_refunded' : 'released';
-    // Betalningen: kundåterbetalning + arbetarens återstod (inkl. material
-    // utom vid 100 %) + plattformens serviceavgift på återstoden.
+    // Betalningen: kundåterbetalning från arbetarens del + arbetarens
+    // återstod + plattformens hela serviceavgift (alltid oförändrad).
     // Dricksrader (egna betalningsrader) rörs inte.
     db.prepare(`UPDATE payments SET status=?, payout_status='released',
         worker_amount=?, commission_amount=?, refund_amount=?,
@@ -5703,7 +5705,7 @@ app.post('/api/admin/complaints/:id/decide', auth, requireRole('admin'), (req, r
       `Admin har beslutat ${pct} % återbetalning av arbetspriset för bokning #${booking.id}: ` +
       `${split?.refund_total ?? 0} kr tillbaka till kunden` +
       (split?.material_refund_amount ? ` (varav materialtillägg ${split.material_refund_amount} kr)` : '') +
-      `, städaren får ${split?.worker_amount ?? 0} kr och Dcleans serviceavgift blir ${split?.platform_commission_amount ?? 0} kr.`],
+      `, städaren får ${split?.worker_amount ?? 0} kr och Dclean behåller hela serviceavgiften ${split?.platform_commission_amount ?? 0} kr.`],
     recleaning: ['Omstädning beslutad',
       `Städaren kommer tillbaka och gör om bokning #${booking.id}. Betalningen släpps efter nytt slutförande och bekräftelse.`],
   };
