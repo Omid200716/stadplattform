@@ -203,6 +203,16 @@ const EN = {
   'BankID-verifierad': 'BankID verified', 'Ej BankID-verifierad': 'Not BankID verified',
   'Verifiera med Mobilt BankID (test)': 'Verify with Mobile BankID (test)',
   'BankID-verifiering klar (testläge)': 'BankID verification done (test mode)',
+  'Startar…': 'Starting…', 'Verifierar…': 'Verifying…',
+  'TESTLÄGE – Mobilt BankID': 'TEST MODE – Mobile BankID',
+  'I skarp drift öppnas BankID-appen här för signering. Inget personnummer eller kod ska skrivas in i Dclean.':
+    'In live operation, the BankID app opens here for signing. Never enter a personal number or code in Dclean.',
+  'Simulerad QR-kod för test. Tryck på knappen nedan för att bekräfta signeringen.':
+    'Simulated QR code for testing. Press the button below to confirm the signing.',
+  'Bekräfta test-signering': 'Confirm test signing', 'Avbryt': 'Cancel',
+  'Identiteten är verifierad': 'Your identity is verified',
+  'Verifierad identitet ökar förtroendet hos kunder och admin. Signering sker alltid i BankID-appen – aldrig med kod i Dclean.':
+    'A verified identity increases trust with customers and admin. Signing always happens in the BankID app – never with a code in Dclean.',
   'Bara kundkonton kan boka städning.': 'Only customer accounts can book cleaning.',
   // Profil / komplettering
   'Min profil': 'My profile', 'Profil': 'Profile', 'Byt profilbild': 'Change profile photo',
@@ -765,6 +775,33 @@ const EN = {
   'Inbyggd karta – koppla Google Maps för gatukarta (se README).':
     'Built-in map – connect Google Maps for a street map (see README).',
   'Planeringskarta': 'Planning map',
+  'Hitta adressen / Navigera': 'Find the address / Navigate',
+  'Hitta adressen': 'Find the address', 'Kundens adress': "Customer's address",
+  'Karta och rutt direkt i Dclean – ingen ny sida behövs.': 'Map and route directly in Dclean – no new page needed.',
+  'Tillbaka': 'Back', 'Uppdatera': 'Update', 'Färdsätt': 'Travel mode',
+  'Till fots': 'Walking', 'Cykel': 'Bicycle', 'Bil': 'Car', 'Kollektivtrafik': 'Public transport',
+  'Karta med rutt till kundens adress': 'Map with route to the customer address',
+  'Google Maps med rutt till kundens adress': 'Google Maps with route to the customer address',
+  'Din position': 'Your position', 'Min position': 'My position',
+  'Visa hela rutten': 'Show whole route', 'Zooma in': 'Zoom in', 'Zooma ut': 'Zoom out',
+  'Du är framme vid adressen': 'You have arrived at the address',
+  'Adressens plats saknas ännu. Kontrollera adressen eller kontakta admin.':
+    'The address location is missing. Check the address or contact admin.',
+  'Avstånd': 'Distance', 'Restid': 'Travel time', 'Ankomst': 'Arrival', 'Hämtar…': 'Loading…',
+  'Rutt och vägbeskrivning från Google Directions, direkt i Dclean.':
+    'Route and directions from Google Directions, directly in Dclean.',
+  'Ungefärlig rutt i Dclean (fågelväg med marginal). Koppla Google Directions för gatuvägbeskrivning steg för steg.':
+    'Approximate route in Dclean (straight line with margin). Connect Google Directions for step-by-step street directions.',
+  'Adressnålen är ungefärlig tills exakt plats bekräftas.':
+    'The address pin is approximate until the exact place is confirmed.',
+  'Tillåt platsåtkomst för att se din position och rutt härifrån.':
+    'Allow location access to see your position and route from here.',
+  'Jag är framme – checka in': 'I have arrived – check in',
+  'Öppna i Google Maps (valfritt)': 'Open in Google Maps (optional)',
+  'Navigation visas bara för accepterad arbetare eller admin':
+    'Navigation is only shown to the accepted worker or admin',
+  'Adressens plats saknas ännu – kontrollera adressen eller kontakta admin.':
+    'The address location is missing – check the address or contact admin.',
   'Sparad plats': 'Saved place',
   'Sparad plats saknas ännu – spara adress/postnummer så sparas platsen samtidigt.':
     'No saved place yet – save address/postcode and the place is saved at the same time.',
@@ -810,6 +847,7 @@ const PATTERNS = [
   [/^(.+) sparad som favorit$/, '$1 saved as favourite'],
   [/^(.+) borttagen från favoriter$/, '$1 removed from favourites'],
   [/^(.+) km bort$/, '$1 km away'],
+  [/^(\d+) tim (\d+) min$/, '$1 h $2 min'],
   [/^(\d+) av 5 stjärnor$/, '$1 of 5 stars'],
   [/^Nästa nivå (.+): (.+)$/, 'Next level $1: $2'],
   [/^Vald period: (.+) till (.+)$/, 'Selected period: $1 to $2'],

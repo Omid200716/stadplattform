@@ -6,6 +6,7 @@ import {
   STATUS_LABEL, paymentStatusLabel,
 } from './api.js';
 import BookingChat from './Chat.jsx';
+import NavigationModal from './Navigation.jsx';
 import Icon from './Icon.jsx';
 import { getLang, setLang, locale, translateText, applyLanguage, installLanguageObserver } from './i18n.js';
 
@@ -560,6 +561,12 @@ function ApplicationStatus({ user, setUser, showToast }) {
 
 /* Jobbgalleri: arbetaren laddar upp bilder från utförda jobb. */
 
+function scrollToSection(id) {
+  window.setTimeout(() => {
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 120);
+}
+
 /* ===== Tvåstegsregistrering, steg 2: checklista + progress % =====
    Steg 1 (registrering) är enkelt. Efter inloggning kompletteras profilen
    här; påminnelser skickas tills allt obligatoriskt är klart. Arbetare är
@@ -600,11 +607,12 @@ function ProfileCompletion({ user, setUser, onGoProfile }) {
           </li>
         ))}
       </ul>
-      {onGoProfile && (
-        <button type="button" className="btn" style={{ marginTop: 10 }} onClick={onGoProfile}>
-          Komplettera nu <Icon name="arrowRight" size={14} />
-        </button>
-      )}
+      <button type="button" className="btn" style={{ marginTop: 10 }} onClick={() => {
+        if (onGoProfile) onGoProfile();
+        scrollToSection((pc.missing || []).includes('bankid') ? 'bankid-verify' : 'profile-form');
+      }}>
+        Komplettera nu <Icon name="arrowRight" size={14} />
+      </button>
     </div>
   );
 }
@@ -1803,33 +1811,64 @@ function SmsVerify({ user, setUser, showToast, initialSms = null, initialEmail =
 
 function BankIdVerify({ user, setUser, showToast }) {
   const [busy, setBusy] = useState(false);
+  const [session, setSession] = useState(null);
+  const [error, setError] = useState('');
   if (user.bankid_verified) {
-    return <p style={{ marginTop: 10 }}><span className="badge approved"> BankID-verifierad</span>
+    return <p id="bankid-verify" style={{ marginTop: 10, scrollMarginTop: 90 }}><span className="badge approved"> BankID-verifierad</span>
       <span className="muted"> Identiteten är verifierad{user.bankid_verified_at ? ` (${fmtDate(user.bankid_verified_at)})` : ''}.</span></p>;
   }
-  const verify = async () => {
-    setBusy(true);
+  const start = async () => {
+    setBusy(true); setError('');
     try {
-      const session = await api('/api/identity/bankid/start', { method: 'POST', body: {} });
-      const ok = window.confirm(
-        'TESTLÄGE – Mobilt BankID\n\n' +
-        'I skarp drift öppnas BankID-appen här för signering. ' +
-        'Inget personnummer eller kod ska skrivas in i Dclean.\n\n' +
-        'Simulera BankID-signering?');
-      if (!ok) { setBusy(false); return; }
+      const d = await api('/api/identity/bankid/start', { method: 'POST', body: {} });
+      setSession(d);
+      scrollToSection('bankid-verify');
+    } catch (err) { setError(err.message); showToast(err.message); }
+    setBusy(false);
+  };
+  const complete = async () => {
+    if (!session?.reference) return;
+    setBusy(true); setError('');
+    try {
       const d = await api('/api/identity/bankid/complete', {
         method: 'POST', body: { reference: session.reference, simulated: true },
       });
       if (d.user && setUser) setUser(d.user);
+      setSession(null);
       showToast('BankID-verifiering klar (testläge)');
-    } catch (err) { showToast( err.message); }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) { setError(err.message); showToast(err.message); }
     setBusy(false);
   };
   return (
-    <div style={{ marginTop: 12 }}>
-      <button type="button" className="btn soft" disabled={busy} onClick={verify}>
-        {busy ? 'Väntar…' : 'Verifiera med Mobilt BankID (test)'}
-      </button>
+    <div id="bankid-verify" style={{ marginTop: 12, scrollMarginTop: 90 }}>
+      {!session ? (
+        <button type="button" className="btn" disabled={busy} onClick={start}>
+          {busy ? 'Startar…' : 'Verifiera med Mobilt BankID (test)'}
+        </button>
+      ) : (
+        <div className="info-box" role="dialog" aria-label="Mobilt BankID testläge" style={{ maxWidth: 420 }}>
+          <strong>TESTLÄGE – Mobilt BankID</strong>
+          <p style={{ margin: '8px 0' }}>
+            I skarp drift öppnas BankID-appen här för signering. Inget personnummer eller kod ska skrivas in i Dclean.
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'center', margin: '12px 0' }}>
+            <QrCode payload={session.reference} size={180} />
+          </div>
+          <p className="muted small-text" style={{ textAlign: 'center' }}>
+            Simulerad QR-kod för test. Tryck på knappen nedan för att bekräfta signeringen.
+          </p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
+            <button type="button" className="btn" disabled={busy} onClick={complete}>
+              {busy ? 'Verifierar…' : 'Bekräfta test-signering'}
+            </button>
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => setSession(null)}>
+              Avbryt
+            </button>
+          </div>
+        </div>
+      )}
+      {error && <div className="error" role="alert" style={{ marginTop: 10 }}>{error}</div>}
       <p className="muted small-text" style={{ marginTop: 6 }}>
         Verifierad identitet ökar förtroendet hos kunder och admin. Signering sker alltid i BankID-appen – aldrig med kod i Dclean.
       </p>
@@ -2213,6 +2252,7 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
   const [extraMinutes, setExtraMinutes] = useState(30);
   const [entryEditMode, setEntryEditMode] = useState('home');
   const [entryEditInstructions, setEntryEditInstructions] = useState('');
+  const [showNavigation, setShowNavigation] = useState(false);
   const [busy, setBusy] = useState(false);
   const b = data?.booking || initial;
   const live = b.live || {};
@@ -2375,6 +2415,18 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
       </ol>
 
       {phase === 'on_the_way' && <LiveMap b={b} />}
+      {(isWorker || isAdmin) && ['accepted', 'in_progress'].includes(b.status) && (
+        <div style={{ marginTop: 12 }}>
+          <button type="button" className="btn" onClick={() => setShowNavigation(true)}>
+            <Icon name="pin" size={17} /> Hitta adressen / Navigera
+          </button>
+          <span className="muted small-text" style={{ marginLeft: 10 }}>Karta och rutt direkt i Dclean – ingen ny sida behövs.</span>
+        </div>
+      )}
+      {showNavigation && (
+        <NavigationModal booking={b} user={user} onClose={() => setShowNavigation(false)}
+          showToast={showToast} reload={() => { loadLive(); reload?.(); }} />
+      )}
 
       {['in_progress', 'paused', 'completed'].includes(phase) && elapsed != null && (
         <div className="live-progress">
@@ -2939,6 +2991,9 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
   const payStatus = b.payment_status || b.payout_status;
   const sup = bookingSupplies(b);
   const [checklistBusy, setChecklistBusy] = useState(false);
+  const [showNavigation, setShowNavigation] = useState(false);
+  const canNavigate = ['accepted', 'in_progress'].includes(b.status)
+    && (user?.role === 'admin' || (user?.role === 'worker' && b.worker_id === user.id));
   const canEditChecklist = user?.role === 'customer' && ['pending', 'accepted'].includes(b.status);
   const toggleChecklist = async (key, checked) => {
     const done = new Set((sup.checklist || []).filter(i => i.done).map(i => i.key));
@@ -3053,9 +3108,20 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
                 : ' · just nu gratis att avboka'}</p>
           )}
           {payStatus && <p style={{ marginTop: 6 }}><span className={'badge ' + payStatus}>Betalning: {paymentStatusLabel(payStatus)}</span></p>}
+          {canNavigate && (
+            <p style={{ marginTop: 12 }}>
+              <button type="button" className="btn" onClick={() => setShowNavigation(true)}>
+                <Icon name="pin" size={17} /> Hitta adressen / Navigera
+              </button>
+            </p>
+          )}
         </div>
         {children && <div className="actions">{children}</div>}
       </div>
+      {showNavigation && (
+        <NavigationModal booking={b} user={user} onClose={() => setShowNavigation(false)}
+          showToast={showToast} reload={reload} />
+      )}
     </div>
   );
 }
@@ -3121,7 +3187,7 @@ function ProfileForm({ user, setUser, showToast }) {
   };
 
   return (
-    <div className="card" style={{ maxWidth: 640 }}>
+    <div className="card" id="profile-form" style={{ maxWidth: 640, scrollMarginTop: 90 }}>
       <div className="worker-head">
         <Avatar name={user.name} size="lg" photoUrl={user.photo_url} />
         <div>
@@ -5269,7 +5335,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
               ? <Empty icon="clock" title="Inga pågående uppdrag just nu" text="När en arbetare markerar ”På väg” dyker uppdraget upp här live." />
               : liveData.active.map(b => (
                 <div key={b.id}>
-                  <BookingCard b={b} />
+                  <BookingCard b={b} user={{ role: 'admin' }} reload={load} showToast={showToast} />
                   <LiveTracker b={b} user={{ role: 'admin' }} reload={load} showToast={showToast} />
                   <BookingPhotos b={b} user={{ role: 'admin' }} showToast={showToast} reload={load} />
                 </div>
@@ -5281,7 +5347,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
         ? <Empty icon="calendar" title="Inga bokningar ännu" />
         : bookings.map(b => (
           <div key={b.id}>
-            <BookingCard b={b} />
+            <BookingCard b={b} user={{ role: 'admin' }} reload={load} showToast={showToast} />
             {b.worker_id && (b.photo_counts?.before > 0 || b.photo_counts?.after > 0) &&
               <BookingPhotos b={b} user={{ role: 'admin' }} showToast={showToast} reload={load} />}
           </div>
