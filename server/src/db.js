@@ -668,4 +668,27 @@ db.exec(`CREATE TABLE IF NOT EXISTS worker_availability_exceptions (
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_worker_availability_date ON worker_availability_exceptions(worker_id, date)');
 
+
+// Adressplats + liveposition (adminplanering/närmaste bokning).
+// Sparad adress geokodas vid sparande (Google om nyckel finns, annars
+// postnummer/stad-fallback). Liveposition är frivillig (opt-in) och
+// exakt position visas bara för admin + accepterade bokningsparter.
+addColumn('users', 'location_source', "TEXT DEFAULT ''"); // google|postal|city|browser
+addColumn('users', 'location_updated_at', "TEXT DEFAULT ''");
+addColumn('users', 'live_lat', 'REAL');
+addColumn('users', 'live_lng', 'REAL');
+addColumn('users', 'live_city', "TEXT DEFAULT ''");
+addColumn('users', 'live_location_at', "TEXT DEFAULT ''");
+addColumn('users', 'live_sharing', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'live_consent_at', "TEXT DEFAULT ''");
+addColumn('users', 'live_reminder_snoozed_until', "TEXT DEFAULT ''");
+addColumn('addresses', 'lat', 'REAL');
+addColumn('addresses', 'lng', 'REAL');
+addColumn('addresses', 'location_source', "TEXT DEFAULT ''");
+addColumn('addresses', 'location_updated_at', "TEXT DEFAULT ''");
+addColumn('bookings', 'location_source', "TEXT DEFAULT ''");
+addColumn('bookings', 'location_updated_at', "TEXT DEFAULT ''");
+addColumn('recurring_bookings', 'location_source', "TEXT DEFAULT ''");
+addColumn('recurring_bookings', 'location_updated_at', "TEXT DEFAULT ''");
+
 module.exports = { db, getSetting, setSetting, assignWorkerCode, usingPostgres };

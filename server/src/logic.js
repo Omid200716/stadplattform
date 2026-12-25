@@ -47,6 +47,78 @@ function approxCoord(v) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 
+
+// ---------- Geokodning fallback (utan Google-nyckel) ----------
+// Ungefärliga centrumkoordinater för svenska städer + postnummerprefix.
+// Används när GOOGLE_MAPS_API_KEY saknas; källan märks postal/city så
+// admin ser att platsen är ungefärlig, inte exakt adressposition.
+const CITY_COORDS = {
+  'malmö': [55.6050, 13.0038], 'lund': [55.7047, 13.1910],
+  'helsingborg': [56.0465, 12.6945], 'kristianstad': [56.0294, 14.1567],
+  'ystad': [55.4295, 13.8204], 'trelleborg': [55.3754, 13.1569],
+  'landskrona': [55.8703, 12.8302], 'göteborg': [57.7089, 11.9746],
+  'stockholm': [59.3293, 18.0686], 'uppsala': [59.8586, 17.6389],
+  'västerås': [59.6099, 16.5448], 'örebro': [59.2753, 15.2134],
+  'linköping': [58.4108, 15.6214], 'norrköping': [58.5877, 16.1924],
+  'jönköping': [57.7826, 14.1618], 'växjö': [56.8777, 14.8091],
+  'kalmar': [56.6634, 16.3568], 'halmstad': [56.6745, 12.8578],
+  'borås': [57.7210, 12.9401], 'eskilstuna': [59.3706, 16.5099],
+  'gävle': [60.6749, 17.1413], 'sundsvall': [62.3908, 17.3069],
+  'umeå': [63.8258, 20.2630], 'luleå': [65.5848, 22.1567],
+  'karlstad': [59.3793, 13.5036], 'östersund': [63.1792, 14.6357],
+  'trollhättan': [58.2837, 12.2858], 'södertälje': [59.1955, 17.6252],
+};
+// Postnummerprefix (2 siffror) -> ungefärligt centrum.
+const POSTAL_PREFIX_COORDS = {
+  '10': [59.33, 18.07], '11': [59.33, 18.07], '12': [59.28, 18.02],
+  '13': [59.40, 17.95], '14': [59.37, 17.90], '15': [59.20, 17.63],
+  '16': [59.37, 16.51], '17': [59.61, 16.54], '18': [59.44, 18.30],
+  '19': [59.86, 17.64], '20': [55.61, 13.00], '21': [55.60, 13.00],
+  '22': [55.70, 13.19], '23': [55.43, 13.82], '24': [55.87, 12.83],
+  '25': [56.05, 12.69], '26': [56.13, 12.86], '27': [55.43, 13.16],
+  '29': [56.03, 14.16], '30': [56.67, 12.86], '31': [56.67, 12.86],
+  '33': [57.78, 14.16], '35': [56.88, 14.81], '39': [56.66, 16.36],
+  '40': [57.71, 11.97], '41': [57.71, 11.97], '42': [57.71, 11.97],
+  '43': [57.65, 12.00], '44': [58.28, 12.29], '50': [57.72, 12.94],
+  '58': [58.41, 15.62], '60': [58.59, 16.19], '63': [59.37, 16.51],
+  '70': [59.28, 15.21], '72': [59.61, 16.54], '75': [59.86, 17.64],
+  '80': [60.67, 17.14], '85': [62.39, 17.31], '90': [63.83, 20.26],
+  '97': [65.58, 22.16],
+};
+function fallbackGeocode({ address = '', postal_code = '', city = '' } = {}) {
+  const postal = normalizePostal(postal_code);
+  if (postal && POSTAL_PREFIX_COORDS[postal.slice(0, 2)]) {
+    const [lat, lng] = POSTAL_PREFIX_COORDS[postal.slice(0, 2)];
+    // Liten deterministisk förskjutning per postnummer så olika
+    // postnummer i samma stad inte hamnar på exakt samma nål.
+    const seed = Number(postal.slice(2)) || 0;
+    return { lat: Math.round((lat + ((seed % 17) - 8) * 0.004) * 10000) / 10000,
+      lng: Math.round((lng + ((seed % 13) - 6) * 0.006) * 10000) / 10000,
+      source: 'postal', city: String(city || '') };
+  }
+  const key = String(city || '').trim().toLowerCase();
+  if (key && CITY_COORDS[key]) {
+    const [lat, lng] = CITY_COORDS[key];
+    return { lat, lng, source: 'city', city: String(city) };
+  }
+  return null;
+}
+function nearestCity(lat, lng) {
+  let best = null;
+  for (const [name, [clat, clng]] of Object.entries(CITY_COORDS)) {
+    const km = haversineKm(lat, lng, clat, clng);
+    if (km !== null && (!best || km < best.km)) best = { city: name, km };
+  }
+  if (!best || best.km > 60) return '';
+  return best.city.charAt(0).toUpperCase() + best.city.slice(1);
+}
+// Restidsuppskattning: fågelväg -> väg ca +30 %, snitt 32 km/h i stad.
+function travelEstimate(km) {
+  if (km === null || km === undefined || !Number.isFinite(Number(km))) return null;
+  const roadKm = Math.round(Number(km) * 1.3 * 10) / 10;
+  return { road_km: roadKm, minutes: Math.max(3, Math.round(roadKm / 32 * 60) + 4) };
+}
+
 // Snabbval admin kan kryssa i vid kompletteringsbegäran.
 const COMPLETION_ITEMS = {
   cv: 'CV saknas – ladda upp ditt CV',
@@ -498,6 +570,7 @@ const CONTACT_WARNING = 'Kontaktuppgifter (telefon/e-post) och länkar får inte
   'All kontakt och betalning sker via Dclean – använd chatten och ring-knappen i appen, privata nummer visas aldrig.';
 
 module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, approxCoord,
+  fallbackGeocode, nearestCity, travelEstimate, CITY_COORDS,
   WORKER_LEVELS, workerLevel, RECURRING_DISCOUNTS, RECURRING_LABELS,
   CANCELLATION_FREE_HOURS, LATE_CANCELLATION_FEE_PCT, rutCalculation,
   COMPLETION_ITEMS, PAUSE_REASONS, PHOTO_ROOMS, PHOTO_REMINDER_ROOMS, profileCompletion,

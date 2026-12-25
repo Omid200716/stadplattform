@@ -14,7 +14,7 @@ const { seed, ensureAdmin, ensureServices } = require('./seed');
 const { firebaseEnabled, mirrorUser } = require('./firebase');
 const { bankIdTestMode, swishTestMode, normalizeSwishNumber, isValidSwishNumber,
   maskSwish, startBankIdSession, createSwishPayment } = require('./sweden-payments');
-const { distanceKm, distanceBetween, approxCoord, COMPLETION_ITEMS, suggestPrice, effectiveRate,
+const { distanceKm, distanceBetween, approxCoord, fallbackGeocode, nearestCity, travelEstimate, haversineKm, COMPLETION_ITEMS, suggestPrice, effectiveRate,
   badgesFor, analyzeApplication, TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, PAUSE_REASONS,
   PHOTO_ROOMS, PHOTO_REMINDER_ROOMS, workerLevel, RECURRING_DISCOUNTS, RECURRING_LABELS,
   CANCELLATION_FREE_HOURS, LATE_CANCELLATION_FEE_PCT, rutCalculation, profileCompletion,
@@ -958,7 +958,7 @@ function maskBank(u) {
 function safeJsonList(v) { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } }
 function publicUser(u) {
   if (!u) return null;
-  const { password_hash, bank_account, iban, swish_number, phone_verified_number, id_card_secret, ...rest } = u;
+  const { password_hash, bank_account, iban, swish_number, phone_verified_number, id_card_secret, live_lat, live_lng, ...rest } = u;
   return {
     ...rest,
     photo_url: u.photo ? '/uploads/photos/'+ u.photo : '',
@@ -985,6 +985,18 @@ function publicUser(u) {
     supplies_note: u.supplies_note || '',
     supplies: u.role === 'worker'? suppliesInfo(u) : null,
     weekly_schedule: u.role === 'worker'? normalizeWeeklySchedule(u.weekly_schedule) : null,
+    // Sparad plats (adressens position) + liveposition-status. Exakta
+    // livekoordinater lämnar bara servern via adminplanering/bokning.
+    saved_location: u.lat != null && u.lng != null ? {
+      lat: approxCoord(u.lat), lng: approxCoord(u.lng),
+      address: u.address || '', postal_code: u.postal_code || '', city: u.city || '',
+      source: u.location_source || '', updated_at: u.location_updated_at || '',
+    } : null,
+    live_location: {
+      sharing: Boolean(u.live_sharing),
+      city: u.live_city || '', last_seen_at: u.live_location_at || '',
+      consent_at: u.live_consent_at || '',
+    },
   };
 }
 function bearerToken(req) {
@@ -1012,6 +1024,65 @@ function validCoord(v, max) {
   const n = Number(v);
   return (v === ''|| v === null || v === undefined || !Number.isFinite(n) || Math.abs(n) > max) ? null : n;
 }
+
+// ---------- Adressplats & liveposition ----------
+// När adress/postnummer/stad sparas geokodas platsen samtidigt:
+// Google Geocoding om GOOGLE_MAPS_API_KEY finns, annars svensk
+// postnummer/stad-fallback (källan sparas så ungefärlighet syns).
+async function geocodeAddress({ address = '', postal_code = '', city = '' } = {}) {
+  const query = [address, postal_code, city, 'Sverige'].filter(Boolean).join(', ');
+  const key = process.env.GOOGLE_MAPS_API_KEY || '';
+  if (key && query.replace(/Sverige|,|\s/g, '')) {
+    try {
+      const url = 'https://maps.googleapis.com/maps/api/geocode/json?address='
+        + encodeURIComponent(query) + '&region=se&language=sv&key=' + encodeURIComponent(key);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4000);
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      const hit = data?.results?.[0];
+      const loc = hit?.geometry?.location;
+      if (data?.status === 'OK' && loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) {
+        const cityComp = (hit.address_components || []).find(c => c.types?.includes('locality'));
+        return { lat: loc.lat, lng: loc.lng, source: 'google',
+          city: cityComp?.long_name || String(city || ''),
+          formatted_address: hit.formatted_address || '' };
+      }
+    } catch (e) { console.warn('Google-geokodning misslyckades, använder fallback:', e.message); }
+  }
+  return fallbackGeocode({ address, postal_code, city });
+}
+function storeUserLocation(userId, geo) {
+  if (!geo) return null;
+  db.prepare(`UPDATE users SET lat=?, lng=?, location_source=?,
+      location_updated_at=datetime('now') WHERE id=?`)
+    .run(geo.lat, geo.lng, geo.source || '', userId);
+  return geo;
+}
+async function geocodeAndStoreUser(userId, addr, browserPos = null) {
+  if (browserPos && browserPos.lat !== null && browserPos.lng !== null) {
+    return storeUserLocation(userId, { lat: browserPos.lat, lng: browserPos.lng, source: 'browser' });
+  }
+  if (!addr.address && !addr.postal_code && !addr.city) return null;
+  return storeUserLocation(userId, await geocodeAddress(addr));
+}
+function liveFresh(u, maxMinutes = 15) {
+  if (!u?.live_sharing || u.live_lat == null || !u.live_location_at) return false;
+  const t = Date.parse(String(u.live_location_at).replace(' ', 'T') + 'Z');
+  return Number.isFinite(t) && Date.now() - t <= maxMinutes * 60000;
+}
+// Arbetarens bästa position för planering: färsk liveposition först,
+// annars sparad adressplats.
+function workerPosition(w) {
+  if (liveFresh(w)) return { lat: w.live_lat, lng: w.live_lng, source: 'live',
+    city: w.live_city || w.city || '', last_seen_at: w.live_location_at };
+  if (w.lat != null && w.lng != null) return { lat: w.lat, lng: w.lng,
+    source: w.location_source || 'saved', city: w.city || '',
+    last_seen_at: w.location_updated_at || '' };
+  return { lat: null, lng: null, source: '', city: w.city || '', last_seen_at: '' };
+}
+
 function signToken(user) {
   return jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d'});
 }
@@ -1325,6 +1396,9 @@ app.post('/api/auth/register', async (req, res) => {
         String(b.bank_account || '').replace(/\D/g, ''), String(b.iban || '').replace(/\s/g, '').toUpperCase(),
         info.lastInsertRowid);
   }
+  await geocodeAndStoreUser(info.lastInsertRowid,
+    { address: b.address || '', postal_code: b.postal_code || '', city: b.city || '' },
+    { lat: validCoord(b.lat, 90), lng: validCoord(b.lng, 180) });
   db.prepare("UPDATE users SET terms_accepted_at=datetime('now'), terms_version=? WHERE id=?")
     .run(TERMS_VERSION, info.lastInsertRowid);
   // Unikt Dclean-ID direkt vid registrering (visas på ID-kortet och i bokningar).
@@ -1597,7 +1671,7 @@ app.post('/api/auth/email/verify', auth, (req, res) => {
     user: publicUser(freshAfterEmail), profile_completion: profileCompletion(freshAfterEmail) });
 });
 
-app.put('/api/me', auth, (req, res) => {
+app.put('/api/me', auth, async (req, res) => {
   const b = req.body || {};
   const u = req.user;
   if (b.bio !== undefined && contactViolation(u.id, 'bio', b.bio))
@@ -1664,6 +1738,14 @@ app.put('/api/me', auth, (req, res) => {
       return res.status(400).json({ error: 'Swish-numret ska vara ett svenskt mobilnummer (07X…)'});
     db.prepare('UPDATE users SET swish_number=? WHERE id=? ')
       .run(b.swish_number ? normalizeSwishNumber(b.swish_number) : '', u.id);
+  }
+  // Adressplats sparas samtidigt: webbläsarposition om användaren
+  // bekräftat den, annars geokodning av adress/postnummer/stad.
+  const addressTouched = ['address', 'postal_code', 'city', 'lat', 'lng'].some(k => b[k] !== undefined);
+  if (addressTouched) {
+    const freshAddr = db.prepare('SELECT address, postal_code, city FROM users WHERE id=?').get(u.id);
+    await geocodeAndStoreUser(u.id, freshAddr,
+      { lat: validCoord(b.lat, 90), lng: validCoord(b.lng, 180) });
   }
   const { user: updated, profile_completion } = refreshProfileCompletion(u.id);
   mirrorUser(updated);
@@ -1887,7 +1969,7 @@ app.get('/api/rut-calculator', (req, res) => {
 });
 
 // ---------- Återkommande bokning (samma städare, med rabatt) ----------
-app.post('/api/recurring-bookings', auth, requireRole('customer'), requireSmsVerified('boka städning'), requireProfileComplete('boka städning'), (req, res) => {
+app.post('/api/recurring-bookings', auth, requireRole('customer'), requireSmsVerified('boka städning'), requireProfileComplete('boka städning'), async (req, res) => {
   const b = req.body || {};
   const interval = [1, 2, 4].includes(Number(b.intervalWeeks ?? b.interval_weeks))
     ? Number(b.intervalWeeks ?? b.interval_weeks) : null;
@@ -1942,6 +2024,15 @@ app.post('/api/recurring-bookings', auth, requireRole('customer'), requireSmsVer
       suppliesChoice, suppliesFee, worker.supplies_note || '',
       entry.entry_mode, entry.entry_instructions);
   const seriesId = info.lastInsertRowid;
+  if (validCoord(b.lat, 90) === null || validCoord(b.lng, 180) === null) {
+    const geo = await geocodeAddress({ address, postal_code: b.postal_code || req.user.postal_code || '',
+      city: b.city || req.user.city || '' });
+    if (geo) db.prepare(`UPDATE recurring_bookings SET lat=?, lng=?, location_source=?,
+        location_updated_at=datetime('now') WHERE id=?`).run(geo.lat, geo.lng, geo.source, seriesId);
+  } else {
+    db.prepare(`UPDATE recurring_bookings SET location_source='browser',
+        location_updated_at=datetime('now') WHERE id=?`).run(seriesId);
+  }
   notify(worker.id, 'Ny återkommande kund',
 `${req.user.name} har bokat dig ${RECURRING_LABELS[interval].toLowerCase()} från ${startDate} kl ${time} (${discountPct} % rabatt på arbetet för kunden).`+
 `Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ?`(+${suppliesFee} kr/tillfälle oavkortat till dig)`: ''}. Insläpp: ${ENTRY_MODE_SHORT[entry.entry_mode]}.`);
@@ -2133,7 +2224,7 @@ app.post('/api/bookings/:id/tip', auth, requireRole('customer'), (req, res) => {
 app.get('/api/addresses', auth, (req, res) => {
   res.json(db.prepare('SELECT * FROM addresses WHERE user_id=? ORDER BY is_default DESC, id').all(req.user.id));
 });
-app.post('/api/addresses', auth, (req, res) => {
+app.post('/api/addresses', auth, async (req, res) => {
   const { label, street, postal_code, city, notes, is_default } = req.body || {};
   if (!street) return res.status(400).json({ error: 'Gatuadress krävs'});
   if (contactViolation(req.user.id, 'address_notes', notes))
@@ -2141,11 +2232,17 @@ app.post('/api/addresses', auth, (req, res) => {
   if (is_default) db.prepare('UPDATE addresses SET is_default=0 WHERE user_id=? ').run(req.user.id);
   const info = db.prepare('INSERT INTO addresses(user_id,label,street,postal_code,city,notes,is_default) VALUES(?,?,?,?,?,?,?)')
     .run(req.user.id, label || 'Hem', street, postal_code || '', city || '', notes || '', is_default ? 1 : 0);
+  const geo = (validCoord(req.body?.lat, 90) !== null && validCoord(req.body?.lng, 180) !== null)
+    ? { lat: validCoord(req.body.lat, 90), lng: validCoord(req.body.lng, 180), source: 'browser' }
+    : await geocodeAddress({ address: street, postal_code: postal_code || '', city: city || '' });
+  if (geo) db.prepare(`UPDATE addresses SET lat=?, lng=?, location_source=?,
+      location_updated_at=datetime('now') WHERE id=?`).run(geo.lat, geo.lng, geo.source, info.lastInsertRowid);
+  if (is_default && geo) storeUserLocation(req.user.id, geo);
   const { profile_completion } = refreshProfileCompletion(req.user.id);
   res.status(201).json({ ...db.prepare('SELECT * FROM addresses WHERE id=? ').get(info.lastInsertRowid),
     profile_completion });
 });
-app.put('/api/addresses/:id', auth, (req, res) => {
+app.put('/api/addresses/:id', auth, async (req, res) => {
   const existing = db.prepare('SELECT * FROM addresses WHERE id=? AND user_id=? ').get(req.params.id, req.user.id);
   if (!existing) return res.status(404).json({ error: 'Adressen finns inte'});
   const b = req.body || {};
@@ -2154,6 +2251,13 @@ app.put('/api/addresses/:id', auth, (req, res) => {
     .run(b.label ?? existing.label, b.street ?? existing.street, b.postal_code ?? existing.postal_code,
       b.city ?? existing.city, b.notes ?? existing.notes,
       b.is_default !== undefined ? (b.is_default ? 1 : 0) : existing.is_default, existing.id);
+  const savedAddr = db.prepare('SELECT * FROM addresses WHERE id=?').get(existing.id);
+  const geo = (validCoord(b.lat, 90) !== null && validCoord(b.lng, 180) !== null)
+    ? { lat: validCoord(b.lat, 90), lng: validCoord(b.lng, 180), source: 'browser' }
+    : await geocodeAddress({ address: savedAddr.street, postal_code: savedAddr.postal_code, city: savedAddr.city });
+  if (geo) db.prepare(`UPDATE addresses SET lat=?, lng=?, location_source=?,
+      location_updated_at=datetime('now') WHERE id=?`).run(geo.lat, geo.lng, geo.source, existing.id);
+  if (savedAddr.is_default && geo) storeUserLocation(req.user.id, geo);
   const { profile_completion } = refreshProfileCompletion(req.user.id);
   res.json({ ...db.prepare('SELECT * FROM addresses WHERE id=? ').get(existing.id), profile_completion });
 });
@@ -2268,6 +2372,13 @@ app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('bok
       suppliesChoice, suppliesFee, suppliesNote,
       entry.entry_mode, entry.entry_instructions, rate, h);
   const bookingId = info.lastInsertRowid;
+  let bookingGeo = (custLat !== null && custLng !== null)
+    ? { lat: custLat, lng: custLng, source: 'browser' }
+    : await geocodeAddress({ address, postal_code: postal_code || req.user.postal_code || '',
+        city: city || req.user.city || '' });
+  if (bookingGeo) db.prepare(`UPDATE bookings SET lat=?, lng=?, location_source=?,
+      location_updated_at=datetime('now') WHERE id=?`)
+    .run(bookingGeo.lat, bookingGeo.lng, bookingGeo.source, bookingId);
   let eligibleWorkers = 0;
 
   // Betalning hålls  och släpps till arbetaren efter slutfört arbete.
@@ -2314,11 +2425,12 @@ app.post('/api/bookings', auth, requireRole('customer'), requireSmsVerified('bok
   } else {
     // Snabbokning: närmaste godkända + tillgängliga arbetare först.
     // Kundens position (geolocation) används om den finns, annars postnummer.
-    const from = { lat: custLat, lng: custLng, postal_code: postal_code || req.user.postal_code };
+    const from = { lat: bookingGeo?.lat ?? custLat, lng: bookingGeo?.lng ?? custLng,
+      postal_code: postal_code || req.user.postal_code };
     const workers = db.prepare("SELECT * FROM users WHERE role= 'worker'AND status= 'approved'AND (phone_verified=1 OR email_verified=1) AND available=1 AND COALESCE(id_card_status, 'active')<>'blocked'").all()
       .filter(w => workerReady(w) && suppliesCompatible(w, suppliesChoice) &&
         workerAvailabilityForSlot(w, date, time, h).available)
-      .map(w => ({ w, d: distanceBetween(from, w) }))
+      .map(w => ({ w, d: distanceBetween(from, workerPosition(w)) }))
       .sort((a, b) => (a.d.km ?? 9999) - (b.d.km ?? 9999));
     eligibleWorkers = workers.length;
     workers.forEach(({ w, d }, i) => notify(w.id, 'Nytt städuppdrag nära dig!',
@@ -3969,6 +4081,200 @@ app.put('/api/notifications/read-all', auth, (req, res) => {
 });
 
 // ---------- Admin ----------
+
+// ---------- Liveposition (opt-in) ----------
+// Arbetare delar frivilligt för närmaste bokningar/planering. Kund
+// endast under pågående accepterad bokning. Exakt position: admin +
+// accepterade bokningsparter. Stopp raderar koordinaterna direkt.
+app.post('/api/me/live-location', auth, (req, res) => {
+  const u = req.user;
+  const b = req.body || {};
+  if (b.sharing === false || b.share === false) {
+    db.prepare(`UPDATE users SET live_sharing=0, live_lat=NULL, live_lng=NULL,
+        live_location_at=datetime('now') WHERE id=?`).run(u.id);
+    adminIds().forEach(id => io.to('user: ' + id).emit('live-location', { user_id: u.id, sharing: false }));
+    const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
+    return res.json({ ok: true, live_location: publicUser(fresh).live_location });
+  }
+  if (!['worker', 'customer'].includes(u.role))
+    return res.status(403).json({ error: 'Liveposition gäller kund och arbetare' });
+  if (u.role === 'customer') {
+    const active = db.prepare(`SELECT id FROM bookings WHERE customer_id=?
+        AND status IN ('accepted','in_progress') LIMIT 1`).get(u.id);
+    if (!active) return res.status(403).json({
+      error: 'Kund delar liveposition endast under en pågående bokning' });
+  }
+  const lat = validCoord(b.lat, 90), lng = validCoord(b.lng, 180);
+  if (lat === null || lng === null)
+    return res.status(400).json({ error: 'Position (lat/lng) krävs för att dela liveposition' });
+  // Throttle: högst var 10:e sekund om man knappt rört sig.
+  if (u.live_sharing && u.live_lat != null && u.live_location_at) {
+    const ageMs = Date.now() - Date.parse(String(u.live_location_at).replace(' ', 'T') + 'Z');
+    const movedKm = haversineKm(u.live_lat, u.live_lng, lat, lng) ?? 999;
+    if (ageMs >= 0 && ageMs < 10000 && movedKm < 0.05) {
+      return res.json({ ok: true, throttled: true,
+        live_location: publicUser(u).live_location });
+    }
+  }
+  const city = String(b.city || '').trim().slice(0, 100) || nearestCity(lat, lng) || u.live_city || '';
+  const cityChanged = Boolean(city && u.live_city && city.toLowerCase() !== String(u.live_city).toLowerCase());
+  db.prepare(`UPDATE users SET live_lat=?, live_lng=?, live_city=?,
+      live_location_at=datetime('now'), live_sharing=1,
+      live_consent_at=CASE WHEN live_consent_at='' OR live_consent_at IS NULL
+        THEN datetime('now') ELSE live_consent_at END,
+      live_reminder_snoozed_until='' WHERE id=?`).run(lat, lng, city, u.id);
+  const payload = { user_id: u.id, role: u.role, sharing: true, lat, lng,
+    city, city_changed: cityChanged, last_seen_at: new Date().toISOString() };
+  adminIds().forEach(id => io.to('user: ' + id).emit('live-location', payload));
+  // Accepterade bokningsparter får uppdateringen (aldrig andra).
+  db.prepare(`SELECT customer_id, worker_id FROM bookings
+      WHERE status IN ('accepted','in_progress') AND (customer_id=? OR worker_id=?)`)
+    .all(u.id, u.id).forEach(bk => {
+      const other = bk.customer_id === u.id ? bk.worker_id : bk.customer_id;
+      if (other) io.to('user: ' + other).emit('live-location',
+        { ...payload, lat: approxCoord(lat), lng: approxCoord(lng) });
+    });
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
+  res.json({ ok: true, city_changed: cityChanged,
+    live_location: { ...publicUser(fresh).live_location, city } });
+});
+
+// Påminnelse om live-plats: snooze (respektera samtycke, ingen tvångsspårning).
+app.post('/api/me/live-location/reminder', auth, requireRole('worker'), (req, res) => {
+  const minutes = Math.max(15, Math.min(24 * 60, Number(req.body?.snooze_minutes) || 120));
+  const until = new Date(Date.now() + minutes * 60000);
+  db.prepare('UPDATE users SET live_reminder_snoozed_until=? WHERE id=?')
+    .run(until.toISOString().slice(0, 19).replace('T', ' '), req.user.id);
+  res.json({ ok: true, snoozed_until: until.toISOString(), snooze_minutes: minutes });
+});
+function liveReminderState(w) {
+  const fresh = liveFresh(w, 30);
+  const snoozedUntil = w.live_reminder_snoozed_until || '';
+  const snoozed = snoozedUntil
+    && Date.parse(String(snoozedUntil).replace(' ', 'T') + 'Z') > Date.now();
+  const upcoming = db.prepare(`SELECT id, date, time FROM bookings
+      WHERE worker_id=? AND status='accepted' AND date>=?
+      ORDER BY date, time LIMIT 1`).get(w.id, todayStr());
+  const needs = Boolean(w.available && w.status === 'approved' && !fresh);
+  return {
+    needs_reminder: needs && !snoozed,
+    sharing: Boolean(w.live_sharing), fresh,
+    stale: Boolean(w.live_sharing && !fresh),
+    last_seen_at: w.live_location_at || '', city: w.live_city || '',
+    snoozed_until: snoozed ? snoozedUntil : '',
+    upcoming_booking: upcoming || null,
+    reason: !w.live_sharing ? 'off' : (!fresh ? 'stale' : ''),
+  };
+}
+app.get('/api/me/live-location/reminder', auth, requireRole('worker'), (req, res) => {
+  res.json(liveReminderState(req.user));
+});
+
+// ---------- Admin: planering ----------
+function planningWorker(w, booking) {
+  const pos = workerPosition(w);
+  const dist = booking ? distanceBetween(
+    { lat: booking.lat, lng: booking.lng, postal_code: booking.postal_code }, pos) : { km: null, source: null };
+  const avail = booking
+    ? workerAvailabilityForSlot(w, booking.date, booking.time, booking.hours, booking.id)
+    : null;
+  return {
+    id: w.id, name: w.name, worker_code: w.worker_code || '', status: w.status,
+    available: Boolean(w.available), city: w.city || '', area: w.area || '',
+    postal_code: w.postal_code || '', rating_avg: w.rating_avg, rating_count: w.rating_count,
+    hourly_rate: effectiveRate(w, null),
+    position: pos.lat !== null ? { lat: pos.lat, lng: pos.lng, source: pos.source,
+      city: pos.city, last_seen_at: pos.last_seen_at } : null,
+    saved_location: w.lat != null ? { lat: w.lat, lng: w.lng,
+      source: w.location_source || '', city: w.city || '', postal_code: w.postal_code || '',
+      updated_at: w.location_updated_at || '' } : null,
+    live_location: { sharing: Boolean(w.live_sharing), fresh: liveFresh(w, 30),
+      city: w.live_city || '', last_seen_at: w.live_location_at || '' },
+    live_reminder: liveReminderState(w),
+    calendar_summary: workerCalendarSummary(w),
+    availability: avail,
+    distance_km: dist.km, distance_source: dist.source,
+    travel: travelEstimate(dist.km),
+  };
+}
+app.get('/api/admin/planning', auth, requireRole('admin'), (req, res) => {
+  const date = isValidDateStr(req.query.date) ? req.query.date : '';
+  const bookingRows = db.prepare(bookingSelect + `
+    WHERE b.status IN ('pending','accepted','in_progress')
+    ${date ? 'AND b.date=?' : "AND b.date>=date('now','-1 day')"}
+    ORDER BY b.date, b.time, b.id LIMIT 200`).all(...(date ? [date] : []));
+  const workers = db.prepare(`SELECT * FROM users WHERE role='worker'
+      AND status='approved' AND COALESCE(id_card_status,'active')<>'blocked'
+      ORDER BY name`).all().filter(workerReady);
+  const customers = db.prepare(`SELECT * FROM users WHERE role='customer'
+      ORDER BY id DESC LIMIT 200`).all();
+  const bookings = bookingRows.map(row => {
+    const b = decorateBooking(row, req.user);
+    const suggestions = workers
+      .map(w => planningWorker(w, row))
+      .filter(x => x.availability?.available)
+      .sort((a, b2) => (a.distance_km ?? 9999) - (b2.distance_km ?? 9999)
+        || Number(b2.live_location.fresh) - Number(a.live_location.fresh)
+        || b2.rating_avg - a.rating_avg)
+      .slice(0, 5);
+    return { ...b, location: row.lat != null ? { lat: row.lat, lng: row.lng,
+        source: row.location_source || '', updated_at: row.location_updated_at || '' } : null,
+      suggestions };
+  });
+  res.json({
+    date: date || todayStr(),
+    google_maps_enabled: Boolean(process.env.GOOGLE_MAPS_API_KEY),
+    counts: {
+      bookings: bookings.length,
+      unassigned: bookings.filter(b => !b.worker_id).length,
+      workers_live: workers.filter(w => liveFresh(w, 30)).length,
+      workers_live_off_or_stale: workers.filter(w => w.available && !liveFresh(w, 30)).length,
+      customers: customers.length,
+    },
+    bookings,
+    workers: workers.map(w => planningWorker(w, null)),
+    customers: customers.map(c => ({
+      id: c.id, name: c.name, city: c.city || '', postal_code: c.postal_code || '',
+      address: c.address || '',
+      position: c.lat != null ? { lat: c.lat, lng: c.lng,
+        source: c.location_source || '', city: c.city || '',
+        updated_at: c.location_updated_at || '' } : null,
+      live_location: { sharing: Boolean(c.live_sharing), fresh: liveFresh(c, 30),
+        city: c.live_city || '', last_seen_at: c.live_location_at || '' },
+    })),
+  });
+});
+app.post('/api/admin/bookings/:id/assign', auth, requireRole('admin'), (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (!['pending', 'accepted'].includes(booking.status))
+    return res.status(409).json({ error: 'Bara väntande eller accepterade bokningar kan tilldelas' });
+  const worker = db.prepare(`SELECT * FROM users WHERE id=? AND role='worker'
+      AND status='approved' AND COALESCE(id_card_status,'active')<>'blocked'`)
+    .get(req.body?.worker_id ?? req.body?.workerId);
+  if (!workerReady(worker))
+    return res.status(400).json({ error: 'Välj en godkänd arbetare med komplett profil' });
+  const avail = workerAvailabilityForSlot(worker, booking.date, booking.time, booking.hours, booking.id);
+  if (!avail.available)
+    return res.status(409).json({ error: avail.label, code: 'WORKER_UNAVAILABLE', availability: avail });
+  const previousWorkerId = booking.worker_id;
+  db.prepare(`UPDATE bookings SET worker_id=?, requested_worker_id=?,
+      status='accepted', live_phase=CASE WHEN live_phase='' THEN '' ELSE live_phase END
+      WHERE id=?`).run(worker.id, worker.id, booking.id);
+  recordEvent(booking.id, req.user.id, 'admin_assign',
+    `Admin tilldelade ${worker.name} (planering/närmaste).`);
+  notify(worker.id, 'Du har tilldelats ett uppdrag av admin',
+    `${booking.date} kl ${booking.time}, ${booking.hours} tim i ${booking.city || ''} ${booking.postal_code || ''}. Öppna uppdraget i appen.`);
+  notify(booking.customer_id, 'Din städare är klar',
+    `${worker.name} kommer ${booking.date} kl ${booking.time}. Du kan följa uppdraget live i appen.`);
+  if (previousWorkerId && previousWorkerId !== worker.id)
+    notify(previousWorkerId, 'Uppdrag omplanerat',
+      `Bokningen ${booking.date} kl ${booking.time} har tilldelats en annan städare av admin.`);
+  emitLive(booking.id);
+  res.json({ ok: true,
+    booking: decorateBooking(db.prepare(bookingSelect + 'WHERE b.id=?').get(booking.id), req.user) });
+});
+
 app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
   const one = (sql) => db.prepare(sql).get();
   res.json({
@@ -4299,7 +4605,7 @@ app.get('/api/admin/users', auth, requireRole('admin'), (req, res) => {
 // Admin skapar kund/arbetare direkt. Kontot aktiveras av admin (e-post och
 // mobil markeras verifierade) först när admin bekräftar att personen har
 // godkänt villkoren. Tillfälligt lösenord hashas och returneras aldrig.
-app.post('/api/admin/users', auth, requireRole('admin'), (req, res) => {
+app.post('/api/admin/users', auth, requireRole('admin'), async (req, res) => {
   const b = req.body || {};
   const role = b.role;
   if (!['customer', 'worker'].includes(role))
@@ -4377,6 +4683,8 @@ app.post('/api/admin/users', auth, requireRole('admin'), (req, res) => {
       email_verified=1, email_verified_at=datetime('now'), email_verified_address=?,
       phone_verified=1, phone_verified_at=datetime('now'), phone_verified_number=?
     WHERE id=?`).run(TERMS_VERSION, email, phone, userId);
+  await geocodeAndStoreUser(userId, { address: text('address', 240),
+    postal_code: postalCode, city: text('city', 100) });
   const created = db.prepare('SELECT * FROM users WHERE id=? ').get(userId);
   mirrorUser(created);
   notify(created.id, 'Välkommen till Dclean!',
@@ -4485,7 +4793,7 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
   const deletedEmail =`deleted-${user.id}@deleted.local`;
   db.prepare(`UPDATE users SET name= 'Borttagen användare', email=?, username=NULL,
       password_hash=?, status= 'rejected', phone= '', address= '', bio= '', available=0,
-      city= '', postal_code= '', area= '', experience_years=0, languages= '', skills= '',
+      city= '', postal_code= '', area= '', experience_years=0, languages= '', skills= '', lat=NULL, lng=NULL, location_source='', location_updated_at='', live_lat=NULL, live_lng=NULL, live_city='', live_location_at='', live_sharing=0, live_consent_at='',
       hourly_rate=0, admin_note= '', photo= '', bank_holder= '', bank_clearing= '',
       bank_account= '', iban= '', bankid_verified=0, bankid_verified_at= '', swish_number= '',
       terms_accepted_at= '', terms_version= '', phone_verified=0, phone_verified_at= '',
@@ -4506,7 +4814,7 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
 
 // Admin redigerar kund-/arbetarprofil (kontakt, adress och arbetsuppgifter).
 // Roll kan inte ändras här och admin-konton redigeras inte via endpointen.
-app.put('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
+app.put('/api/admin/users/:id', auth, requireRole('admin'), async (req, res) => {
   const before = db.prepare('SELECT * FROM users WHERE id=? ').get(req.params.id);
   if (!before) return res.status(404).json({ error: 'Användaren finns inte'});
   if (before.role === 'admin')
@@ -4592,6 +4900,8 @@ app.put('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
     db.prepare("UPDATE sms_verifications SET status= 'superseded'WHERE user_id=? AND status= 'pending'")
       .run(before.id);
   }
+  await geocodeAndStoreUser(before.id, { address: values.address,
+    postal_code: values.postal_code, city: values.city });
   const updated = db.prepare('SELECT * FROM users WHERE id=? ').get(before.id);
   mirrorUser(updated);
   notify(updated.id, 'Din profil har uppdaterats av admin',
