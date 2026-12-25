@@ -23,7 +23,7 @@ function seed() {
     phone_verified_number=REPLACE(REPLACE(phone,' ',''),'-','')`).run();
   // Demo-kontona fanns "före" tvåstegsregistreringen: de är undantagna
   // från steg-2-kravet så testflödet fungerar direkt (som befintliga konton).
-  db.prepare(`UPDATE users SET onboarding_exempt=1,
+  db.prepare(`UPDATE users SET bankid_verified=1, age_verified=1, date_of_birth='1990-01-01', onboarding_exempt=1,
     profile_completed_at=datetime('now') WHERE role IN ('customer','worker')`).run();
   // Ungefärliga arbetsområden (demo) för avståndssortering/kartvy.
   const setPos = db.prepare('UPDATE users SET lat=?, lng=?, headline=? WHERE id=?');

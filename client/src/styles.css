@@ -691,3 +691,31 @@ body.nav-open{overflow:hidden}
 .nav-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 .nav-actions .btn{text-decoration:none}
 @media(max-width:640px){.nav-header{gap:8px;padding-left:10px;padding-right:10px}.nav-header .btn{padding:9px 10px}.nav-title strong{font-size:17px}.nav-map-wrap{flex-basis:52dvh;min-height:320px}.nav-panel{max-height:38dvh}.nav-summary strong{font-size:17px}.nav-controls{bottom:10px}.nav-controls button{padding:9px 11px;font-size:14px}}
+
+/* BankID, garanti, SOS, rutt, tillgänglighet */
+.bankid-box{margin:16px 0 4px}
+.bankid-btn{background:#0b2a5b;font-size:1.05rem;padding:14px 18px}
+.bankid-test{margin-top:14px;border:1px solid var(--border,#d7e0ea);border-radius:14px;padding:16px;background:var(--surface,#fff)}
+.auth-divider{display:flex;align-items:center;gap:12px;margin:18px 0 4px;color:var(--muted,#5b6b7c)}
+.auth-divider::before,.auth-divider::after{content:"";flex:1;border-top:1px solid var(--border,#d7e0ea)}
+.guarantee-card{display:flex;gap:18px;align-items:flex-start;background:#eef6ff;border:1px solid #c7def7;border-radius:18px;padding:24px;margin:28px 0}
+.guarantee-icon{color:#0b2a5b;flex:none}
+.guarantee-card h2{margin:0 0 8px}
+.sos-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.sos-btn{font-size:1.05rem;padding:14px 20px}
+.sos-active{border:2px solid #c62828}
+.sos-admin{border:2px solid #c62828;margin-bottom:16px}
+.sos-admin-row{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.route-stops{margin:12px 0 8px 22px;display:grid;gap:8px}
+.a11y-tools{display:flex;gap:6px;align-items:center}
+.a11y-btn{min-width:44px;min-height:44px;border:1px solid var(--border,#d7e0ea);background:var(--surface,#fff);border-radius:10px;font-weight:700;cursor:pointer;color:inherit}
+.a11y-btn.active{background:#0b2a5b;color:#fff}
+.modal-backdrop{position:fixed;inset:0;z-index:130;background:rgba(8,20,35,.58);display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;overflow-y:auto}
+.modal-card{background:var(--surface,#fff);color:inherit;border-radius:18px;padding:24px;max-width:640px;width:100%}
+.help-card h3{margin:18px 0 6px}
+body.large-text{font-size:19px}
+body.large-text .btn,body.large-text button{min-height:52px;font-size:1.05rem}
+body.large-text input,body.large-text select,body.large-text textarea{font-size:1.05rem;padding:14px}
+body.large-text .muted,body.large-text .small-text{font-size:1rem}
+:focus-visible{outline:3px solid #f5b301;outline-offset:2px}
+@media (max-width:640px){.guarantee-card{flex-direction:column;padding:18px}.sos-btn{width:100%}}

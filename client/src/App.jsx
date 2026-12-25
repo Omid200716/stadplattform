@@ -7,6 +7,7 @@ import {
 } from './api.js';
 import BookingChat from './Chat.jsx';
 import NavigationModal from './Navigation.jsx';
+import BankIdAuth from './BankIdAuth.jsx';
 import Icon from './Icon.jsx';
 import { getLang, setLang, locale, translateText, applyLanguage, installLanguageObserver } from './i18n.js';
 
@@ -947,6 +948,30 @@ function AdminPlanning({ showToast, reloadAll }) {
           <div className="muted small-text">De får en påminnelse i appen. Utan live-plats planeras de från sparad adress.</div>
         </div>
       )}
+      <h3 style={{ marginTop: 24 }}>Smart ruttplanering per arbetare</h3>
+      {(data.route_plans || []).length === 0
+        ? <p className="muted">Inga tilldelade uppdrag den valda dagen ännu.</p>
+        : data.route_plans.map(plan => (
+          <div className="card list-card" key={plan.worker_id}>
+            <strong>{plan.worker_name}</strong>
+            <span className="muted"> · {plan.date} · totalt ca {plan.total_distance_km} km · ca {plan.total_travel_minutes} min restid</span>
+            <ol className="route-stops">
+              {plan.stops.map(stop => (
+                <li key={stop.booking_id}>
+                  <strong>kl {stop.time}</strong> #{stop.booking_id} {stop.customer_name} – {stop.address}, {stop.postal_code} {stop.city}
+                  <span className="muted">
+                    {stop.distance_from_prev_km != null ? ` · ${stop.distance_from_prev_km} km från förra stoppet` : ''}
+                    {stop.travel_minutes != null ? ` · ca ${stop.travel_minutes} min resa` : ''}
+                    {stop.leave_by ? ` · åk senast kl ${fmtClock(stop.leave_by)}` : ''}
+                    {stop.tight ? ' · TIGHT SCHEMA' : ''}
+                  </span>
+                </li>
+              ))}
+            </ol>
+            <p className="muted small-text">Föreslagen ordning (närmaste först): {plan.suggested_order.map(id => '#' + id).join(' → ')}</p>
+            {plan.warnings?.map((w, i) => <p key={i} className="warn-box">{w}</p>)}
+          </div>
+        ))}
       <h3 style={{ marginTop: 24 }}>Bokningar & närmaste arbetare</h3>
       {data.bookings.length === 0
         ? <Empty icon="calendar" title="Inga bokningar att planera" text="Kommande bokningar dyker upp här med förslag på närmaste lediga arbetare." />
@@ -1030,6 +1055,12 @@ export default function App() {
   const [bookingPreset, setBookingPreset] = useState(null); // {workerId, workerName}
   const [adminTab, setAdminTab] = useState('planning');
   const [lang, setLangState] = useState(getLang());
+  const [largeText, setLargeText] = useState(() => localStorage.getItem('dclean-a11y') === 'large');
+  const [showHelp, setShowHelp] = useState(false);
+  useEffect(() => {
+    document.body.classList.toggle('large-text', largeText);
+    localStorage.setItem('dclean-a11y', largeText ? 'large' : 'normal');
+  }, [largeText]);
   const changeLang = (next) => { setLang(next); setLangState(next); applyLanguage(next); };
   useEffect(() => { installLanguageObserver(); }, []);
   useEffect(() => { applyLanguage(lang); }, [lang, view, user?.id]);
@@ -1172,6 +1203,13 @@ export default function App() {
             <span aria-hidden="true">|</span>
             <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => changeLang('en')}>EN</button>
           </div>
+          <div className="a11y-tools">
+            <button type="button" className={'a11y-btn' + (largeText ? ' active' : '')}
+              aria-pressed={largeText} aria-label="Större text och knappar"
+              title="Större text och knappar" onClick={() => setLargeText(!largeText)}>A+</button>
+            <button type="button" className="a11y-btn" aria-label="Hjälp"
+              title="Hjälp" onClick={() => setShowHelp(true)}>?</button>
+          </div>
         </div>
       </header>
 
@@ -1212,6 +1250,31 @@ export default function App() {
           <span>Grundat av Omid Nikzad, systemutvecklare. Betalningen släpps först när arbetet är slutfört.</span>
         </div>
       </footer>)}
+      {showHelp && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Hjälp">
+          <div className="modal-card help-card">
+            <h2>Hjälp – så fungerar Dclean</h2>
+            <h3>Boka städning</h3>
+            <p>Logga in med Mobilt BankID eller e-post. Du måste vara minst 18 år.
+              Välj städare själv eller snabbokning till närmaste lediga. Betalningen hålls
+              tills arbetet är klart.</p>
+            <h3>Jobba hos Dclean</h3>
+            <p>Registrera dig som arbetare, komplettera profilen och vänta på admins godkännande.
+              Du väljer egna tider i kalendern och tar med eget material eller använder kundens,
+              enligt bokningen.</p>
+            <h3>Trygghetsgaranti</h3>
+            <p>Inte nöjd? Reklamera i appen inom 48 timmar med beskrivning och bild.
+              Utbetalningen fryses och admin beslutar om omstädning, prisavdrag eller full utbetalning.</p>
+            <h3>Säkerhet</h3>
+            <p>All kommunikation sker i appen – privata telefonnummer byts aldrig.
+              Arbetaren har SOS-knapp under uppdraget. Vid akut fara ring alltid 112.</p>
+            <h3>Tillgänglighet</h3>
+            <p>Tryck på A+ för större text och knappar. Byt språk med SV | EN.
+              Du får påminnelser i appen före bokningen med tid och materialchecklista.</p>
+            <button type="button" className="btn block" onClick={() => setShowHelp(false)}>Stäng</button>
+          </div>
+        </div>
+      )}
       {toast && <div className="toast">{toast}</div>}
     </>
   );
@@ -1440,6 +1503,18 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
             </div>
           )}
 
+      <section className="guarantee-card reveal" aria-label="Trygghetsgaranti">
+        <div className="guarantee-icon"><Icon name="shield" size={34} /></div>
+        <div>
+          <h2>Dclean Trygghetsgaranti</h2>
+          <p>Alla kunder och arbetare är minst 18 år och identiteten verifieras med Mobilt BankID.
+            Betalningen hålls tills arbetet är klart. Är du inte nöjd reklamerar du i appen inom
+            48 timmar med beskrivning och bild – utbetalningen fryses och admin granskar
+            före/efter-bilder och beslutar om omstädning, prisavdrag eller full utbetalning.</p>
+          <p className="muted">Arbetaren har SOS-knapp under uppdraget som larmar admin direkt.
+            Du får påminnelser före städningen med tid och materialchecklista.</p>
+        </div>
+      </section>
       <h2 className="section reveal">Så fungerar det</h2>
       <div className="steps">
         <div className="card reveal"><div className="step-num">1</div><h3>Boka på ditt sätt</h3><p className="muted"><strong>Välj städare själv</strong> bland profiler med betyg, galleri och recensioner – eller <strong>snabboka</strong> så går uppdraget automatiskt till närmaste lediga. Betalningen dras och hålls säkert.</p></div>
@@ -1813,7 +1888,10 @@ function BankIdVerify({ user, setUser, showToast }) {
   const [busy, setBusy] = useState(false);
   const [session, setSession] = useState(null);
   const [error, setError] = useState('');
-  if (user.bankid_verified) {
+  const [idName, setIdName] = useState(user.name || '');
+  const [idDob, setIdDob] = useState('');
+  const [idTest, setIdTest] = useState('');
+  if (user.bankid_verified && user.age_verified) {
     return <p id="bankid-verify" style={{ marginTop: 10, scrollMarginTop: 90 }}><span className="badge approved"> BankID-verifierad</span>
       <span className="muted"> Identiteten är verifierad{user.bankid_verified_at ? ` (${fmtDate(user.bankid_verified_at)})` : ''}.</span></p>;
   }
@@ -1831,7 +1909,8 @@ function BankIdVerify({ user, setUser, showToast }) {
     setBusy(true); setError('');
     try {
       const d = await api('/api/identity/bankid/complete', {
-        method: 'POST', body: { reference: session.reference, simulated: true },
+        method: 'POST', body: { reference: session.reference, simulated: true,
+          identity: { name: idName, date_of_birth: idDob, test_identity_id: idTest } },
       });
       if (d.user && setUser) setUser(d.user);
       setSession(null);
@@ -1856,8 +1935,14 @@ function BankIdVerify({ user, setUser, showToast }) {
             <QrCode payload={session.reference} size={180} />
           </div>
           <p className="muted small-text" style={{ textAlign: 'center' }}>
-            Simulerad QR-kod för test. Tryck på knappen nedan för att bekräfta signeringen.
+            Simulerad QR-kod för test. BankID ger namn och ålder (18+ krävs), men inte adress.
           </p>
+          <label>Namn från BankID (test)</label>
+          <input value={idName} onChange={e => setIdName(e.target.value)} autoComplete="name" />
+          <label>Födelsedatum från BankID (test)</label>
+          <input type="date" value={idDob} onChange={e => setIdDob(e.target.value)} />
+          <label>Testidentitet <span className="opt">(simulerar unik person, valfritt)</span></label>
+          <input value={idTest} onChange={e => setIdTest(e.target.value)} autoComplete="off" />
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
             <button type="button" className="btn" disabled={busy} onClick={complete}>
               {busy ? 'Verifierar…' : 'Bekräfta test-signering'}
@@ -1961,6 +2046,14 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
           : isWorker ? 'Ansök som städare: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS. Efter inloggning kompletterar du profil, CV och uppgifter (steg 2) – admin granskar och godkänner ansökan innan du kan ta uppdrag.'
           : 'Enkelt att börja som kund: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS, och kompletterar adress och betalning efter inloggning (steg 2).'}
       </p>
+      {mode === 'login' ? (<>
+        <BankIdAuth role="customer" purpose="login" onAuthed={onAuthed} showToast={showToast} />
+        <BankIdAuth role="worker" purpose="login" onAuthed={onAuthed} showToast={showToast} />
+        <div className="auth-divider"><span>eller med e-post</span></div>
+      </>) : (<>
+        <BankIdAuth role={registerRole} purpose="register" onAuthed={onAuthed} showToast={showToast} />
+        <div className="auth-divider"><span>eller registrera med e-post</span></div>
+      </>)}
       {error && <div className="error" role="alert">{error}</div>}
       <form onSubmit={submit}>
         {mode === 'register' && (
@@ -2421,6 +2514,30 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
             <Icon name="pin" size={17} /> Hitta adressen / Navigera
           </button>
           <span className="muted small-text" style={{ marginLeft: 10 }}>Karta och rutt direkt i Dclean – ingen ny sida behövs.</span>
+        </div>
+      )}
+      {b.sos?.active && (
+        <p className="warn-box sos-active" role="alert">
+          <strong>SOS-larm aktivt.</strong> Dclean admin är kontaktad.
+          {isCustomer ? ' Arbetet är pausat medan admin hanterar det.' : ''}
+          {' '}Vid akut fara ring alltid 112.
+        </p>
+      )}
+      {isWorker && ['accepted', 'in_progress'].includes(b.status) && !b.sos?.active && (
+        <div className="sos-row">
+          <button type="button" className="btn danger sos-btn" disabled={busy}
+            onClick={() => {
+              if (!window.confirm('Skicka SOS till Dclean admin? Vid akut fara ring 112 först.')) return;
+              const send = (coords) => act('sos', coords || {}, 'SOS skickat till Dclean admin');
+              if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                  pos => send({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+                  () => send({}), { timeout: 3000 });
+              } else send({});
+            }}>
+            <Icon name="alert" size={18} /> SOS – hjälp från admin
+          </button>
+          <span className="muted small-text">Larmar admin direkt och pausar jobbet. Vid akut fara ring 112.</span>
         </div>
       )}
       {showNavigation && (
@@ -4595,6 +4712,13 @@ function ApplicationCard({ app, onDecide, onRequestCompletion }) {
         </div>
       </div>
 
+      <p className="muted small-text" style={{ marginTop: 10 }}>
+        Automatisk riskgranskning: ålder {a.age != null ? a.age + ' år' : 'okänd'}
+        {a.adult ? ' (18+)' : ' (EJ 18+)'} · identitet {u.identity_linked ? 'kopplad (ett konto per person)' : 'ej kopplad'}
+        {a.history ? ` · bokningar kund ${a.history.bookings_as_customer} / arbetare ${a.history.bookings_as_worker}` +
+          ` · reklamationer ${a.history.complaints} (${a.history.open_complaints} öppna)` +
+          ` · kontaktvarningar ${a.history.contact_warnings} · SOS ${a.history.sos_alerts}` : ''}
+      </p>
       {(a.reasons || []).length > 0 && (
         <>
           <label> AI-analys – motiveringar</label>
@@ -4692,7 +4816,7 @@ function ComplaintCard({ c, onDecide }) {
   const RES = { recleaning: 'Omstädning', discount: 'Prisavdrag', full_payout: 'Full utbetalning' };
   return (
     <div className="card list-card">
-      <h3> Reklamation – bokning #{c.booking_id}{' '}
+      <h3> Trygghetsgaranti – reklamation bokning #{c.booking_id}{' '}
         <span className={'badge ' + (c.status === 'open' ? 'disputed' : 'approved')}>
           {c.status === 'open' ? 'Öppen – utbetalning fryst' : `Avgjord: ${RES[c.resolution] || c.resolution}`}
         </span>
@@ -4702,6 +4826,11 @@ function ComplaintCard({ c, onDecide }) {
         <br />Kund: {c.customer_name} ({c.customer_phone || c.customer_email}) · Städare: {c.worker_name || '–'} ({c.worker_phone || c.worker_email || ''})
         <br />Pris {kr(c.price)} · städaren skulle få {kr(c.worker_amount)} · serviceavgift {kr(c.commission_amount)}
         {c.refund_amount > 0 && <> · återbetalt {kr(c.refund_amount)}</>}
+      </p>
+      <p className="muted small-text" style={{ marginTop: 6 }}>
+        Kvalitetsunderlag: före-bilder {(c.booking_photos || []).filter(x => x.phase === 'before').length} ·
+        efter-bilder {(c.booking_photos || []).filter(x => x.phase === 'after').length}.
+        Beslut: omstädning, prisavdrag eller full utbetalning.
       </p>
       <p style={{ marginTop: 10 }}>“{c.description}”</p>
       {photoUrl && <img src={photoUrl} alt="Reklamationsbild" style={{ maxWidth: 320, borderRadius: 12, marginTop: 10 }} />}
@@ -5315,6 +5444,27 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
             <div className="stat highlight"><div className="num"> {liveData?.counts?.paused ?? 0}</div><div className="muted">Pausade – hinder på plats</div></div>
             <div className="stat"><div className="num"> {liveData?.counts?.unread_messages ?? 0}</div><div className="muted">Olästa meddelanden</div></div>
           </div>
+          {(liveData?.sos_alerts || []).length > 0 && (
+            <div className="warn-box sos-admin" role="alert">
+              <strong>SOS-larm ({liveData.sos_alerts.length}) – agera direkt</strong>
+              {liveData.sos_alerts.map(alert => (
+                <div key={alert.id} className="sos-admin-row">
+                  <span>
+                    <strong>{alert.worker_name}</strong> · bokning #{alert.booking_id} {alert.date} kl {alert.time}
+                    {' '}· {alert.address}, {alert.postal_code} {alert.city} · kund {alert.customer_name}
+                    {alert.note ? ` · “${alert.note}”` : ''}
+                  </span>
+                  <button className="btn small" onClick={async () => {
+                    try {
+                      await api(`/api/admin/sos/${alert.id}/resolve`, { method: 'POST', body: {} });
+                      showToast('SOS-larmet markerat som löst.');
+                      api('/api/admin/live').then(setLiveData).catch(() => {});
+                    } catch (err) { showToast(err.message); }
+                  }}>Markera löst</button>
+                </div>
+              ))}
+            </div>
+          )}
           {(liveData?.messages || []).filter(m => m.sender_role !== 'admin' && !m.is_read).length > 0 && (
             <div className="warn-box">
                <strong>Olästa meddelanden:</strong>

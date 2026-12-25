@@ -61,6 +61,18 @@ services:
         value: "1"
       - key: BANKID_TEST_MODE
         value: "1"
+      # BankID-leverantör (Criipto/Signicat) fylls i vid skarp koppling.
+      # BANKID_IDENTITY_SECRET: långt slumpvärde, byt aldrig efter start.
+      - key: BANKID_PROVIDER
+        sync: false
+      - key: BANKID_API_URL
+        sync: false
+      - key: BANKID_CLIENT_ID
+        sync: false
+      - key: BANKID_CLIENT_SECRET
+        sync: false
+      - key: BANKID_IDENTITY_SECRET
+        sync: false
       # Röstsamtal i appen via WebRTC. STUN är gratis; TURN fylls i
       # (sync: false) om gratis TURN-konto/egen coturn kopplas – utan
       # TURN fungerar de flesta samtal, men vissa NAT/brandväggar
