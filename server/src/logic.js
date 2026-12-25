@@ -337,6 +337,104 @@ function paymentBreakdown(row = {}, taxPct = 30) {
   };
 }
 
+// ---------- Månadslön den 27:e ----------
+// Släppta uppdrag (efter 48h reklamationsfönster) samlas i saldo.
+// Brytdatum den 20:e: släppt t.o.m. 20:e betalas den 27:e samma
+// månad, släppt efter 20:e betalas den 27:e nästa månad. Är 27:e en
+// helgdag/bankhelgdag flyttas lönedagen till närmaste vardag före.
+const PAYROLL_CUTOFF_DAY = 20;
+const PAYROLL_PAY_DAY = 27;
+function payrollDateStr(y, m, d) {
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+function payrollAddDays(dateStr, days) {
+  const d = new Date(dateStr + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+function payrollAddMonths(period, months) {
+  const [y, m] = String(period).split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + months, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+function isPayrollPeriod(v) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(v || ''))) return false;
+  const y = Number(String(v).slice(0, 4));
+  return y >= 2020 && y <= 2100;
+}
+// Svenska helgdagar + bankhelgdagar (julafton/nyårsafton) för lönedagen.
+function swedishHolidays(year) {
+  const set = new Set([
+    payrollDateStr(year, 1, 1), payrollDateStr(year, 1, 6),
+    payrollDateStr(year, 5, 1), payrollDateStr(year, 6, 6),
+    payrollDateStr(year, 12, 24), payrollDateStr(year, 12, 25),
+    payrollDateStr(year, 12, 26), payrollDateStr(year, 12, 31),
+  ]);
+  // Påskdagen (computus), långfredag, annandag påsk, Kristi
+  // himmelsfärd (+39) och pingstdagen (+49).
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  const easter = payrollDateStr(year, month, day);
+  set.add(payrollAddDays(easter, -2));
+  set.add(payrollAddDays(easter, 1));
+  set.add(payrollAddDays(easter, 39));
+  set.add(payrollAddDays(easter, 49));
+  // Midsommardagen: lördagen mellan 20–26 juni.
+  for (let day2 = 20; day2 <= 26; day2++) {
+    const s = payrollDateStr(year, 6, day2);
+    if (new Date(s + 'T12:00:00Z').getUTCDay() === 6) set.add(s);
+  }
+  // Alla helgons dag: lördagen mellan 31 okt–6 nov.
+  for (let off = 0; off <= 6; off++) {
+    const s = payrollAddDays(payrollDateStr(year, 10, 31), off);
+    if (new Date(s + 'T12:00:00Z').getUTCDay() === 6) set.add(s);
+  }
+  return set;
+}
+function isSwedishBankHoliday(dateStr) {
+  return swedishHolidays(Number(String(dateStr).slice(0, 4))).has(dateStr);
+}
+function payrollPayDate(period) {
+  if (!isPayrollPeriod(period)) return '';
+  const [y, m] = period.split('-').map(Number);
+  let date = payrollDateStr(y, m, PAYROLL_PAY_DAY);
+  while (true) {
+    const dow = new Date(date + 'T12:00:00Z').getUTCDay();
+    if (dow !== 0 && dow !== 6 && !isSwedishBankHoliday(date)) return date;
+    date = payrollAddDays(date, -1);
+  }
+}
+function payrollPeriodForDate(dateStr) {
+  const s = String(dateStr || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+  const period = s.slice(0, 7);
+  return Number(s.slice(8, 10)) <= PAYROLL_CUTOFF_DAY ? period : payrollAddMonths(period, 1);
+}
+function payrollPeriodWindow(period) {
+  if (!isPayrollPeriod(period)) return null;
+  const prev = payrollAddMonths(period, -1);
+  return {
+    period,
+    start_date: `${prev}-${PAYROLL_CUTOFF_DAY + 1}`,
+    cutoff_date: `${period}-${PAYROLL_CUTOFF_DAY}`,
+    pay_date: payrollPayDate(period),
+    nominal_pay_date: `${period}-${PAYROLL_PAY_DAY}`,
+    pay_date_adjusted: payrollPayDate(period) !== `${period}-${PAYROLL_PAY_DAY}`,
+  };
+}
+// Perioden vars lönedag är nästa (eller idag) sett från `today`.
+function currentPayrollPeriod(today = new Date().toISOString().slice(0, 10)) {
+  const period = String(today).slice(0, 7);
+  return today <= payrollPayDate(period) ? period : payrollAddMonths(period, 1);
+}
+
 // ---------- Återkommande bokning, RUT, avbokning ----------
 // Rabatt per intervall: varje vecka 10 %, varannan 5 %, var fjärde 3 %.
 const RECURRING_DISCOUNTS = { 1: 10, 2: 5, 4: 3 };
@@ -662,13 +760,14 @@ const DELAY_OPTIONS = [10, 20, 30];     // snabbknappar "Jag blir X min sen"
 const EXTRA_TIME_OPTIONS = [30, 60, 90, 120];
 const EARLY_FINISH_MIN_BILLED_MINUTES = 60; // minst 1 timme debiteras vid klart tidigare
 
-const TERMS_VERSION = '2026-12-26.2';
+const TERMS_VERSION = '2026-12-26.3';
 const TERMS_TEXT = [
   'Registrering sker i två steg. Steg 1: namn, mobilnummer, e-post, aktiveringskod via e-post eller SMS, lösenord och godkända villkor. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare om kontot aktiverades via e-post. Steg 2 efter inloggning: komplettera profilen enligt checklistan i appen (arbetare: profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID; kund: adress, betalning/Swish och Mobilt BankID). Arbetaren syns inte i katalogen och kan inte ta uppdrag, och kunden kan inte boka, förrän de obligatoriska punkterna är klara. Dclean skickar påminnelser tills profilen är komplett.',
   'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader från första bokningen mellan kund och arbetare.',
   'Det är inte tillåtet att kringgå plattformen genom att avtala eller betala direkt utanför Dclean, eller att dela kontaktuppgifter i syfte att göra det.',
   'Vid brott mot villkoren kan Dclean stänga av kontot och kräva in den serviceavgift som skulle ha betalats för de kringgångna bokningarna.',
-  'Betalningen godkänns och reserveras av kunden vid bokning och hålls av Dclean under arbetet. Kunden behöver inte bekräfta efter städningen: betalningen släpps automatiskt till arbetaren 48 timmar efter slutfört arbete om kunden inte reklamerat. Kunden kan valfritt trycka Allt bra för att släppa betalningen tidigare. Feedback och dricks är alltid valfria och påverkar aldrig utbetalningen.',
+  'Betalningen godkänns och reserveras av kunden vid bokning och hålls av Dclean under arbetet. Kunden behöver inte bekräfta efter städningen: betalningen släpps automatiskt till arbetarens saldo 48 timmar efter slutfört arbete om kunden inte reklamerat. Kunden kan valfritt trycka Allt bra för att släppa betalningen tidigare. Feedback och dricks är alltid valfria och påverkar aldrig utbetalningen.',
+  'Månadslön: släppta uppdrag samlas i arbetarens saldo och betalas ut en gång i månaden den 27:e, precis som en vanlig lön. Brytdatum är den 20:e: uppdrag som släppts till saldot senast den 20:e betalas den 27:e samma månad, uppdrag som släppts efter den 20:e betalas den 27:e nästa månad. Är den 27:e en lördag, söndag eller bankhelgdag betalas lönen närmaste vardag före. Arbetaren ser löneperiod, nästa lönedag och lönespecifikation med varje uppdrag, serviceavgift, material, dricks, eventuellt prisavdrag och beräknad skatt i appen. Skatten som visas är en uppskattning för arbetarens egen planering och dras inte av Dclean förrän företags- och anställningsmodellen är klar.',
   'Varje arbetare har ett personligt Dclean-ID och digitalt ID-kort. Endast den arbetare som accepterat uppdraget får utföra det – att skicka en ersättare eller låna ut sitt konto/ID är förbjudet utan Dcleans skriftliga godkännande i förväg. Kunden kontrollerar ID-kortet (foto, namn, Dclean-ID och engångskod) vid dörren innan arbetet startar.',
   'Om en annan person än den bokade arbetaren dyker upp ska kunden inte släppa in personen, utan kontakta Dclean. Brott mot ersättarförbudet leder till avstängning av kontot och spärr av arbetar-ID:t.',
   'Under uppdraget följer kunden stegen live i appen (på väg, på plats, pågår, pausad, klar). Arbetaren kan frivilligt dela sin ungefärliga position under på-väg-fasen; delningen stoppas vid ankomst. Vid hinder på plats pausar arbetaren uppdraget med angiven anledning och kan kontakta admin direkt från uppdraget.',
@@ -886,11 +985,12 @@ function supportAssistantAnswer(input = {}) {
   } else if (topic === 'payment') {
     if (role === 'worker' && ctx.earnings) {
       const e = ctx.earnings;
-      answer = `Ditt tillgängliga saldo är ${e.balance_available} kr. ` +
-        `${e.balance_awaiting_confirmation} kr släpps automatiskt efter 48 timmars reklamationsfönster, ` +
+      answer = `Lönen betalas ut den 27:e varje månad (vardagen före om 27:e är helg/bankhelgdag), ` +
+        `nästa lönedag är ${e.next_payday || 'den 27:e'}. Brytdatum är den 20:e: släppt till saldot senast ` +
+        `20:e betalas 27:e samma månad, efter 20:e den 27:e nästa månad. ` +
+        `${e.balance_awaiting_confirmation} kr släpps till saldot efter 48 timmars reklamationsfönster, ` +
         `${e.balance_frozen_dispute} kr är fryst vid reklamation och totalt har du tjänat ${e.total_earned} kr ` +
-        `(${e.total_paid_out} kr utbetalt). Kunden godkände och reserverade betalningen vid bokning; ` +
-        'den släpps automatiskt 48 timmar efter slutfört jobb om ingen reklamation görs. Kunden behöver inte bekräfta. Se datum under Konto → Saldo.';
+        `(${e.total_paid_out} kr utbetalt). Kunden behöver inte bekräfta. Se löneperiod och lönespecifikation under Saldo & inkomster.`;
     } else {
       answer = 'Du godkänner och reserverar betalningen vid bokning. Efter städningen behöver du inte göra något: ' +
         'betalningen släpps automatiskt efter 48 timmar om du inte reklamerar. Reklamerar du fryses utbetalningen. ' +
@@ -970,5 +1070,7 @@ module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, ap
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
   suggestPrice, effectiveRate, badgesFor, analyzeApplication, visibilityScore, estimatedTaxPct, paymentBreakdown,
+  PAYROLL_CUTOFF_DAY, PAYROLL_PAY_DAY, isPayrollPeriod, payrollAddMonths, swedishHolidays,
+  isSwedishBankHoliday, payrollPayDate, payrollPeriodForDate, payrollPeriodWindow, currentPayrollPeriod,
   TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit,
   SUPPORT_CATEGORIES, supportAssistantAnswer };

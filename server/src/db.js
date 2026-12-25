@@ -943,4 +943,41 @@ db.exec(`CREATE TABLE IF NOT EXISTS email_outbox (
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_outbox_status ON email_outbox(status, id)');
 db.exec("INSERT OR IGNORE INTO settings(key,value) VALUES ('travel_buffer_minutes','30')");
 
+// ---------- Månadslön den 27:e (brytdatum 20:e) ----------
+// Släppta betalningar får en löneperiod (YYYY-MM = utbetalningsmånad).
+// Perioden fryses på betalningen när lönen körs/markeras betald, så
+// lönespecifikationen alltid stämmer i efterhand. payslips är en
+// rad per arbetare och period med summor, status och notisspår.
+addColumn('payments', 'payroll_period', "TEXT DEFAULT ''");
+addColumn('payments', 'payroll_assigned_at', "TEXT DEFAULT ''");
+db.exec(`CREATE TABLE IF NOT EXISTS payslips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worker_id INTEGER NOT NULL REFERENCES users(id),
+  period TEXT NOT NULL,
+  pay_date TEXT NOT NULL DEFAULT '',
+  cutoff_date TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending','ready','paid')),
+  jobs INTEGER NOT NULL DEFAULT 0,
+  customer_paid INTEGER NOT NULL DEFAULT 0,
+  work_price INTEGER NOT NULL DEFAULT 0,
+  material_amount INTEGER NOT NULL DEFAULT 0,
+  service_fee INTEGER NOT NULL DEFAULT 0,
+  refund_amount INTEGER NOT NULL DEFAULT 0,
+  tip_amount INTEGER NOT NULL DEFAULT 0,
+  worker_gross INTEGER NOT NULL DEFAULT 0,
+  worker_total_gross INTEGER NOT NULL DEFAULT 0,
+  estimated_tax_pct REAL NOT NULL DEFAULT 30,
+  estimated_tax INTEGER NOT NULL DEFAULT 0,
+  estimated_net INTEGER NOT NULL DEFAULT 0,
+  notified_at TEXT DEFAULT '',
+  paid_at TEXT DEFAULT '',
+  paid_by_admin_id INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(worker_id, period)
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_payslips_period ON payslips(period, status)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_payments_payroll ON payments(payroll_period, payout_status)');
+
 module.exports = { db, getSetting, setSetting, assignWorkerCode, usingPostgres };
