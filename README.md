@@ -1216,31 +1216,33 @@ personuppgifter) behålls.
 
 ### Reklamation: refund_pct-split (0–100 %)
 
-Admin beslutar `refund_pct` = andelen av **arbetspriset** som
-återbetalas till kunden. Återstoden av arbetspriset delas som vanligt:
-arbetaren får återstoden minus serviceavgiften
-(`commission_pct` på återstoden) och plattformen behåller
-serviceavgiften på återstoden. **Materialtillägget**
-(`supplies_fee`, städaren tog med egna medel) går oavkortat till
-arbetaren och återbetalas endast vid `refund_pct=100` (full
-återbetalning – då får kunden tillbaka hela beloppet).
+Admin beslutar `refund_pct` = andelen av **arbetarens del** av
+kundpriset som återbetalas till kunden. Arbetarens del är kundpriset
+minus serviceavgiften, det vill säga arbetspriset efter serviceavgift
+plus eventuellt materialtillägg. **Plattformen behåller alltid hela
+serviceavgiften**, även vid `refund_pct=100`; återbetalningen tas helt
+från arbetarens del, proportionellt inklusive materialtillägget.
 Invariant: `refund_total + worker_amount + platform_amount = total_price`.
-Exempel: pris 749 kr (arbete 700 + material 49), provision 15 %,
-`refund_pct=40` → kund 280, arbetare 406 (357 arbete + 49 material),
-plattform 63. Vid 100 % → kund 749, arbetare 0, plattform 0.
+Exempel (samma som Space): kundpris 740 kr (arbete 600 + material 50 +
+serviceavgift 90), arbetarens del 650 kr, `refund_pct=25` → kund 163,
+arbetare 487, plattform 90. I kodversionens pris (749 kr = arbete 700 +
+material 49, serviceavgift 105, arbetarens del 644) ger 40 % → kund
+258, arbetare 386, plattform 105.
 
 - `GET /api/admin/complaints/:id/refund-preview?pct=40`
   (alias `refund_pct`/`discount_pct`) →
   `{ok, complaint_id, booking_id, complaint_status, refund_pct, split,
-  work_price, supplies_fee, total_price, work_refund_amount,
-  material_refund_amount, refund_amount, refund_total,
-  remaining_work_amount, worker_work_amount, material_to_worker_amount,
-  worker_amount, platform_commission_amount, service_fee_amount,
-  platform_amount, commission_pct, payment}` där `split` innehåller
-  samma fält plus `labor_price`, `material_fee`, `customer_paid_total`,
-  `supplies_refund_amount`, `customer_refund_total`,
-  `supplies_to_worker_amount`, `worker_remaining_amount`,
-  `service_fee_remaining_amount`, `material_refunded` och `rule`.
+  work_price, supplies_fee, total_price, worker_share_amount,
+  work_refund_amount, material_refund_amount, refund_amount,
+  refund_total, remaining_work_amount, worker_work_amount,
+  material_to_worker_amount, worker_amount,
+  platform_commission_amount, service_fee_amount, platform_amount,
+  commission_pct, payment}` där `split` innehåller samma fält plus
+  `labor_price`, `material_fee`, `customer_paid_total`,
+  `worker_share_before_refund`, `supplies_refund_amount`,
+  `customer_refund_total`, `supplies_to_worker_amount`,
+  `worker_remaining_amount`, `service_fee_remaining_amount`,
+  `material_refunded` och `rule`.
 - `POST /api/admin/complaints/:id/decide` – bakåtkompatibelt
   `{resolution:"recleaning"|"discount"|"full_payout", discount_pct?, note?}`
   och nytt `{refund_pct:0..100, note?}` (utan `resolution` härleds den:
