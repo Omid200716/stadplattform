@@ -1255,3 +1255,13 @@ material 49, serviceavgift 105, arbetarens del 644) ger 40 % → kund
   och reklamation (splitfälten + `discount_pct`/`refund_pct`) uppdateras,
   båda parter notifieras med beloppen och beslutet auditloggas.
   Omstädning håller betalningen som förut (`split:null`).
+
+## Bokning steg för steg
+
+Kundbokningen är en guide med sex korta skärmar: tjänst, datum/tid/timmar,
+adress/insläpp, material/önskemål, städare och sammanfattning/pris.
+"Boka direkt" från en städarprofil eller favorit låser den valda städaren,
+visar den i alla steg och öppnar guiden på steg 1. Snabbokning använder
+samma guide med snabbmatchning. Varje steg valideras separat, utkastet
+bevaras fram och tillbaka, och lyckad bokning visas på en egen
+bekräftelsesida.
