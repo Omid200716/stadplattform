@@ -1,0 +1,68 @@
+/* Full E2E: fresh DB, register->booking->feedback/payout, complaint refund,
+   admin help, AI support, admin logout semantics. Run: node server/e2e-test.js */
+const { spawn } = require('child_process'); const fs=require('fs'); const os=require('os'); const path=require('path');
+const port=4317, base=`http://127.0.0.1:${port}`, db=path.join(os.tmpdir(),`dclean-e2e-${Date.now()}.sqlite`);
+const env={...process.env,PORT:String(port),DB_PATH:db,ADMIN_USERNAME:'Admin2026',ADMIN_PASSWORD:'AdminPass123',JWT_SECRET:'e2e-secret',EMAIL_PROVIDER:'test',SMS_PROVIDER:'test',VOICE_PROVIDER:'test',BANKID_TEST_MODE:'1',SWISH_TEST_MODE:'1',EMAIL_CODE_RESEND_COOLDOWN_SECONDS:'0',PASSWORD_RESET_RESEND_COOLDOWN_SECONDS:'0',NODE_ENV:'test'};
+delete env.DATABASE_URL; delete env.SUPABASE_DB_PASSWORD;
+const srv=spawn(process.execPath,[path.join(__dirname,'src/index.js')],{env,stdio:['ignore','pipe','pipe']});
+let log=''; srv.stdout.on('data',d=>log+=d); srv.stderr.on('data',d=>log+=d);
+const results=[]; const ok=(n,c,x='')=>{results.push([n,!!c,x]); console.log(`${c?'PASS':'FAIL'} ${n}${x?' — '+x:''}`); if(!c) throw new Error(n+' '+x);};
+async function req(p,{m='GET',t,b,form}={}){const r=await fetch(base+p,{method:m,headers:{...(t?{Authorization:'Bearer '+t}:{}),...(b?{'Content-Type':'application/json'}:{})},body:form||(b?JSON.stringify(b):undefined)});const txt=await r.text();let j;try{j=JSON.parse(txt)}catch{j={raw:txt}}return{s:r.status,j};}
+const png=Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000000020001e221bc330000000049454e44ae426082','hex');
+function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,v]of Object.entries(fields))f.append(k,v);if(fileField)f.append(fileField,new Blob([data],{type}),name);return f;}
+(async()=>{try{
+ for(let i=0;i<60;i++){try{const r=await req('/api/health');if(r.s===200)break;}catch{} await new Promise(r=>setTimeout(r,250));}
+ let r=await req('/api/auth/login',{m:'POST',b:{identifier:'Admin2026',password:'AdminPass123'}}); ok('admin login',r.s===200&&r.j.token); const admin=r.j.token;
+ const reg=async(role,email,phone,extra={})=>{const x=await req('/api/auth/register',{m:'POST',b:{name:role==='customer'?'E2E Kund':'E2E Arbetare',email,phone,password:'Secret123',role,accept_terms:true,activation_method:'email',...extra}});ok(role+' register',x.s===201,JSON.stringify(x.j).slice(0,200));const code=x.j.email_verification?.test_code||x.j.email_verification?.code;ok(role+' email code test',!!code);const v=await req('/api/auth/email/verify',{m:'POST',t:x.j.token,b:{code}});ok(role+' email activation',v.s===200,JSON.stringify(v.j).slice(0,160));return{token:x.j.token,user:x.j.user};};
+ const cust=await reg('customer','e2e.kund@example.se','0701234501');
+ const work=await reg('worker','e2e.arbetare@example.se','0701234502',{hourly_rate:350,experience_years:5,bio:'Erfaren städare med noggrann hemstädning och goda referenser.',skills:'Hemstädning, Kök, Badrum',city:'Malmö',area:'Malmö',supplies_mode:'both',supplies_fee:49});
+ const bankid=async(u,dob,id)=>{let s=await req('/api/identity/bankid/start',{m:'POST',t:u.token,b:{}});let c=await req('/api/identity/bankid/complete',{m:'POST',t:u.token,b:{reference:s.j.reference,simulated:true,identity:{name:u.user.name,date_of_birth:dob,test_identity_id:id}}});ok('BankID '+u.user.role,c.s===200&&c.j.verified,JSON.stringify(c.j).slice(0,160));};
+ await req('/api/me',{m:'PUT',t:cust.token,b:{address:'Testgatan 1',postal_code:'21134',city:'Malmö',swish_number:'0701234501',lat:55.605,lng:13.003}});
+ await req('/api/me',{m:'PUT',t:work.token,b:{address:'Arbetargatan 2',postal_code:'21135',city:'Malmö',area:'Malmö',swish_number:'0701234502',lat:55.606,lng:13.004}});
+ r=await req('/api/me/photo',{m:'POST',t:work.token,form:fd({},'photo','p.png','image/png',png)}); ok('worker photo',r.s<300,JSON.stringify(r.j).slice(0,120));
+ r=await req('/api/worker/documents',{m:'POST',t:work.token,form:fd({doc_type:'cv'},'document','cv.pdf','application/pdf',Buffer.from('%PDF-1.4 test'))}); ok('worker CV',r.s<300,JSON.stringify(r.j).slice(0,120));
+ await bankid(cust,'1990-05-01','e2e-customer'); await bankid(work,'1992-06-02','e2e-worker');
+ for(const u of[cust,work]){r=await req('/api/me/profile-completion',{t:u.token});ok(u.user.role+' profile 100%',r.j.profile_completion?.percent===100,JSON.stringify(r.j.profile_completion?.missing));}
+ r=await req(`/api/admin/users/${work.user.id}/status`,{m:'PUT',t:admin,b:{status:'approved'}}); ok('admin approve worker',r.s===200,JSON.stringify(r.j).slice(0,160));
+ r=await req(`/api/admin/users/${work.user.id}/detail`,{t:admin}); ok('admin worker detail no password',r.s===200&&r.j.user?.id===work.user.id&&!JSON.stringify(r.j).includes('password_hash')); ok('detail Dclean-ID/docs',!!(r.j.user.worker_code||r.j.user.dclean_id)&&r.j.documents?.length>0);
+ const services=(await req('/api/services')).j; const sid=(Array.isArray(services)?services:services.services)[0].id;
+ const future=new Date(Date.now()+864e5*3).toISOString().slice(0,10), future2=new Date(Date.now()+864e5*5).toISOString().slice(0,10);
+ const book=async(date)=>{const x=await req('/api/bookings',{m:'POST',t:cust.token,b:{serviceId:sid,date,time:'10:00',hours:2,address:'Testgatan 1',postal_code:'21134',city:'Malmö',mode:'manual',workerId:work.user.id,paymentMethod:'swish',supplies_choice:'worker',entry_mode:'home',photoConsent:true,lat:55.605,lng:13.003}});ok('booking created '+date,x.s===201,JSON.stringify(x.j).slice(0,220));return x.j.booking;};
+ const runJob=async(b)=>{let x=await req(`/api/bookings/${b.id}/accept`,{m:'POST',t:work.token,b:{}});ok('worker accept #'+b.id,x.s===200,JSON.stringify(x.j).slice(0,160));
+  x=await req(`/api/bookings/${b.id}/chat`,{m:'POST',t:cust.token,form:fd({message:'Hej, välkommen!'})});ok('chat text',x.s===201);
+  x=await req(`/api/bookings/${b.id}/chat`,{m:'POST',t:work.token,form:fd({message:'Tack, se bild'},'image','c.png','image/png',png)});ok('chat image',x.s===201&&x.j.message?.has_image);
+  x=await req(`/api/bookings/${b.id}/chat/call`,{m:'POST',t:cust.token,b:{mode:'test'}});ok('call start/log',x.s===201&&x.j.call?.id);const cid=x.j.call.id;
+  x=await req(`/api/bookings/${b.id}/chat/call/${cid}/answer`,{m:'POST',t:work.token,b:{}});ok('call answer',x.s===200&&x.j.call.status==='answered');
+  x=await req(`/api/bookings/${b.id}/chat/call/${cid}/end`,{m:'POST',t:cust.token,b:{}});ok('call end',x.s===200&&x.j.call.status==='ended');
+  x=await req(`/api/bookings/${b.id}/on-the-way`,{m:'POST',t:work.token,b:{eta_minutes:15,lat:55.606,lng:13.004}});ok('on way',x.s===200,JSON.stringify(x.j).slice(0,140));
+  x=await req(`/api/bookings/${b.id}/checkin`,{m:'POST',t:work.token,b:{lat:55.605,lng:13.003}});ok('checkin',x.s===200,JSON.stringify(x.j).slice(0,140));
+  const card=(await req('/api/worker/id-card',{t:work.token})).j.id_card;
+  x=await req(`/api/bookings/${b.id}/verify-identity`,{m:'POST',t:cust.token,b:{worker_code:card.worker_code,one_time_code:card.one_time_code}});ok('door ID verify',x.s===200,JSON.stringify(x.j).slice(0,160));
+  x=await req(`/api/bookings/${b.id}/start`,{m:'POST',t:work.token,b:{}});ok('start job',x.s===200,JSON.stringify(x.j).slice(0,140));
+  x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{}});ok('complete job',x.s===200,JSON.stringify(x.j).slice(0,140));};
+ const b1=await book(future); await runJob(b1);
+ r=await req(`/api/bookings/${b1.id}/confirm-satisfaction`,{m:'POST',t:cust.token,b:{}});ok('customer confirm',r.s===200,JSON.stringify(r.j).slice(0,160));
+ r=await req(`/api/bookings/${b1.id}/review`,{m:'POST',t:cust.token,b:{stars:5,text:'Mycket bra städning!'}});ok('feedback 5 stars',r.s<300,JSON.stringify(r.j).slice(0,160));
+ r=await req(`/api/admin/payouts/${b1.id}/pay`,{m:'POST',t:admin,b:{}});ok('payout',r.s===200&&r.j.amount>0,JSON.stringify(r.j).slice(0,160));
+ const b2=await book(future2); await runJob(b2);
+ r=await req(`/api/bookings/${b2.id}/complaint`,{m:'POST',t:cust.token,form:fd({description:'Badrummet var inte ordentligt städat.'},'photo','k.png','image/png',png)});ok('complaint',r.s<300,JSON.stringify(r.j).slice(0,200));
+ const comps=(await req('/api/admin/complaints',{t:admin})).j; const comp=(Array.isArray(comps)?comps:comps.complaints).find(c=>c.booking_id===b2.id);ok('admin sees complaint',!!comp);
+ r=await req(`/api/admin/complaints/${comp.id}/refund-preview?refund_pct=40`,{t:admin});const sp=r.j.split||r.j;ok('refund preview split sums',r.s===200&&Math.abs(sp.refund_amount+sp.worker_amount+sp.platform_amount-(sp.total_price||sp.customer_paid_total))<1,JSON.stringify(sp));
+ r=await req(`/api/admin/complaints/${comp.id}/decide`,{m:'POST',t:admin,b:{refund_pct:40,note:'Delvis återbetalning'}});ok('complaint refund 40%',r.s===200&&r.j.refund_amount===sp.refund_amount,JSON.stringify(r.j).slice(0,220));
+ // admin help + forgot
+ r=await req(`/api/admin/users/${cust.user.id}/temporary-password`,{m:'POST',t:admin,b:{}});ok('admin temp password once',r.s===201&&!!r.j.temporary_password);const temp=r.j.temporary_password;
+ r=await req('/api/auth/login',{m:'POST',b:{identifier:'e2e.kund@example.se',password:temp}});ok('temp login must change',r.s===200&&r.j.must_change_password===true);
+ r=await req('/api/auth/change-password',{m:'POST',t:r.j.token,b:{current_password:temp,new_password:'NewSecret123'}});ok('force change password',r.s===200);
+ r=await req(`/api/admin/users/${cust.user.id}`,{m:'PUT',t:admin,b:{email:'e2e.kund2@example.se',phone:'0701234503'}});ok('admin change email/phone',r.s===200,JSON.stringify(r.j).slice(0,160));
+ r=await req('/api/auth/forgot-password',{m:'POST',b:{email:'e2e.kund2@example.se'}});const code=r.j.password_reset?.test_code;ok('forgot code',!!code,JSON.stringify(r.j).slice(0,160));
+ r=await req('/api/auth/reset-password',{m:'POST',b:{email:'e2e.kund2@example.se',code,new_password:'ResetSecret123'}});ok('reset password',r.s===200&&!!r.j.token);
+ r=await req('/api/admin/audit-log?limit=100',{t:admin});ok('audit log',r.s===200&&r.j.entries?.length>3);
+ // AI assistant + escalation both roles
+ for(const u of[cust,work]){r=await req('/api/support/assistant',{m:'POST',t:u.token,b:{message:'Hur reklamerar jag och får pengar tillbaka?'}});ok('AI answer '+u.user.role,r.s<300&&!!r.j.answer);}
+ r=await req('/api/support/assistant',{m:'POST',t:cust.token,b:{message:'Jag vill prata med en människa',escalate:true}});ok('AI escalate ticket',r.s<300&&!!r.j.ticket,JSON.stringify(r.j).slice(0,200));
+ const tid=r.j.ticket.id; r=await req(`/api/admin/support/tickets/${tid}/reply`,{m:'POST',t:admin,b:{message:'Hej, admin hjälper dig här.'}});ok('admin support reply',r.s<300);
+ // admin logout: client clears token; verify no server session dependency + relogin
+ r=await req('/api/me',{t:admin});ok('admin session before logout',r.s===200);
+ r=await req('/api/auth/login',{m:'POST',b:{identifier:'Admin2026',password:'AdminPass123'}});ok('admin relogin after logout',r.s===200);
+ console.log(`\nE2E ${results.filter(x=>x[1]).length}/${results.length} PASS`);
+}catch(e){console.error('E2E FAILED',e.message);console.error(log.slice(-3000));process.exitCode=1;}finally{srv.kill();try{fs.unlinkSync(db)}catch{}}})();
