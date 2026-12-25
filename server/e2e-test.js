@@ -28,18 +28,37 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  const services=(await req('/api/services')).j; const sid=(Array.isArray(services)?services:services.services)[0].id;
  const future=new Date(Date.now()+864e5*3).toISOString().slice(0,10), future2=new Date(Date.now()+864e5*5).toISOString().slice(0,10);
  const book=async(date)=>{const x=await req('/api/bookings',{m:'POST',t:cust.token,b:{serviceId:sid,date,time:'10:00',hours:2,address:'Testgatan 1',postal_code:'21134',city:'Malmö',mode:'manual',workerId:work.user.id,paymentMethod:'swish',supplies_choice:'worker',entry_mode:'home',photoConsent:true,lat:55.605,lng:13.003}});ok('booking created '+date,x.s===201,JSON.stringify(x.j).slice(0,220));return x.j.booking;};
- const runJob=async(b)=>{let x=await req(`/api/bookings/${b.id}/accept`,{m:'POST',t:work.token,b:{}});ok('worker accept #'+b.id,x.s===200,JSON.stringify(x.j).slice(0,160));
+ const runJob=async(b,early=false)=>{let x=await req(`/api/bookings/${b.id}/accept`,{m:'POST',t:work.token,b:{}});ok('worker accept #'+b.id,x.s===200,JSON.stringify(x.j).slice(0,160));
+  const stepIs=async(n,label)=>{const l=await req(`/api/bookings/${b.id}/live`,{t:work.token});ok(label+' step '+n,l.j.booking?.job_flow?.current_step===n&&l.j.booking.job_flow.steps[n-1].state==='current'&&(n===1||l.j.booking.job_flow.steps[n-2].state==='done')&&(n===8||l.j.booking.job_flow.steps[n].state==='locked'),JSON.stringify(l.j.booking?.job_flow));return l.j.booking;};
+  await stepIs(1,'accepted');
   x=await req(`/api/bookings/${b.id}/chat`,{m:'POST',t:cust.token,form:fd({message:'Hej, välkommen!'})});ok('chat text',x.s===201);
   x=await req(`/api/bookings/${b.id}/chat`,{m:'POST',t:work.token,form:fd({message:'Tack, se bild'},'image','c.png','image/png',png)});ok('chat image',x.s===201&&x.j.message?.has_image);
   x=await req(`/api/bookings/${b.id}/chat/call`,{m:'POST',t:cust.token,b:{mode:'test'}});ok('call start/log',x.s===201&&x.j.call?.id);const cid=x.j.call.id;
   x=await req(`/api/bookings/${b.id}/chat/call/${cid}/answer`,{m:'POST',t:work.token,b:{}});ok('call answer',x.s===200&&x.j.call.status==='answered');
   x=await req(`/api/bookings/${b.id}/chat/call/${cid}/end`,{m:'POST',t:cust.token,b:{}});ok('call end',x.s===200&&x.j.call.status==='ended');
-  x=await req(`/api/bookings/${b.id}/on-the-way`,{m:'POST',t:work.token,b:{eta_minutes:15,lat:55.606,lng:13.004}});ok('on way',x.s===200,JSON.stringify(x.j).slice(0,140));
-  x=await req(`/api/bookings/${b.id}/checkin`,{m:'POST',t:work.token,b:{lat:55.605,lng:13.003}});ok('checkin',x.s===200,JSON.stringify(x.j).slice(0,140));
+  x=await req(`/api/bookings/${b.id}/on-the-way`,{m:'POST',t:work.token,b:{eta_minutes:15,lat:55.606,lng:13.004}});ok('on way',x.s===200,JSON.stringify(x.j).slice(0,140)); await stepIs(2,'on way');
+  x=await req(`/api/bookings/${b.id}/checkin`,{m:'POST',t:work.token,b:{lat:55.605,lng:13.003}});ok('checkin',x.s===200,JSON.stringify(x.j).slice(0,140)); await stepIs(3,'arrived/entry');
   const card=(await req('/api/worker/id-card',{t:work.token})).j.id_card;
-  x=await req(`/api/bookings/${b.id}/verify-identity`,{m:'POST',t:cust.token,b:{worker_code:card.worker_code,one_time_code:card.one_time_code}});ok('door ID verify',x.s===200,JSON.stringify(x.j).slice(0,160));
-  x=await req(`/api/bookings/${b.id}/start`,{m:'POST',t:work.token,b:{}});ok('start job',x.s===200,JSON.stringify(x.j).slice(0,140));
-  x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{}});ok('complete job',x.s===200,JSON.stringify(x.j).slice(0,140));};
+  ok('id card back fields',!!(card.level?.name&&card.member_since&&card.validity&&'experience_years' in card&&'languages' in card&&'area' in card&&card.account_activated),JSON.stringify(card).slice(0,200));
+  x=await req(`/api/bookings/${b.id}/verify-identity`,{m:'POST',t:cust.token,b:{worker_code:card.worker_code,one_time_code:card.one_time_code}});ok('door ID verify',x.s===200,JSON.stringify(x.j).slice(0,160)); await stepIs(4,'before photos');
+  x=await req(`/api/bookings/${b.id}/start`,{m:'POST',t:work.token,b:{}});ok('start blocked before photo step',x.s===409&&x.j.code==='BEFORE_PHOTOS_STEP_REQUIRED',JSON.stringify(x.j).slice(0,180));
+  x=await req(`/api/bookings/${b.id}/photos`,{m:'POST',t:work.token,form:fd({phase:'before',room:'kitchen',caption:'Före'},'photo','before.png','image/png',png)});ok('before photo upload',x.s<300,JSON.stringify(x.j).slice(0,160));
+  x=await req(`/api/bookings/${b.id}/job/before-photos/done`,{m:'POST',t:work.token,b:{}});ok('before photos done',x.s===200&&x.j.booking?.job_flow?.before_photos?.count===1,JSON.stringify(x.j).slice(0,180));
+  x=await req(`/api/bookings/${b.id}/start`,{m:'POST',t:work.token,b:{}});ok('start job',x.s===200,JSON.stringify(x.j).slice(0,140)); await stepIs(5,'cleaning');
+  x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{}});ok('complete blocked during cleaning',x.s===409&&x.j.code==='CLEANING_DONE_STEP_REQUIRED',JSON.stringify(x.j).slice(0,180));
+  x=await req(`/api/bookings/${b.id}/job/cleaning/done`,{m:'POST',t:work.token,b:{}});ok('cleaning done anytime',x.s===200&&x.j.booking?.job_flow?.current_step===6,JSON.stringify(x.j).slice(0,200)); await stepIs(6,'after photos');
+  x=await req(`/api/bookings/${b.id}/photos`,{m:'POST',t:work.token,form:fd({phase:'after',room:'kitchen',caption:'Efter'},'photo','after.png','image/png',png)});ok('after photo upload',x.s<300,JSON.stringify(x.j).slice(0,160));
+  x=await req(`/api/bookings/${b.id}/job/after-photos/done`,{m:'POST',t:work.token,b:{}});ok('after photos done',x.s===200&&x.j.booking?.job_flow?.current_step===7,JSON.stringify(x.j).slice(0,200));
+  const finishBooking=await stepIs(7,'finish');
+  ok('early finish preview',!!finishBooking.job_flow.early_finish&&finishBooking.job_flow.early_finish.new_price<b.price&&finishBooking.job_flow.early_finish.billed_minutes===60,JSON.stringify(finishBooking.job_flow.early_finish));
+  if(early){
+   x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{}});ok('ordinary complete needs explicit confirm',x.s===409&&x.j.code==='EARLY_FINISH_CONFIRMATION_REQUIRED',JSON.stringify(x.j).slice(0,200));
+   x=await req(`/api/bookings/${b.id}/time-requests`,{m:'POST',t:work.token,b:{type:'early_finish'}});ok('early finish request',x.s<300&&x.j.time_request?.type==='early_finish',JSON.stringify(x.j).slice(0,220));const trid=x.j.time_request.id;
+   x=await req(`/api/bookings/${b.id}/time-requests/${trid}/approve`,{m:'POST',t:cust.token,b:{}});ok('customer confirms early price',x.s===200,JSON.stringify(x.j).slice(0,220));
+   const done=await stepIs(8,'summary');ok('early price applied',done.status==='completed'&&done.price< b.price&&done.payment_status==='awaiting_confirmation',JSON.stringify({price:done.price,before:b.price,status:done.status}));
+  }else{
+   x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{confirm_ordinary_price:true}});ok('complete job ordinary confirmed',x.s===200,JSON.stringify(x.j).slice(0,180)); await stepIs(8,'summary');
+  }};
  const b1=await book(future); await runJob(b1);
  r=await req(`/api/bookings/${b1.id}/confirm-satisfaction`,{m:'POST',t:cust.token,b:{}});ok('customer confirm',r.s===200,JSON.stringify(r.j).slice(0,160));
  r=await req(`/api/bookings/${b1.id}/review`,{m:'POST',t:cust.token,b:{stars:5,text:'Mycket bra städning!'}});ok('feedback 5 stars',r.s<300,JSON.stringify(r.j).slice(0,160));
@@ -49,6 +68,9 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  const comps=(await req('/api/admin/complaints',{t:admin})).j; const comp=(Array.isArray(comps)?comps:comps.complaints).find(c=>c.booking_id===b2.id);ok('admin sees complaint',!!comp);
  r=await req(`/api/admin/complaints/${comp.id}/refund-preview?refund_pct=40`,{t:admin});const sp=r.j.split||r.j;ok('refund preview split sums',r.s===200&&sp.refund_amount+sp.worker_amount+sp.platform_amount===sp.total_price,JSON.stringify(sp));ok('platform keeps full service fee',sp.platform_amount===b2.commission_amount&&sp.worker_share_amount===b2.worker_amount,JSON.stringify(sp));ok('refund % of worker share',sp.refund_amount===Math.round(b2.worker_amount*0.4)&&sp.worker_amount===b2.worker_amount-sp.refund_amount,JSON.stringify(sp));
  r=await req(`/api/admin/complaints/${comp.id}/decide`,{m:'POST',t:admin,b:{refund_pct:40,note:'Delvis återbetalning'}});ok('complaint refund 40%',r.s===200&&r.j.refund_amount===sp.refund_amount&&r.j.platform_commission_amount===b2.commission_amount,JSON.stringify(r.j).slice(0,220));
+ const future3=new Date(Date.now()+864e5*7).toISOString().slice(0,10);
+ const b3=await book(future3); await runJob(b3,true);
+ r=await req(`/api/bookings/${b3.id}/confirm-satisfaction`,{m:'POST',t:cust.token,b:{}});ok('early job customer confirm',r.s===200,JSON.stringify(r.j).slice(0,160));
  // admin help + forgot
  r=await req(`/api/admin/users/${cust.user.id}/temporary-password`,{m:'POST',t:admin,b:{}});ok('admin temp password once',r.s===201&&!!r.j.temporary_password);const temp=r.j.temporary_password;
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'e2e.kund@example.se',password:temp}});ok('temp login must change',r.s===200&&r.j.must_change_password===true);
