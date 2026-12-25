@@ -1010,7 +1010,7 @@ stadplattform/
 │   └── src/Chat.jsx     Chatt + WebRTC-samtalsskärm (bokningskopplat)
 ├── server/
 │   ├── src/index.js     REST API, auth, bokningar, betalningar, Socket.IO
-│   ├── src/logic.js     Avstånd, prisförslag, ansökningsanalys
+│   ├── src/logic.js     Avstånd, prisförslag, ansökningsanalys, refund-split, supportassistent
 │   ├── src/db.js        Databasschema + migrationer (SQLite/Postgres)
 │   ├── src/pg-bridge.js Synkron Postgres-brygga (DATABASE_URL/Supabase)
 │   ├── src/pg-worker.js Postgres-anslutning i worker-tråd
@@ -1019,7 +1019,7 @@ stadplattform/
 │   ├── src/firebase.js  Valfri Firebase-spegling (Firestore)
 │   ├── src/sweden-payments.js  Swish & Mobilt BankID (testläge)
 │   ├── src/sms.js       SMS-kodaktivering (test/Twilio/46elks)
-│   ├── src/email.js     E-postaktivering (test/Resend/Brevo)
+│   ├── src/email.js     E-postkoder: aktivering + lösenordsåterställning (test/Resend/Brevo)
 │   ├── src/chat.js      Chatt/samtal kund–arbetare (WebRTC-signalering/testläge)
 │   ├── uploads/         Dokument (CV/ID) och profilbilder
 │   └── .env.example     Mall för miljövariabler
@@ -1108,3 +1108,148 @@ Kund och arbetare har app-liknande navigation med bottenmeny och en sak per sida
 - Bokningslistor visar kort sammanfattning. Detaljsidan har stora knappar: **Skriv meddelande**, **Ring i appen** och för accepterad arbetare/admin **Öppna i Google Maps** (direkt vägbeskrivning) med Dcleans inbyggda karta som alternativ.
 - Chatt är en egen helskärmssida med prominent ringknapp, snabbmeddelanden, bildskick och fast skrivfält. Privata nummer visas aldrig.
 - Mobil först för 360–430 px: en kolumn, stora tryckytor, safe areas, fast åtgärdsrad på bokningsdetaljen och ingen horisontell sidscroll. Desktop behåller bredare layout.
+
+## Konto, support, audit & reklamationssplit (backend)
+
+### Lösenord, spärr och senaste inloggning
+
+- `users.last_login_at` sätts vid lösenords- och BankID-inloggning.
+  `users.must_change_password` sätts när admin skapar konto med
+  tillfälligt lösenord eller genererar ett nytt tillfälligt lösenord,
+  och rensas av `change-password`/`reset-password`.
+  `users.account_blocked` (+ `account_blocked_at`,
+  `account_block_reason`) är en separat kontospärr – ansökningsstatusen
+  (`pending`/`approved`/`rejected`) rörs inte. Spärrat konto kan inte
+  logga in (`403 {code:"ACCOUNT_BLOCKED"}`) och befintliga tokens
+  slutar gälla direkt. Spärrad arbetare syns inte i katalogen.
+- `POST /api/auth/forgot-password` `{email|identifier}` skickar en
+  6-siffrig kod till kontots e-post (generiskt svar som inte avslöjar
+  om kontot finns). Svar:
+  `{ok, message, password_reset:{sent, provider, test_mode, email_masked?, expires_at?, code_ttl_seconds, max_attempts, resend_cooldown_seconds, test_code?}}`.
+  `test_code` finns **endast** i testläge (`EMAIL_PROVIDER=test`);
+  med Resend/Brevo skickas koden bara via mejl. Koden lagras hashad i
+  `password_resets` (status, försök, utgångstid), standard 15 min,
+  max 5 försök, 60 s nedkylning
+  (`PASSWORD_RESET_CODE_TTL_SECONDS` / `_MAX_ATTEMPTS` /
+  `PASSWORD_RESET_RESEND_COOLDOWN_SECONDS`, annars e-postkodens värden).
+- `POST /api/auth/reset-password` `{email|identifier, code, new_password}`
+  → `{ok, must_change_password:false, token, account_blocked, user, profile_completion}`
+  (`token:null` om kontot är spärrat). Fel kod ger `attempts_left`.
+- `POST /api/auth/change-password` (inloggad)
+  `{current_password, new_password}` → samma form, rensar
+  `must_change_password`.
+- `POST /api/auth/login` svarar nu även
+  `{must_change_password, last_login_at}` (och `user` innehåller
+  `must_change_password`, `account_blocked`/`blocked`, `last_login_at`).
+  Klienten ska tvinga lösenordsbyte när `must_change_password` är true.
+
+### Admin: användardetalj och kontoåtgärder
+
+- `GET /api/admin/users/:id/detail` → `{user, age, adult,
+  profile_completion, activation:{account_activated,email,sms,bankid_verified,age_verified},
+  account:{status,account_blocked,blocked,account_blocked_at,account_block_reason,must_change_password,last_login_at,password_changed_at,created_at,terms_accepted_at,terms_version},
+  level, calendar_summary, analysis, documents:[{id,original_name,doc_type,mime,size,created_at,download_url}],
+  bookings, bookings_as_customer, bookings_as_worker, payments,
+  earnings, balance:{available,pending,awaiting_confirmation,frozen_dispute,total_earned,total_paid_out,upcoming_jobs_amount},
+  spending, complaints, reviews:{received,given}, addresses,
+  recurring_bookings, support_tickets, application_messages,
+  contact_warnings, identity_checks, gallery,
+  notifications:{total,unread}, stats, audit_log}`.
+  Aldrig lösenord/hash/hemligheter; bank/Swish endast maskerat.
+  `earnings`/`balance` gäller arbetare, `spending` kund.
+- `POST /api/admin/users/:id/send-password-reset` →
+  `201 {ok, password_reset:{...som ovan}, user}`.
+- `POST /api/admin/users/:id/temporary-password` →
+  `201 {ok, temporary_password, must_change_password:true, note, user}`.
+  Lösenordet visas endast en gång, lagras som hash och loggas aldrig.
+- `POST /api/admin/users/:id/resend-activation` `{channel?:"email"|"sms"}`
+  → `201 {ok, already_activated:false, channel, activation, email_verification|sms_verification, user}`
+  eller `{ok, already_activated:true, ...}` om kontot redan är aktiverat.
+- `POST /api/admin/users/:id/block` `{reason?}` /
+  `POST /api/admin/users/:id/unblock` →
+  `{ok, account_blocked, blocked, user}`. Admin-konton kan inte
+  spärras/hanteras via dessa endpoints.
+
+### Admin-auditlogg
+
+Alla adminåtgärder mot användare, reklamationer och support loggas i
+`admin_audit_log` (admin, åtgärd, mål, JSON-detaljer utan hemligheter):
+`user.create`, `user.update` (inkl. e-post/telefon gammalt→nytt i
+`details.changes`), `user.status_update`, `user.request_completion`,
+`user.detail_view`, `user.send_password_reset`,
+`user.temporary_password`, `user.resend_activation`, `user.block`,
+`user.unblock`, `user.id_card_block`, `user.id_card_unblock`,
+`user.delete`, `complaint.decide`, `support.reply`, `support.status`,
+`support.sos_resolve`, `support.booking_message`, `booking.assign`,
+`payment.payout`. Vid radering/anonymisering skrubbas tidigare
+auditdetaljer om personen; själva `user.delete`-raden (utan
+personuppgifter) behålls.
+
+`GET /api/admin/audit-log?target_user_id=&admin_id=&action=&target_type=&limit=`
+→ `{entries:[{id,admin_id,admin_name,action,target_type,target_id,target_user_id,target_user_name,details,created_at}], total, limit}`.
+
+### Supportassistent och supportärenden
+
+- `POST /api/support/assistant` (inloggad)
+  `{message, booking_id?, escalate?, subject?}` – regelbaserad
+  assistent (`supportAssistantAnswer` i `logic.js`) som svarar med
+  användarens egen kontext om bokning, betalning/saldo, profil,
+  reklamation, SOS, konto/lösenord och navigation →
+  `{ok, answer, topic, category, suggested_actions:[{key,label,target}], escalate_recommended, escalate_requested, priority, escalated, ticket}`.
+  Med `escalate:true` (eller "prata med en människa/admin") skapas ett
+  ärende i `support_tickets`/`support_messages` och svaret är `201`
+  med `ticket`. SOS ger `priority:"urgent"` och påminner om 112.
+- `POST /api/support/tickets` `{message, category?, subject?, booking_id?, priority?}`
+  skapar ärende manuellt; `GET /api/support/tickets` → `{tickets}` (egna);
+  `GET /api/support/tickets/:id` → `{ticket}`;
+  `POST /api/support/tickets/:id/messages` `{message}` svarar och
+  öppnar ärendet igen. Ticket-form:
+  `{id,user_id,booking_id,category,subject,status,priority,source,assigned_admin_id,created_at,updated_at,resolved_at,messages:[{id,ticket_id,sender_id,sender_role:"user"|"admin"|"assistant",sender_name,body,is_read,created_at}],booking,unread_for_admin,unread_for_user}`.
+- Admin: `GET /api/admin/support/tickets?status=` →
+  `{tickets (med user), statuses, categories}`;
+  `GET /api/admin/support/tickets/:id`;
+  `POST /api/admin/support/tickets/:id/reply` `{message, status?}`
+  (standardstatus `waiting_user`);
+  `POST|PUT /api/admin/support/tickets/:id/status`
+  `{status:"open"|"in_progress"|"waiting_user"|"resolved"|"closed", priority?}`.
+  Svar/status auditloggas och användaren notifieras.
+
+### Reklamation: refund_pct-split (0–100 %)
+
+Admin beslutar `refund_pct` = andelen av **arbetspriset** som
+återbetalas till kunden. Återstoden av arbetspriset delas som vanligt:
+arbetaren får återstoden minus serviceavgiften
+(`commission_pct` på återstoden) och plattformen behåller
+serviceavgiften på återstoden. **Materialtillägget**
+(`supplies_fee`, städaren tog med egna medel) går oavkortat till
+arbetaren och återbetalas endast vid `refund_pct=100` (full
+återbetalning – då får kunden tillbaka hela beloppet).
+Invariant: `refund_total + worker_amount + platform_amount = total_price`.
+Exempel: pris 749 kr (arbete 700 + material 49), provision 15 %,
+`refund_pct=40` → kund 280, arbetare 406 (357 arbete + 49 material),
+plattform 63. Vid 100 % → kund 749, arbetare 0, plattform 0.
+
+- `GET /api/admin/complaints/:id/refund-preview?pct=40`
+  (alias `refund_pct`/`discount_pct`) →
+  `{ok, complaint_id, booking_id, complaint_status, refund_pct, split,
+  work_price, supplies_fee, total_price, work_refund_amount,
+  material_refund_amount, refund_amount, refund_total,
+  remaining_work_amount, worker_work_amount, material_to_worker_amount,
+  worker_amount, platform_commission_amount, service_fee_amount,
+  platform_amount, commission_pct, payment}` där `split` innehåller
+  samma fält plus `labor_price`, `material_fee`, `customer_paid_total`,
+  `supplies_refund_amount`, `customer_refund_total`,
+  `supplies_to_worker_amount`, `worker_remaining_amount`,
+  `service_fee_remaining_amount`, `material_refunded` och `rule`.
+- `POST /api/admin/complaints/:id/decide` – bakåtkompatibelt
+  `{resolution:"recleaning"|"discount"|"full_payout", discount_pct?, note?}`
+  och nytt `{refund_pct:0..100, note?}` (utan `resolution` härleds den:
+  0 = full utbetalning, >0 = prisavdrag). Svar:
+  `{ok, resolution, refund_pct, refund_amount, refund_total,
+  worker_amount, platform_commission_amount, split, complaint, booking, payment}`.
+  Betalning (`worker_amount`/`commission_amount`/`refund_amount`,
+  status `released`/`partially_refunded`), bokning
+  (`worker_amount`/`commission_amount`, `dispute_status:"resolved"`)
+  och reklamation (splitfälten + `discount_pct`/`refund_pct`) uppdateras,
+  båda parter notifieras med beloppen och beslutet auditloggas.
+  Omstädning håller betalningen som förut (`split:null`).
