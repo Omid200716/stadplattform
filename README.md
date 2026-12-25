@@ -762,12 +762,22 @@ lediga arbetare (kalender kontrolleras) med avstånd/restidsuppskattning och
   annars sparad adress – så stadsbyte slår igenom direkt.
 - **Karta:** med `VITE_GOOGLE_MAPS_API_KEY` (client/.env eller Render
   build-env) visas Google Maps i planeringen; annars inbyggd nålkarta.
+- **Navigation i appen:** accepterad arbetare (och admin) trycker
+  **Hitta adressen / Navigera** på bokningskortet/livevyn och får
+  helskärmskarta direkt i Dclean: kundens adressnål, egen liveposition,
+  ruttlinje, avstånd, restid/ankomst, färdsätt (till fots/cykel/bil/
+  kollektivtrafik), centrera på mig/rutten/adressen samt
+  **Jag är på väg** och **Jag är framme – checka in**. Exakt adress
+  visas aldrig före accept. Med servernyckel + **Directions API**
+  hämtas riktig rutt och vägbeskrivning steg för steg (SV/EN); utan
+  nyckel visas OpenStreetMap-karta med tydligt märkt ungefärlig rutt.
+  Extern Google Maps-knapp finns bara som valfritt alternativ.
 
 Google-nycklar som behövs (Google Cloud Console, faktureringskonto krävs):
 
-1. Aktivera **Geocoding API** + **Maps JavaScript API**.
+1. Aktivera **Geocoding API** + **Maps JavaScript API** + **Directions API**.
 2. Servernyckel -> `GOOGLE_MAPS_API_KEY` i `server/.env` / Render env.
-   Begränsa till Geocoding API (och serverns IP om möjligt).
+   Begränsa till Geocoding API + Directions API (och serverns IP om möjligt).
 3. Klientnyckel -> `VITE_GOOGLE_MAPS_API_KEY` i `client/.env` / Render
    build-env. Begränsa till Maps JavaScript API + er domän (HTTP referrers).
 4. Behåll integritetsregeln: exakt hemadress/liveposition visas aldrig
