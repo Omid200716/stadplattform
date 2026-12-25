@@ -37,7 +37,7 @@ ensureServices();
 ensureAdmin();
 
 const PORT = process.env.PORT || 4000;
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-byt-mig-i-produktion';
+const JWT_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET || 'dclean-dev-secret-change-me';
 const STRIPE_KEY = process.env.STRIPE_SECRET_KEY || '';
 let stripe = null;
 if (STRIPE_KEY) { try { stripe = require('stripe')(STRIPE_KEY); } catch (e) { console.warn('Stripe init fel: ', e.message); } }
@@ -987,9 +987,13 @@ function publicUser(u) {
     weekly_schedule: u.role === 'worker'? normalizeWeeklySchedule(u.weekly_schedule) : null,
   };
 }
+function bearerToken(req) {
+  const header = String(req.headers.authorization || '').trim();
+  const m = header.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : '';
+}
 function auth(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.replace('Bearer', '');
+  const token = bearerToken(req);
   try {
     const payload = jwt.verify(token, JWT_SECRET);
     const user = db.prepare('SELECT * FROM users WHERE id=? ').get(payload.id);
@@ -1800,7 +1804,7 @@ const workerSelect =`SELECT u.*,
 function favoriteIdsFor(req) {
   const header = req.headers.authorization || '';
   try {
-    const payload = jwt.verify(header.replace('Bearer', ''), JWT_SECRET);
+    const payload = jwt.verify(bearerToken(req), JWT_SECRET);
     return new Set(db.prepare('SELECT worker_id FROM favorites WHERE customer_id=? ').all(payload.id).map(r => r.worker_id));
   } catch { return new Set(); }
 }
