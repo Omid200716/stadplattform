@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS services (
   name TEXT NOT NULL,
   description TEXT DEFAULT '',
   price_per_hour INTEGER NOT NULL,
-  icon TEXT DEFAULT '🧹',
+  icon TEXT DEFAULT 'home',
   active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS bookings (

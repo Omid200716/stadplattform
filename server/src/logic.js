@@ -81,9 +81,9 @@ function suggestPrice(worker) {
 
   const rating = Number(worker.rating_avg) || 0;
   const count = Number(worker.rating_count) || 0;
-  if (count >= 5 && rating >= 4.8) { price += 30; factors.push({ label: `Topprankad (${rating.toFixed(1)}★, ${count} recensioner)`, effect: 30 }); }
-  else if (count >= 5 && rating >= 4.5) { price += 15; factors.push({ label: `Bra betyg (${rating.toFixed(1)}★)`, effect: 15 }); }
-  else if (count >= 5 && rating > 0 && rating < 4.0) { price -= 20; factors.push({ label: `Lägre betyg (${rating.toFixed(1)}★) – lägre pris ger fler bokningar`, effect: -20 }); }
+  if (count >= 5 && rating >= 4.8) { price += 30; factors.push({ label: `Topprankad (${rating.toFixed(1).replace('.', ',')} av 5, ${count} recensioner)`, effect: 30 }); }
+  else if (count >= 5 && rating >= 4.5) { price += 15; factors.push({ label: `Bra betyg (${rating.toFixed(1).replace('.', ',')} av 5)`, effect: 15 }); }
+  else if (count >= 5 && rating > 0 && rating < 4.0) { price -= 20; factors.push({ label: `Lägre betyg (${rating.toFixed(1).replace('.', ',')} av 5) – lägre pris ger fler bokningar`, effect: -20 }); }
   else if (count === 0) { price -= 15; factors.push({ label: 'Ny på plattformen – introduktionspris ger första bokningarna', effect: -15 }); }
 
   // Efterfrågan: många väntande bokningar i arbetarens postnummerområde höjer förslaget.
@@ -113,13 +113,13 @@ function effectiveRate(worker, service) {
 function badgesFor(w) {
   const badges = [];
   const lvl = workerLevel(w);
-  if (lvl.key !== 'bronze') badges.push(`${lvl.icon} ${lvl.name}-städare`);
-  if (w.rating_count >= 20 && w.rating_avg >= 4.8) badges.push('🏆 Topprankad');
-  else if (w.rating_count >= 5 && w.rating_avg >= 4.7) badges.push('⭐ Mycket omtyckt');
-  if ((w.completed_jobs || 0) >= 50) badges.push('💪 Erfaren proffs');
-  if (Number(w.experience_years) >= 5) badges.push('🎓 5+ års erfarenhet');
-  if (w.available) badges.push('🟢 Tillgänglig nu');
-  if (!w.rating_count) badges.push('🆕 Ny städare');
+  if (lvl.key !== 'bronze') badges.push({ key: 'level-' + lvl.key, label: `${lvl.name}-städare`, icon: 'award' });
+  if (w.rating_count >= 20 && w.rating_avg >= 4.8) badges.push({ key: 'top-rated', label: 'Topprankad', icon: 'trophy' });
+  else if (w.rating_count >= 5 && w.rating_avg >= 4.7) badges.push({ key: 'well-liked', label: 'Mycket omtyckt', icon: 'star' });
+  if ((w.completed_jobs || 0) >= 50) badges.push({ key: 'experienced-pro', label: 'Erfaren proffs', icon: 'briefcase' });
+  if (Number(w.experience_years) >= 5) badges.push({ key: 'experience-5', label: '5+ års erfarenhet', icon: 'graduation' });
+  if (w.available) badges.push({ key: 'available-now', label: 'Tillgänglig nu', icon: 'dot' });
+  if (!w.rating_count) badges.push({ key: 'new-worker', label: 'Ny städare', icon: 'sparkles' });
   return badges;
 }
 
@@ -127,9 +127,9 @@ function badgesFor(w) {
 // Nivån räknas från verkliga slutförda jobb + betyg/recensioner.
 // Guld visas först i katalogen; kraven för nästa nivå visas i profilen.
 const WORKER_LEVELS = [
-  { key: 'gold', name: 'Guld', icon: '🥇', rank: 3, minJobs: 50, minRating: 4.7, minReviews: 25 },
-  { key: 'silver', name: 'Silver', icon: '🥈', rank: 2, minJobs: 20, minRating: 4.5, minReviews: 10 },
-  { key: 'bronze', name: 'Brons', icon: '🥉', rank: 1, minJobs: 0, minRating: 0, minReviews: 0 },
+  { key: 'gold', name: 'Guld', icon: 'award', rank: 3, minJobs: 50, minRating: 4.7, minReviews: 25 },
+  { key: 'silver', name: 'Silver', icon: 'award', rank: 2, minJobs: 20, minRating: 4.5, minReviews: 10 },
+  { key: 'bronze', name: 'Brons', icon: 'award', rank: 1, minJobs: 0, minRating: 0, minReviews: 0 },
 ];
 function workerLevel(w) {
   const jobs = Number(w?.completed_jobs) || 0;
@@ -141,11 +141,11 @@ function workerLevel(w) {
   const next = WORKER_LEVELS.filter(l => l.rank === level.rank + 1)[0] || null;
   return {
     key: level.key, name: level.name, icon: level.icon, rank: level.rank,
-    label: `${level.icon} ${level.name}`,
+    label: level.name,
     completed_jobs: jobs, rating_avg: rating, rating_count: reviews,
     requirements: { min_jobs: level.minJobs, min_rating: level.minRating, min_reviews: level.minReviews },
     next_level: next ? {
-      key: next.key, name: next.name, icon: next.icon, label: `${next.icon} ${next.name}`,
+      key: next.key, name: next.name, icon: next.icon, label: next.name,
       min_jobs: next.minJobs, min_rating: next.minRating, min_reviews: next.minReviews,
       jobs_left: Math.max(0, next.minJobs - jobs),
       reviews_left: Math.max(0, next.minReviews - reviews),
@@ -153,7 +153,7 @@ function workerLevel(w) {
       text: [
         next.minJobs > jobs ? `${next.minJobs - jobs} jobb kvar` : null,
         next.minReviews > reviews ? `${next.minReviews - reviews} recensioner kvar` : null,
-        rating < next.minRating ? `betyg minst ${String(next.minRating).replace('.', ',')}★ (nu ${rating ? String(rating).replace('.', ',') : '–'}★)` : null,
+        rating < next.minRating ? `betyg minst ${String(next.minRating).replace('.', ',')} av 5 (nu ${rating ? String(rating).replace('.', ',') : '–'})` : null,
       ].filter(Boolean).join(' · ') || 'Kraven är uppfyllda',
     } : null,
   };

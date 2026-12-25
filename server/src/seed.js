@@ -37,12 +37,12 @@ function seed() {
   setSupplies.run('own', 79, 'Kommer med komplett eget material och utrustning för flyttstädning.', maja);
 
   const svc = db.prepare('INSERT INTO services(name,description,price_per_hour,icon) VALUES(?,?,?,?)');
-  const hem = svc.run('Hemstädning', 'Regelbunden städning av hemmet: kök, badrum, golv och dammtorkning.', 349, '🏠').lastInsertRowid;
-  svc.run('Storstädning', 'Grundlig genomgång av hela bostaden, inklusive ugn och kylskåp.', 449, '✨');
-  svc.run('Flyttstädning', 'Komplett flyttstädning med besiktningsgaranti.', 549, '📦');
-  svc.run('Fönsterputs', 'Putsning av fönster in- och utvändigt.', 399, '🪟');
-  svc.run('Kontorsstädning', 'Regelbunden städning av kontor och arbetsplatser, dagtid eller kvällstid.', 379, '🏢');
-  svc.run('Lokalstädning', 'Städning av butiker, lager och andra lokaler efter era öppettider.', 399, '🏬');
+  const hem = svc.run('Hemstädning', 'Regelbunden städning av hemmet: kök, badrum, golv och dammtorkning.', 349, 'home').lastInsertRowid;
+  svc.run('Storstädning', 'Grundlig genomgång av hela bostaden, inklusive ugn och kylskåp.', 449, 'sparkles');
+  svc.run('Flyttstädning', 'Komplett flyttstädning med besiktningsgaranti.', 549, 'briefcase');
+  svc.run('Fönsterputs', 'Putsning av fönster in- och utvändigt.', 399, 'image');
+  svc.run('Kontorsstädning', 'Regelbunden städning av kontor och arbetsplatser, dagtid eller kvällstid.', 379, 'building');
+  svc.run('Lokalstädning', 'Städning av butiker, lager och andra lokaler efter era öppettider.', 399, 'building');
 
   // Demo-adress + favorit för kunden
   db.prepare('INSERT INTO addresses(user_id,label,street,postal_code,city,is_default) VALUES(?,?,?,?,?,1)')
@@ -102,9 +102,9 @@ function ensureAdmin() {
 // Se till att bastjänsterna finns även i en äldre databas.
 function ensureServices() {
   const base = [
-    ['Hemstädning', 'Regelbunden städning av hemmet: kök, badrum, golv och dammtorkning.', 349, '🏠'],
-    ['Kontorsstädning', 'Regelbunden städning av kontor och arbetsplatser, dagtid eller kvällstid.', 379, '🏢'],
-    ['Lokalstädning', 'Städning av butiker, lager och andra lokaler efter era öppettider.', 399, '🏬'],
+    ['Hemstädning', 'Regelbunden städning av hemmet: kök, badrum, golv och dammtorkning.', 349, 'home'],
+    ['Kontorsstädning', 'Regelbunden städning av kontor och arbetsplatser, dagtid eller kvällstid.', 379, 'building'],
+    ['Lokalstädning', 'Städning av butiker, lager och andra lokaler efter era öppettider.', 399, 'building'],
   ];
   const ins = db.prepare('INSERT INTO services(name,description,price_per_hour,icon) VALUES(?,?,?,?)');
   base.forEach(([name, desc, price, icon]) => {
