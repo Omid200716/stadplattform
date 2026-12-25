@@ -4683,6 +4683,63 @@ app.get('/api/admin/planning', auth, requireRole('admin'), (req, res) => {
     })),
   });
 });
+// Admin Live-karta: exakt position endast admin och endast arbetare som
+// aktivt samtyckt till live-delning. Av/gammal visas separat utan nål
+// om koordinater saknas/raderats.
+app.get('/api/admin/workers/live', auth, requireRole('admin'), (req, res) => {
+  const workers = db.prepare(`SELECT * FROM users WHERE role='worker'
+      AND status='approved' AND COALESCE(id_card_status,'active')<>'blocked'
+      ORDER BY name`).all();
+  const rows = workers.map(w => {
+    const sharing = Boolean(w.live_sharing && w.live_lat != null && w.live_lng != null);
+    const fresh = sharing && liveFresh(w, 5);
+    const stale = sharing && !fresh;
+    const sos = db.prepare(`SELECT id, booking_id, note, created_at FROM sos_alerts
+      WHERE worker_id=? AND status='open' ORDER BY id DESC LIMIT 1`).get(w.id);
+    const booking = db.prepare(bookingSelect + `
+      WHERE b.worker_id=? AND b.status IN ('accepted','in_progress')
+      ORDER BY CASE WHEN b.status='in_progress' THEN 0 ELSE 1 END, b.date, b.time LIMIT 1`).get(w.id);
+    let state = !sharing ? 'off' : stale ? 'stale' : 'available';
+    if (sos) state = 'sos';
+    else if (booking?.live_phase === 'paused') state = 'paused';
+    else if (booking?.live_phase === 'on_the_way') state = 'on_the_way';
+    else if (booking?.status === 'in_progress' || booking?.live_phase === 'arrived') state = 'on_job';
+    else if (fresh && !w.available) state = 'unavailable';
+    const labels = { available:'Ledig', on_the_way:'På väg', on_job:'På uppdrag',
+      paused:'Paus', sos:'SOS', stale:'Gammal position', off:'Live-plats av',
+      unavailable:'Inte tillgänglig' };
+    return {
+      id:w.id, name:w.name, worker_code:w.worker_code || '',
+      photo_url:w.photo ? '/uploads/photos/' + w.photo : '',
+      available:Boolean(w.available), sharing, fresh, stale,
+      state, state_label:labels[state],
+      position:sharing ? { lat:w.live_lat, lng:w.live_lng } : null,
+      city:w.live_city || w.city || '', last_seen_at:w.live_location_at || '',
+      consent_at:w.live_consent_at || '',
+      sos:sos || null,
+      current_booking:booking ? {
+        id:booking.id, status:booking.status, live_phase:booking.live_phase || '',
+        date:booking.date, time:booking.time, hours:booking.hours,
+        service_name:booking.service_name || '', customer_name:booking.customer_name || '',
+        address:booking.address || '', postal_code:booking.postal_code || '', city:booking.city || '',
+      } : null,
+    };
+  });
+  res.json({
+    updated_at:new Date().toISOString(),
+    google_maps_enabled:Boolean(process.env.GOOGLE_MAPS_API_KEY),
+    counts:{
+      total:rows.length,
+      active:rows.filter(x=>x.fresh).length,
+      available:rows.filter(x=>x.state==='available').length,
+      on_job:rows.filter(x=>['on_the_way','on_job','paused','sos'].includes(x.state)).length,
+      stale:rows.filter(x=>x.stale).length,
+      off:rows.filter(x=>!x.sharing).length,
+      sos:rows.filter(x=>x.state==='sos').length,
+    },
+    workers:rows,
+  });
+});
 app.post('/api/admin/bookings/:id/assign', auth, requireRole('admin'), (req, res) => {
   const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
   if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
