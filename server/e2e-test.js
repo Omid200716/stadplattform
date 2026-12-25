@@ -87,15 +87,15 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req(`/api/admin/payouts/${b1.id}/pay`,{m:'POST',t:admin,b:{}});
  ok('no single payout before payday 27th',payDate>new Date().toISOString().slice(0,10)
    ?r.s===409&&r.j.code==='PAYROLL_NOT_DUE'&&r.j.pay_date===payDate:r.s===200,JSON.stringify(r.j).slice(0,200));
- r=await req('/api/worker/payroll?tax_pct=30',{t:work.token});
+ r=await req('/api/worker/payroll?tax_pct=32',{t:work.token});
  ok('worker payroll summary next payday',r.s===200&&r.j.next_payday&&r.j.cutoff_day===20&&
    r.j.current_totals&&r.j.next_totals&&Array.isArray(r.j.payslips),JSON.stringify(r.j).slice(0,300));
- r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=30`,{t:work.token});
+ r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=32`,{t:work.token});
  const slip1=r.j.payslip, se1=slip1?.entries?.find(e=>e.booking_id===b1.id);
  ok('payslip entry + sums',r.s===200&&!!se1&&slip1.totals.sums_match&&
    slip1.totals.worker_total_gross>=se1.breakdown.worker_total_gross&&
    se1.breakdown.tip_amount===50&&se1.pay_date===payDate,JSON.stringify(slip1?.totals));
- ok('payslip tax estimate not deducted',slip1.tax_is_estimate===true&&slip1.tax_deducted===false&&
+ ok('payslip tax 32 deducted',slip1.estimated_tax_pct===32&&slip1.tax_is_estimate===false&&slip1.tax_deducted===true&&
    slip1.totals.estimated_net===slip1.totals.worker_total_gross-slip1.totals.estimated_tax);
  r=await req(`/api/admin/payroll?period=${payPeriod}`,{t:admin});
  const adminWorker=r.j.workers?.find(w=>w.worker_id===work.user.id);
@@ -110,7 +110,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    b:{simulate_now:payDate+'T12:00:00.000Z'}});
  ok('payroll process due on payday',r.s===200&&r.j.paid_total>=se1.breakdown.worker_total_gross&&
    r.j.paid.some(p=>p.worker_id===work.user.id&&p.period===payPeriod),JSON.stringify(r.j).slice(0,300));
- r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=30`,{t:work.token});
+ r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=32`,{t:work.token});
  ok('payslip paid after payroll run',r.j.payslip.status==='paid'&&
    r.j.payslip.entries.find(e=>e.booking_id===b1.id)?.status==='paid',JSON.stringify(r.j.payslip).slice(0,240));
  r=await req(`/api/worker/schedule?view=day&date=${future}`,{t:work.token});
@@ -131,7 +131,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    payNotifs.some(n=>/Lön utbetald/.test(n.title||'')),JSON.stringify(payNotifs.slice(0,4)).slice(0,300));
  r=await req('/api/admin/scheduling',{t:admin});
  ok('payslip ready email queued',r.j.email_outbox?.some(m=>m.kind==='payslip_ready'&&
-   /serviceavgift/i.test(m.body)&&/beräknad skatt/i.test(m.body)),
+   /serviceavgift/i.test(m.body)&&/skatt \(32 %\)/i.test(m.body)),
    JSON.stringify((r.j.email_outbox||[]).filter(m=>m.kind==='payslip_ready')).slice(0,300));
 
  // Visibility ranking + income breakdown
@@ -148,18 +148,18 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
   ['rating','reviews','completed','reliability','response','level','distance','availability','new_worker']
   .every(k=>vis.factors.some(f=>f.key===k)),JSON.stringify(vis).slice(0,240));
  ok('new worker boost present',vis.factors.find(f=>f.key==='new_worker').points>0);
- r=await req('/api/worker/income?tax_pct=30',{t:work.token});
+ r=await req('/api/worker/income?tax_pct=32',{t:work.token});
  const inc=r.j, h1=inc.history?.find(h=>h.id===b1.id), bd=h1?.breakdown;
  ok('income breakdown sums',!!bd&&bd.sums_match&&bd.work_price+bd.material_amount===bd.customer_paid&&
   bd.service_fee+bd.worker_gross+bd.refund_amount===bd.customer_paid,JSON.stringify(bd));
  ok('income worker gross/tax/net clear',bd.worker_total_gross===bd.worker_gross+bd.tip_amount&&
-  bd.estimated_tax===Math.round(bd.worker_total_gross*0.3)&&bd.estimated_net===bd.worker_total_gross-bd.estimated_tax&&
-  bd.tax_is_estimate&&bd.tax_deducted===false,JSON.stringify(bd));
+  bd.estimated_tax===Math.round(bd.worker_total_gross*0.32)&&bd.estimated_net===bd.worker_total_gross-bd.estimated_tax&&
+  bd.tax_is_estimate===false&&bd.tax_deducted===true,JSON.stringify(bd));
  ok('income totals/monthly',inc.total_paid_out>=bd.worker_total_gross&&inc.monthly_summary?.length>0&&
   inc.monthly_summary.reduce((a,m)=>a+m.worker_total_gross,0)===inc.history.reduce((a,h)=>a+h.breakdown.worker_total_gross,0)&&
-  inc.estimated_tax_pct===30&&inc.visibility?.score>0,JSON.stringify(inc.monthly_summary).slice(0,240));
+  inc.estimated_tax_pct===32&&inc.visibility?.score>0,JSON.stringify(inc.monthly_summary).slice(0,240));
  r=await req('/api/worker/income?tax_pct=25',{t:work.token});
- ok('tax pct configurable',r.j.estimated_tax_pct===25&&r.j.history.find(h=>h.id===b1.id).breakdown.estimated_tax_pct===25);
+ ok('tax fixed 32 despite query',r.j.estimated_tax_pct===32&&r.j.history.find(h=>h.id===b1.id).breakdown.estimated_tax_pct===32);
  r=await req(`/api/admin/users/${work.user.id}/detail`,{t:admin});
  ok('admin visibility explained',r.s===200&&r.j.visibility?.factors?.length>=9&&r.j.earnings?.monthly_summary?.length>0);
  const b2=await book(future2); await runJob(b2);
@@ -262,7 +262,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    bookedSummary.month.estimated_fee_upcoming>=bookedSummary.day.estimated_fee_upcoming&&
    bookedSummary.day.fee_in_balance_only_when_completed_released===true,
    JSON.stringify(bookedSummary));
- r=await req('/api/worker/income?tax_pct=30',{t:work.token});
+ r=await req('/api/worker/income?tax_pct=32',{t:work.token});
  ok('saldo booked hours summary day/week/month',r.s===200&&
    ['day','week','month'].every(k=>r.j.booked_hours_summary?.[k]&&
      typeof r.j.booked_hours_summary[k].booked_hours==='number'&&
@@ -414,7 +414,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('reminders processed',r.s===200&&r.j.reminders>=1,JSON.stringify(r.j));
  r=await req('/api/admin/scheduling',{t:admin});
  ok('30m reminder email with pay/travel',r.j.email_outbox.some(m=>m.booking_id===sickB.id&&
-   m.kind==='job_reminder_30m'&&/serviceavgift/i.test(m.body)&&/beräknad skatt/i.test(m.body)&&
+   m.kind==='job_reminder_30m'&&/serviceavgift/i.test(m.body)&&/skatt \(32 %\)/i.test(m.body)&&
    m.body.includes('Testgatan 1')),JSON.stringify(r.j.email_outbox.filter(m=>m.booking_id===sickB.id)).slice(0,400));
  notifs=(await req('/api/notifications',{t:work2.token})).j;
  const wn=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
