@@ -31,7 +31,7 @@ const { emailProvider, emailTestMode, emailCodeTtlSeconds, emailMaxAttempts,
   emailResendCooldownSeconds, passwordResetCodeTtlSeconds,
   passwordResetMaxAttempts, passwordResetResendCooldownSeconds,
   normalizeEmail, isValidEmail, maskEmail, generateEmailCode, hashEmailCode,
-  emailCodeMatches, sendEmailCode, hashPasswordResetCode,
+  emailCodeMatches, sendEmailCode, sendEmailMessage, hashPasswordResetCode,
   passwordResetCodeMatches, sendPasswordResetCode } = require('./email');
 const { registerChatRoutes, chatState, voiceProvider, voiceTestMode, voiceConfig } = require('./chat');
 
@@ -345,7 +345,7 @@ function cancelForNoAccess(booking, actor) {
 }
 
 const CONFIRM_WINDOW_MS = 48 * 3600 * 1000;
-function sqlTime(date) { return date.toISOString().slice(0, 19).replace('T', ''); }
+function sqlTime(date) { return date.toISOString().slice(0, 19).replace('T', ' '); }
 // Släpp betalningar automatiskt när 48h reklamationsfönster gått utan
 // reklamation. Ingen kundbekräftelse krävs någonsin.
 //`now`kan simuleras i test (se admin-endpointen nedan).
@@ -398,12 +398,12 @@ function isValidTimeStr(v) {
 }
 function timeToMinutes(v) {
   if (!isValidTimeStr(v)) return null;
-  const [h, m] = v.split(': ').map(Number);
+  const [h, m] = v.split(':').map(Number);
   return h * 60 + m;
 }
 function minutesToTime(mins) {
   const m = Math.max(0, Math.min(24 * 60, Math.round(mins)));
-  return String(Math.floor(m / 60)).padStart(2, '0') +': '+ String(m % 60).padStart(2, '0');
+  return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 }
 function defaultWeeklySchedule() {
   const out = {};
@@ -481,27 +481,227 @@ function workerBookingsOn(workerId, date, { includeRequested = false } = {}) {
   const statuses = includeRequested
     ? "status IN ('accepted', 'in_progress') OR (status= 'pending'AND requested_worker_id=?)"
     : "status IN ('accepted', 'in_progress')";
-  const sql =`SELECT id, date, time, hours, status, service_id, customer_id, worker_id, requested_worker_id
+  const sql =`SELECT id, date, time, hours, status, service_id, customer_id, worker_id, requested_worker_id, address, postal_code, city, lat, lng
     FROM bookings WHERE date=? AND ((worker_id=? AND status IN ('accepted', 'in_progress'))
       ${includeRequested ? "OR (status= 'pending'AND requested_worker_id=?)" : ''})
     ORDER BY time, id`;
   const args = includeRequested ? [date, workerId, workerId] : [date, workerId];
   return db.prepare(sql).all(...args);
 }
-function slotOverlapsBooking(workerId, date, time, hours, excludeBookingId = null) {
+
+// ---------- Schemaläggning: restid mellan adresser ----------
+// Arbetaren kan fylla dagen/veckan. Endast verkligt överlapp är omöjligt
+// och blockeras alltid. Mellan uppdrag beräknas avstånd/restid från
+// föregående adress (eller hem/färsk liveposition) och till nästa adress.
+// Är luckan mindre än uppskattad restid + säkerhetsbuffert (standard
+// 30 min) är övergången "tight": arbetaren måste uttryckligen svara
+// "Jag hinner – acceptera" vid accept, annars går erbjudandet vidare till
+// närmare/ledigare arbetare. Exakt adress visas för granskade arbetare.
+function schedulingConfig() {
+  const num = (env, setting, fallback, min, max) => {
+    const raw = process.env[env] !== undefined ? process.env[env] : getSetting(setting, fallback);
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+  };
+  return {
+    travel_buffer_minutes: Math.round(num('TRAVEL_BUFFER_MINUTES', 'travel_buffer_minutes', 30, 0, 240)),
+    quick_offer_radius_km: num('QUICK_OFFER_RADIUS_KM', 'quick_offer_radius_km', 25, 1, 200),
+    quick_offer_ttl_minutes: Math.round(num('QUICK_OFFER_TTL_MINUTES', 'quick_offer_ttl_minutes', 120, 5, 10080)),
+    skip_free_hours: 24,
+    skip_admin_only_hours: 2,
+    late_skip_penalty_points: 5,
+  };
+}
+function bookingMinutes(b) {
+  const start = timeToMinutes(b.time);
+  if (start === null) return null;
+  return { start, end: start + Math.round((Number(b.hours) || 0) * 60) };
+}
+function exactAddressText(x = {}) {
+  return [x.address, x.postal_code, x.city].filter(Boolean).join(', ');
+}
+function locationOf(x = {}) {
+  if (x.lat != null && x.lng != null && Number.isFinite(Number(x.lat)) && Number.isFinite(Number(x.lng)))
+    return { lat: Number(x.lat), lng: Number(x.lng), postal_code: x.postal_code || '',
+      source: x.location_source || x.source || 'saved' };
+  const geo = fallbackGeocode({ address: x.address || '', postal_code: x.postal_code || '',
+    city: x.city || '' });
+  return geo ? { ...geo, postal_code: x.postal_code || '' }
+    : { lat: null, lng: null, postal_code: x.postal_code || '', source: '' };
+}
+function dateDiffDays(a, b) {
+  return Math.round((Date.parse(a + 'T12:00:00Z') - Date.parse(b + 'T12:00:00Z')) / 86400000);
+}
+function travelLeg({ kind, from, to, gapMinutes = null, buffer, fromLabel, toLabel }) {
+  const dist = distanceBetween(locationOf(from), locationOf(to));
+  const estimate = travelEstimate(dist.km);
+  const travelMinutes = estimate?.minutes ?? null;
+  const required = travelMinutes === null ? null : travelMinutes + buffer;
+  const slack = gapMinutes === null || required === null ? null : gapMinutes - required;
+  const tight = gapMinutes !== null && (required === null
+    ? gapMinutes < buffer : gapMinutes < required);
+  return {
+    kind, from_label: fromLabel, to_label: toLabel,
+    from_address: exactAddressText(from), to_address: exactAddressText(to),
+    gap_minutes: gapMinutes, distance_km: dist.km, distance_source: dist.source,
+    road_km: estimate?.road_km ?? null, travel_minutes: travelMinutes,
+    buffer_minutes: buffer, required_minutes: required, slack_minutes: slack,
+    tight, unknown: travelMinutes === null,
+  };
+}
+// Full reseplan för ett tänkt uppdrag hos en arbetare.
+function travelAssessment(worker, date, time, hours, excludeBookingId = null, candidate = {}) {
+  const buffer = schedulingConfig().travel_buffer_minutes;
+  const start = timeToMinutes(time);
+  const duration = Math.round((Number(hours) || 0) * 60);
+  const end = start === null ? null : start + duration;
+  const target = { address: candidate.address || '', postal_code: candidate.postal_code || '',
+    city: candidate.city || '', lat: candidate.lat ?? null, lng: candidate.lng ?? null,
+    location_source: candidate.location_source || '' };
+  if (!worker || start === null || !isValidDateStr(date))
+    return { status: 'unknown', tight: false, requires_confirmation: false,
+      buffer_minutes: buffer, legs: [], priority_score: 0,
+      question: '', label: 'Restiden kunde inte beräknas.' };
+  const rows = db.prepare(`SELECT id, date, time, hours, status, address, postal_code, city, lat, lng
+      FROM bookings WHERE worker_id=? AND status IN ('accepted','in_progress')
+      AND date BETWEEN ? AND ? ORDER BY date, time, id`)
+    .all(worker.id, addDays(date, -1), addDays(date, 1))
+    .filter(b => !excludeBookingId || Number(b.id) !== Number(excludeBookingId))
+    .map(b => {
+      const bm = bookingMinutes(b);
+      const offset = dateDiffDays(b.date, date) * 1440;
+      return bm ? { ...b, abs_start: offset + bm.start, abs_end: offset + bm.end } : null;
+    }).filter(Boolean);
+  const overlap = rows.find(b => start < b.abs_end && b.abs_start < end) || null;
+  const prev = rows.filter(b => b.abs_end <= start)
+    .sort((a, b) => b.abs_end - a.abs_end)[0] || null;
+  const next = rows.filter(b => b.abs_start >= end)
+    .sort((a, b) => a.abs_start - b.abs_start)[0] || null;
+  const legs = [];
+  if (prev) {
+    legs.push({ ...travelLeg({ kind: 'previous_job', from: prev, to: target,
+        gapMinutes: start - prev.abs_end, buffer,
+        fromLabel: `Föregående uppdrag kl ${prev.time}`, toLabel: 'Detta uppdrag' }),
+      booking_id: prev.id, date: prev.date, time: prev.time,
+      end_time: minutesToTime(((prev.abs_end % 1440) + 1440) % 1440) });
+  } else {
+    const pos = workerPosition(worker);
+    const home = { address: worker.address || '', postal_code: worker.postal_code || '',
+      city: worker.city || '', lat: pos.lat, lng: pos.lng, location_source: pos.source };
+    const leg = travelLeg({ kind: pos.source === 'live' ? 'live_position' : 'home',
+      from: home, to: target, gapMinutes: null, buffer,
+      fromLabel: pos.source === 'live' ? 'Din liveposition' : 'Hemifrån',
+      toLabel: 'Detta uppdrag' });
+    // Samma dag: om tiden fram till start är mindre än restid+buffert
+    // måste arbetaren bekräfta att hen hinner fram.
+    if (date === todayStr()) {
+      const now = new Date();
+      const untilStart = start - (now.getHours() * 60 + now.getMinutes());
+      leg.gap_minutes = untilStart;
+      leg.slack_minutes = leg.required_minutes === null ? null : untilStart - leg.required_minutes;
+      leg.tight = leg.required_minutes === null ? untilStart < buffer : untilStart < leg.required_minutes;
+    }
+    leg.leave_by_time = leg.required_minutes === null ? ''
+      : minutesToTime(start - leg.required_minutes);
+    legs.push(leg);
+  }
+  if (next) {
+    legs.push({ ...travelLeg({ kind: 'next_job', from: target, to: next,
+        gapMinutes: next.abs_start - end, buffer,
+        fromLabel: 'Detta uppdrag', toLabel: `Nästa uppdrag kl ${next.time}` }),
+      booking_id: next.id, date: next.date, time: next.time,
+      end_time: minutesToTime(((next.abs_end % 1440) + 1440) % 1440) });
+  } else {
+    const home = { address: worker.address || '', postal_code: worker.postal_code || '',
+      city: worker.city || '', lat: worker.lat ?? null, lng: worker.lng ?? null };
+    legs.push(travelLeg({ kind: 'home_after', from: target, to: home,
+      gapMinutes: null, buffer, fromLabel: 'Detta uppdrag', toLabel: 'Hem' }));
+  }
+  const tightLegs = legs.filter(l => l.tight);
+  const totalTravel = legs.reduce((sum, l) => sum + (l.travel_minutes || 0), 0);
+  const totalDistance = legs.reduce((sum, l) => sum + (l.distance_km || 0), 0);
+  const freeAround = !prev && !next;
+  // Prioritet: ledig runt uppdraget och kort resa först, tight sist.
+  const priority = Math.max(0, Math.round(100
+    - tightLegs.length * 35
+    - Math.min(35, totalTravel * 0.5)
+    - Math.min(20, totalDistance)
+    + (freeAround ? 15 : 0)
+    - (overlap ? 100 : 0)));
+  const worst = tightLegs.sort((a, b) => (a.slack_minutes ?? -999) - (b.slack_minutes ?? -999))[0];
+  const question = worst
+    ? `Restidskort: ${worst.from_address || worst.from_label} → ${worst.to_address || worst.to_label}: ` +
+      `ca ${worst.distance_km ?? '?'} km, uppskattad restid ${worst.travel_minutes ?? '?'} min + ${buffer} min buffert, ` +
+      `ledig lucka ${worst.gap_minutes} min. Tryck "Jag hinner – acceptera" eller "För tight – skicka vidare".`
+    : '';
+  return {
+    status: overlap ? 'overlap' : tightLegs.length ? 'tight' : 'comfortable',
+    card_status: overlap ? 'red' : tightLegs.length ? 'yellow' : 'green',
+    accept_label: 'Jag hinner – acceptera',
+    decline_label: 'För tight – skicka vidare',
+    tight: tightLegs.length > 0,
+    requires_confirmation: !overlap && tightLegs.length > 0,
+    buffer_minutes: buffer, legs,
+    previous_booking_id: prev?.id || null, next_booking_id: next?.id || null,
+    free_around: freeAround, total_travel_minutes: totalTravel,
+    total_distance_km: Math.round(totalDistance * 10) / 10,
+    priority_score: priority, question,
+    label: overlap ? 'Uppdraget överlappar ett annat uppdrag.'
+      : tightLegs.length ? question
+      : `Restiden räcker: ca ${totalTravel} min resa totalt inklusive ${buffer} min buffert per övergång.`,
+  };
+}
+// Endast verkligt överlapp är en hård konflikt. Tight restid hanteras
+// med arbetarens uttryckliga bekräftelse, inte med blockering.
+function slotConflict(workerId, date, time, hours, excludeBookingId = null) {
   const start = timeToMinutes(time);
   if (start === null) return null;
   const end = start + Math.round((Number(hours) || 0) * 60);
-  return workerBookingsOn(workerId, date).find(b => {
-    if (excludeBookingId && Number(b.id) === Number(excludeBookingId)) return false;
-    const bs = timeToMinutes(b.time);
-    if (bs === null) return false;
-    const be = bs + Math.round((Number(b.hours) || 0) * 60);
-    return start < be && bs < end;
-  }) || null;
+  for (const b of workerBookingsOn(workerId, date)) {
+    if (excludeBookingId && Number(b.id) === Number(excludeBookingId)) continue;
+    const bm = bookingMinutes(b);
+    if (bm && start < bm.end && bm.start < end)
+      return { booking: b, kind: 'overlap', ...bm };
+  }
+  return null;
+}
+// Nästa bekväma starttid samma dag (restid + buffert ryms), för feltext
+// och planering. Tight tider kan fortfarande accepteras med bekräftelse.
+function nextAvailableSlot(worker, date, time, hours, excludeBookingId = null, candidate = {}) {
+  const win = workerDayWindow(worker, date);
+  if (!win.enabled) return null;
+  const winStart = timeToMinutes(win.start), winEnd = timeToMinutes(win.end);
+  const duration = Math.round((Number(hours) || 0) * 60);
+  const buffer = schedulingConfig().travel_buffer_minutes;
+  const requested = timeToMinutes(time);
+  const candidates = new Set([winStart]);
+  if (requested !== null) candidates.add(requested);
+  workerBookingsOn(worker.id, date).forEach(b => {
+    if (excludeBookingId && Number(b.id) === Number(excludeBookingId)) return;
+    const bm = bookingMinutes(b);
+    if (!bm) return;
+    const leg = travelLeg({ kind: 'previous_job', from: b, to: candidate,
+      gapMinutes: null, buffer, fromLabel: '', toLabel: '' });
+    candidates.add(bm.end + (leg.required_minutes ?? buffer));
+  });
+  const sorted = [...candidates].filter(c => c !== null && c >= winStart).sort((a, b) => a - b);
+  for (const cand of sorted) {
+    if (requested !== null && cand < requested) continue;
+    if (cand + duration > winEnd) continue;
+    if (slotConflict(worker.id, date, minutesToTime(cand), hours, excludeBookingId)) continue;
+    const plan = travelAssessment(worker, date, minutesToTime(cand), hours,
+      excludeBookingId, candidate);
+    if (!plan.tight)
+      return { date, time: minutesToTime(cand), end_time: minutesToTime(cand + duration) };
+  }
+  return null;
+}
+function slotOverlapsBooking(workerId, date, time, hours, excludeBookingId = null) {
+  const conflict = slotConflict(workerId, date, time, hours, excludeBookingId);
+  return conflict ? conflict.booking : null;
 }
 // Kan arbetaren ta ett uppdrag exakt då? Returnerar skäl + fönster.
-function workerAvailabilityForSlot(worker, date, time, hours, excludeBookingId = null) {
+function workerAvailabilityForSlot(worker, date, time, hours, excludeBookingId = null, candidate = {}) {
   const base = { date, time, hours: Number(hours) || 0, available: false, reason: '', label: ''};
   if (!worker || worker.role !== 'worker')
     return { ...base, reason: 'not_worker', label: 'Ingen städare vald'};
@@ -524,12 +724,32 @@ function workerAvailabilityForSlot(worker, date, time, hours, excludeBookingId =
   if (start < timeToMinutes(win.start) || end > timeToMinutes(win.end))
     return { ...out, reason: 'outside_schedule',
       label: `${worker.name} jobbar ${win.start}-${win.end} den dagen – välj en tid inom arbetstiden`};
-  const overlap = slotOverlapsBooking(worker.id, date, time, hours, excludeBookingId);
-  if (overlap)
-    return { ...out, reason: 'booked_overlap', conflicting_booking_id: overlap.id,
-      label: `${worker.name} är redan bokad ${date} kl ${overlap.time} (${overlap.hours} tim)`};
-  return { ...out, available: true, reason: 'available',
-    label: `${worker.name} är ledig ${date} kl ${time}`};
+  const conflict = slotConflict(worker.id, date, time, hours, excludeBookingId);
+  const travelPlan = travelAssessment(worker, date, time, hours, excludeBookingId, candidate);
+  if (conflict) {
+    const next = nextAvailableSlot(worker, date, time, hours, excludeBookingId, candidate);
+    const nextText = next ? ` Nästa bekväma start den dagen är kl ${next.time}.`
+      : ' Det finns ingen bekväm ledig tid kvar den dagen för ett så långt uppdrag.';
+    return { ...out,
+      reason: 'booked_overlap',
+      conflicting_booking_id: conflict.booking.id,
+      conflicting_time: conflict.booking.time,
+      conflicting_end_time: minutesToTime(conflict.end),
+      travel_buffer_minutes: schedulingConfig().travel_buffer_minutes,
+      travel_plan: travelPlan, requires_travel_confirmation: false,
+      next_available: next,
+      label: `${worker.name} är redan bokad ${date} kl ${conflict.booking.time}-${minutesToTime(conflict.end)} (${conflict.booking.hours} tim). Överlapp går aldrig.${nextText}` };
+  }
+  return { ...out, available: true,
+    reason: travelPlan.tight ? 'available_tight' : 'available',
+    travel_buffer_minutes: schedulingConfig().travel_buffer_minutes,
+    travel_plan: travelPlan,
+    requires_travel_confirmation: travelPlan.requires_confirmation,
+    priority_score: travelPlan.priority_score,
+    end_time: minutesToTime(end),
+    label: travelPlan.tight
+      ? `${worker.name} kan ta uppdraget ${date} kl ${time} om hen bekräftar: ${travelPlan.question}`
+      : `${worker.name} är ledig ${date} kl ${time}`};
 }
 // Ledig någon gång under dagen (för katalogfilter på datum)?
 function workerAvailableOnDate(worker, date) {
@@ -542,7 +762,7 @@ function workerAvailableOnDate(worker, date) {
     .filter(([a, b]) => a !== null && b > a).sort((a, b) => a[0] - b[0]);
   let cursor = winStart;
   for (const [a, b] of booked) {
-    if (a - cursor >= 60) return true; // minst en ledig timme
+    if (a - cursor >= 60) return true; // minst en ledig timme; restid bedöms per adress
     cursor = Math.max(cursor, b);
   }
   return winEnd - cursor >= 60;
@@ -567,6 +787,9 @@ function workerCalendarPayload(worker, from, to, { includeRequested = false } = 
     const bookings = workerBookingsOn(worker.id, date, { includeRequested }).map(b => ({
       id: b.id, date: b.date, time: b.time, hours: Number(b.hours) || 0, status: b.status,
       end_time: minutesToTime((timeToMinutes(b.time) || 0) + Math.round((Number(b.hours) || 0) * 60)),
+      buffer_end_time: minutesToTime((timeToMinutes(b.time) || 0)
+        + Math.round((Number(b.hours) || 0) * 60) + schedulingConfig().travel_buffer_minutes),
+      travel_buffer_minutes: schedulingConfig().travel_buffer_minutes,
     }));
     const accepted = bookings.filter(b => ['accepted', 'in_progress'].includes(b.status));
     const past = date < todayStr();
@@ -606,11 +829,11 @@ function workerCalendarSummary(worker) {
     blocked_days_next_30: cal.days.slice(0, 30).filter(d => d.status === 'blocked').length,
   };
 }
-function recurringConflicts(worker, startDate, intervalWeeks, time, hours, count = 6) {
+function recurringConflicts(worker, startDate, intervalWeeks, time, hours, count = 6, candidate = {}) {
   const conflicts = [];
   let date = startDate;
   for (let i = 0; i < count; i++) {
-    const check = workerAvailabilityForSlot(worker, date, time, hours);
+    const check = workerAvailabilityForSlot(worker, date, time, hours, null, candidate);
     if (!check.available) conflicts.push({ date, reason: check.reason, label: check.label });
     date = addDays(date, intervalWeeks * 7);
   }
@@ -643,7 +866,7 @@ function recurringOccurrences(series, count = 6) {
   return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(0, count)
     .map(o => {
       if (!worker || o.generated) return { ...o, calendar_status: o.generated ? 'booked': 'unknown'};
-      const check = workerAvailabilityForSlot(worker, o.date, series.time, series.hours);
+      const check = workerAvailabilityForSlot(worker, o.date, series.time, series.hours, null, series);
       return { ...o, calendar_status: check.available ? 'available': check.reason,
         calendar_label: check.label };
     });
@@ -680,7 +903,7 @@ function generateRecurringBooking(series, date) {
   const service = db.prepare('SELECT * FROM services WHERE id=? ').get(series.service_id);
   const customer = db.prepare('SELECT * FROM users WHERE id=? ').get(series.customer_id);
   if (!worker || !service || !customer) return null;
-  const calendarCheck = workerAvailabilityForSlot(worker, date, series.time, series.hours);
+  const calendarCheck = workerAvailabilityForSlot(worker, date, series.time, series.hours, null, series);
   if (!calendarCheck.available) return null;
   const rate = effectiveRate(worker, service);
   const suppliesChoice = normalizeSuppliesChoice(series.supplies_choice);
@@ -735,7 +958,7 @@ function processRecurringAndReminders(now = new Date()) {
       if (series.next_date >= todayStr(now)) {
         const worker = db.prepare('SELECT * FROM users WHERE id=? ').get(series.worker_id);
         const check = worker
-          ? workerAvailabilityForSlot(worker, series.next_date, series.time, series.hours) : null;
+          ? workerAvailabilityForSlot(worker, series.next_date, series.time, series.hours, null, series) : null;
         if (check && !check.available) {
           notify(series.customer_id, 'Återkommande tillfälle kunde inte bokas',
 `${series.next_date} kl ${series.time} hoppades över: ${check.label}. Välj en annan tid eller städare i appen.`);
@@ -765,12 +988,13 @@ function processRecurringAndReminders(now = new Date()) {
     const kinds = [];
     if (hoursUntil <= 24) kinds.push('24h');
     if (hoursUntil <= 2) kinds.push('2h');
+    if (hoursUntil <= 0.5) kinds.push('30m');
     if (!kinds.length) return;
     const sup = suppliesPayload(b);
     const checklistText = sup.checklist.map(i => `${i.done ? '✓' : '•'} ${i.label}`).join('; ');
     const addressText = [b.address, b.postal_code, b.city].filter(Boolean).join(', ');
     kinds.forEach(kind => {
-      const when = kind === '2h' ? 'om ca 2 timmar' : 'imorgon';
+      const when = kind === '30m' ? 'om ca 30 minuter' : kind === '2h' ? 'om ca 2 timmar' : 'imorgon';
       const send = (recipientId, title, body) => {
         if (!recipientId) return;
         const info = db.prepare(`INSERT OR IGNORE INTO booking_reminders(booking_id,recipient_id,kind)
@@ -792,11 +1016,39 @@ function processRecurringAndReminders(now = new Date()) {
           ? 'Ställ fram medel, trasor/mopp och fungerande dammsugare enligt checklistan.'
           : 'Städaren tar med eget material – plocka undan och se till att hen kommer in.'));
       const workerId = b.worker_id || b.requested_worker_id;
-      if (workerId) send(workerId, `Påminnelse: uppdrag ${when}`,
-        `${b.service_name} ${b.date} kl ${b.time} (${b.hours} tim) hos ${b.customer_name}, ${addressText}. ` +
-        `Material: ${sup.label}${sup.fee ? ` (materialtillägg ${sup.fee} kr ingår oavkortat)` : ''}. ` +
-        `Kundens checklista ${sup.checklist_done_count}/${sup.checklist_total}. ` +
-        'Dclean levererar inget material – ta med det som överenskommits. Använd "Hitta adressen / Navigera" i uppdraget.');
+      if (workerId) {
+        const workerRow = db.prepare('SELECT * FROM users WHERE id=?').get(workerId);
+        const plan = workerRow ? travelAssessment(workerRow, b.date, b.time, b.hours, b.id, b) : null;
+        const bd = offerPayBreakdown(b);
+        const travelText = plan ? ` Restid ca ${plan.total_travel_minutes} min totalt` +
+          (plan.legs?.[0]?.leave_by_time ? `, åk senast ${plan.legs[0].leave_by_time}` : '') + '.' : '';
+        const body = `${b.service_name} ${b.date} kl ${b.time} (${b.hours} tim) hos ${b.customer_name}, ${addressText}.` +
+          travelText +
+          ` Du får ${bd.worker_total_gross} kr före skatt (kunden betalar ${bd.customer_paid} kr, ` +
+          `serviceavgift -${bd.service_fee} kr, beräknad skatt -${bd.estimated_tax} kr, ` +
+          `beräknat kvar ${bd.estimated_net} kr). Material: ${sup.label}` +
+          `${sup.fee ? ` (materialtillägg ${sup.fee} kr ingår oavkortat)` : ''}. ` +
+          `Kundens checklista ${sup.checklist_done_count}/${sup.checklist_total}. ` +
+          'Använd "Öppna i Google Maps" eller "Karta i Dclean" i uppdraget.';
+        const before = reminders;
+        send(workerId, `Påminnelse: uppdrag ${when}`, body);
+        // E-post till accepterad arbetare (samma viktiga info), en gång per kind.
+        if (reminders > before && b.worker_id && workerRow && isValidEmail(workerRow.email)) {
+          const subject = `Påminnelse: uppdrag ${when} – ${addressText}`;
+          const info = db.prepare(`INSERT INTO email_outbox(user_id,booking_id,kind,to_email,subject,body,status)
+            VALUES(?,?,?, ?,?,?, 'queued')`)
+            .run(workerId, b.id, 'job_reminder_' + kind, workerRow.email, subject,
+              `Hej ${workerRow.name}!\n\n${body}\n\nÖppna Dclean-appen för uppdraget steg för steg.\n\n/Dclean`);
+          // Skicka direkt om möjligt; annars ligger den i kön (testläge loggas).
+          sendEmailMessage({ to: workerRow.email, subject,
+            text: `Hej ${workerRow.name}!\n\n${body}\n\nÖppna Dclean-appen för uppdraget steg för steg.\n\n/Dclean` })
+            .then(sent => db.prepare(`UPDATE email_outbox SET status=?, provider=?, attempts=attempts+1,
+                sent_at=datetime('now') WHERE id=?`)
+              .run(sent.test_mode ? 'test' : 'sent', sent.provider, info.lastInsertRowid))
+            .catch(e => db.prepare(`UPDATE email_outbox SET status='failed', error=?, attempts=attempts+1
+                WHERE id=?`).run(String(e.message || e).slice(0, 300), info.lastInsertRowid));
+        }
+      }
     });
     if (kinds.includes('24h') && !b.reminder_sent_at)
       db.prepare("UPDATE bookings SET reminder_sent_at=datetime('now') WHERE id=?").run(b.id);
@@ -972,9 +1224,10 @@ function estimateEtaMinutes(fromLat, fromLng, booking, provided) {
   return null;
 }
 
-// Kontaktuppgifter visas först när bokningen är bekräftad (accepterad)
-// och betald (pengarna hålls av plattformen). Före det: ingen exakt
-// adress/anteckning/kontakt till arbetare som ännu inte fått jobbet.
+// Kontaktuppgifter (telefon/e-post/anteckningar/insläppskoder) visas
+// först när bokningen är bekräftad. Exakt uppdragsadress visas däremot
+// för granskade (godkända + aktiverade) arbetare redan i erbjudandet,
+// så de kan bedöma restiden till nästa adress innan de accepterar.
 function decorateBooking(row, viewer) {
   if (!row) return row;
   const b = { ...row };
@@ -1044,12 +1297,27 @@ function decorateBooking(row, viewer) {
         WHERE booking_id=? AND channel= 'chat'AND recipient_id=? AND is_read=0`)
         .get(b.id, viewer.id).c
     : 0;
+  // Granskad arbetare ser exakt adress + reseplan före accept.
+  let vettedWorker = null;
+  if (viewer?.role === 'worker') {
+    const row = db.prepare('SELECT * FROM users WHERE id=?').get(viewer.id);
+    if (row && row.status === 'approved' && accountActivated(row)
+        && row.id_card_status !== 'blocked') vettedWorker = row;
+  }
+  b.exact_address_visible = Boolean(isAdmin || isCustomer || isAssignedWorker || vettedWorker);
+  if (vettedWorker && ['pending', 'accepted', 'in_progress'].includes(b.status)
+      && (!b.worker_id || b.worker_id === vettedWorker.id
+        || b.requested_worker_id === vettedWorker.id || b.mode === 'auto')) {
+    b.travel_plan = travelAssessment(vettedWorker, b.date, b.time, b.hours, b.id, b);
+    b.requires_travel_confirmation = b.travel_plan.requires_confirmation;
+  }
   if (!isAdmin && !isCustomer && !isAssignedWorker) {
-    // Ledigt uppdrag före accept: bara område/postnummer, ingen exakt adress.
-    b.address = '';
     b.notes = '';
-    b.customer_name = String(b.customer_name || '').split('')[0];
-    delete b.lat; delete b.lng;
+    b.customer_name = String(b.customer_name || '').split(' ')[0];
+    if (!vettedWorker) {
+      b.address = '';
+      delete b.lat; delete b.lng;
+    }
   }
   // Avbokningspolicy: gratis >24h före start, annars 50 % avgift om
   // städaren accepterat (arbetaren får avgiften minus serviceavgift).
@@ -1069,6 +1337,18 @@ function decorateBooking(row, viewer) {
       ? lateFee - Math.round(lateFee * (Number(b.commission_pct) || 15) / 100) : 0,
     is_late: lateFee > 0,
   };
+  b.skip = skipPayload(b, viewer);
+  try {
+    const offers = db.prepare(`SELECT status, COUNT(*) c FROM booking_offers
+      WHERE booking_id=? GROUP BY status`).all(b.id);
+    const counts = {}; offers.forEach(o => { counts[o.status] = o.c; });
+    b.offers = { round: Number(b.offer_round) || 0, expires_at: b.offer_expires_at || '',
+      sent: (counts.sent || 0) + (counts.seen || 0) + (counts.accepted || 0)
+        + (counts.taken || 0) + (counts.expired || 0),
+      seen: counts.seen || 0, accepted: counts.accepted || 0,
+      taken: counts.taken || 0, expired: counts.expired || 0,
+      waiting: (counts.sent || 0) + (counts.seen || 0) };
+  } catch { b.offers = null; }
   b.is_recurring = Boolean(b.recurring_id);
   b.tip_amount = Number(b.tip_amount) || 0;
   // Live-info + integritet: exakt position lämnar aldrig servern.
@@ -1367,6 +1647,326 @@ function requireAdult(actionText) {
 function workerReady(w) {
   return Boolean(w && w.role === 'worker'&& w.status === 'approved'&& accountActivated(w) &&
     !w.account_blocked && w.id_card_status !== 'blocked' && userIsAdult(w) && profileCompletion(w).required_complete);
+}
+
+
+// ---------- Erbjudanden (snabbokning), skip och schema ----------
+// Snabbokning = erbjudande till ALLA behöriga arbetare nära adressen som
+// inte överlappar tiden (kalender + material). Popup/notis i appen +
+// e-post via kön (Brevo om konfigurerat, annars testlogg) visar exakt
+// adress och reseplan från föregående/nästa uppdrag eller hem/live.
+// Närmare/ledigare arbetare prioriteras; tight restid kräver
+// "Jag hinner – acceptera" vid accept. Att läsa reserverar INGENTING.
+function offerExpiresAt(booking, now = new Date()) {
+  const ttl = schedulingConfig().quick_offer_ttl_minutes;
+  let expiry = new Date(now.getTime() + ttl * 60000);
+  const start = bookingStartAt(booking);
+  if (start && start < expiry) expiry = start;
+  return expiry;
+}
+function expireStaleOffers(now = new Date()) {
+  try {
+    const res = db.prepare(`UPDATE booking_offers SET status='expired'
+      WHERE status IN ('sent','seen') AND expires_at<>'' AND expires_at<=?`)
+      .run(sqlTime(now));
+    return res.changes || 0;
+  } catch { return 0; }
+}
+setInterval(() => { try { expireStaleOffers(); } catch {} }, 60 * 1000).unref?.();
+
+function eligibleWorkersForBooking(booking, { excludeWorkerIds = [] } = {}) {
+  const cfg = schedulingConfig();
+  const exclude = new Set(excludeWorkerIds.map(Number));
+  const from = { lat: booking.lat, lng: booking.lng, postal_code: booking.postal_code };
+  return db.prepare(`SELECT * FROM users WHERE role='worker' AND status='approved'
+      AND (phone_verified=1 OR email_verified=1 OR bankid_verified=1)
+      AND available=1 AND COALESCE(id_card_status,'active')<>'blocked'`).all()
+    .filter(w => !exclude.has(w.id) && workerReady(w)
+      && suppliesCompatible(w, normalizeSuppliesChoice(booking.supplies_choice)))
+    .map(w => {
+      const availability = workerAvailabilityForSlot(w, booking.date, booking.time,
+        booking.hours, booking.id, booking);
+      return { worker: w, availability, travel_plan: availability.travel_plan,
+        distance: distanceBetween(from, workerPosition(w)) };
+    })
+    .filter(x => x.availability.available)
+    .filter(({ distance }) => distance.km === null || distance.km <= cfg.quick_offer_radius_km)
+    // Närmare/ledigare först; tight övergång sist.
+    .sort((a, b) => Number(a.travel_plan.tight) - Number(b.travel_plan.tight)
+      || b.travel_plan.priority_score - a.travel_plan.priority_score
+      || (a.distance.km ?? 9999) - (b.distance.km ?? 9999)
+      || a.worker.id - b.worker.id);
+}
+function offerPayBreakdown(booking, taxPct = 30) {
+  return paymentBreakdown({ price: booking.price, customer_paid: booking.price,
+    commission_amount: booking.commission_amount, supplies_fee: booking.supplies_fee,
+    worker_amount: booking.worker_amount, tip_amount: 0 }, estimatedTaxPct(taxPct));
+}
+function offerAreaText(booking) {
+  return [booking.city, booking.postal_code].filter(Boolean).join(' ') || 'nära dig';
+}
+async function queueOfferEmail(worker, booking, serviceName, distanceKmValue, expiresAt, travelPlan = null) {
+  const area = offerAreaText(booking);
+  const subject = `Nytt städuppdrag ${booking.date} kl ${booking.time} – ${exactAddressText(booking) || area}`;
+  const lines = [
+    `Hej ${worker.name}!`,
+    '',
+    `Ett nytt uppdrag nära dig väntar i Dclean. Först att acceptera får uppdraget – att läsa mejlet reserverar ingenting.`,
+    '',
+    `Tjänst: ${serviceName}`,
+    `Adress: ${exactAddressText(booking) || area}`,
+    `Datum och tid: ${booking.date} kl ${booking.time}, ${booking.hours} tim`,
+    distanceKmValue !== null && distanceKmValue !== undefined
+      ? `Avstånd: ca ${String(distanceKmValue).replace('.', ',')} km` : null,
+    `Du får före skatt: ${booking.worker_amount} kr efter slutfört arbete`,
+    (() => { const bd = offerPayBreakdown(booking); return [
+      `Kunden betalar: ${bd.customer_paid} kr`,
+      `Dclean serviceavgift: -${bd.service_fee} kr`,
+      `Beräknad skatt (${bd.estimated_tax_pct} %, endast uppskattning, dras inte av Dclean): -${bd.estimated_tax} kr`,
+      `Beräknat kvar efter skatt: ${bd.estimated_net} kr`,
+    ].join('\n'); })(),
+    `Material: ${SUPPLIES_CHOICES[normalizeSuppliesChoice(booking.supplies_choice)]}`,
+    ...(travelPlan?.legs || []).map(l =>
+      `Resa ${l.from_label} → ${l.to_label}: ${l.from_address || ''} → ${l.to_address || ''}, ` +
+      `ca ${l.distance_km ?? '?'} km, uppskattad restid ${l.travel_minutes ?? '?'} min + ${l.buffer_minutes} min buffert` +
+      (l.gap_minutes !== null && l.gap_minutes !== undefined ? `, lucka ${l.gap_minutes} min` : '') +
+      (l.tight ? ' – TIGHT övergång.' : '.')),
+    travelPlan?.requires_confirmation
+      ? `${travelPlan.question} Tryck "Jag hinner – acceptera" i appen, eller "För tight – skicka vidare" så går uppdraget till närmare/ledigare arbetare.`
+      : 'Restiden räcker enligt uppskattningen.',
+    `Erbjudandet gäller till: ${expiresAt.toISOString().slice(0, 16).replace('T', ' ')}`,
+    '',
+    'Öppna Dclean-appen, gå till Lediga uppdrag och tryck Acceptera om tiden passar. Är det för tight, tryck "För tight – skicka vidare" – det ger ingen påföljd.',
+    '',
+    '/Dclean',
+  ].filter(l => l !== null);
+  const body = lines.join('\n');
+  const info = db.prepare(`INSERT INTO email_outbox(user_id,booking_id,kind,to_email,subject,body,status)
+    VALUES(?,?, 'job_offer',?,?,?, 'queued')`)
+    .run(worker.id, booking.id, worker.email || '', subject, body);
+  const outboxId = info.lastInsertRowid;
+  if (!isValidEmail(worker.email)) {
+    db.prepare(`UPDATE email_outbox SET status='skipped', error='Ingen giltig e-postadress' WHERE id=?`)
+      .run(outboxId);
+    return { outbox_id: outboxId, status: 'skipped' };
+  }
+  try {
+    const sent = await sendEmailMessage({ to: worker.email, subject, text: body });
+    const status = sent.test_mode ? 'test' : 'sent';
+    db.prepare(`UPDATE email_outbox SET status=?, provider=?, attempts=attempts+1,
+        sent_at=datetime('now') WHERE id=?`).run(status, sent.provider, outboxId);
+    return { outbox_id: outboxId, status };
+  } catch (e) {
+    db.prepare(`UPDATE email_outbox SET status='failed', provider=?, error=?, attempts=attempts+1
+      WHERE id=?`).run(emailProvider(), String(e.message || e).slice(0, 300), outboxId);
+    return { outbox_id: outboxId, status: 'failed', error: e.message };
+  }
+}
+// Skicka erbjudande till alla behöriga närliggande arbetare. Returnerar
+// listan med erbjudanden (arbetare, avstånd, e-poststatus).
+async function dispatchJobOffers(bookingId, { excludeWorkerIds = [], reason = 'quick_booking' } = {}) {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(bookingId);
+  if (!booking || booking.status !== 'pending' || booking.worker_id) return [];
+  const service = db.prepare('SELECT name FROM services WHERE id=?').get(booking.service_id);
+  const serviceName = service?.name || 'Städning';
+  const round = (Number(booking.offer_round) || 0) + 1;
+  const expiresAt = offerExpiresAt(booking);
+  db.prepare('UPDATE bookings SET offer_round=?, offer_expires_at=? WHERE id=?')
+    .run(round, sqlTime(expiresAt), booking.id);
+  const eligible = eligibleWorkersForBooking(booking, { excludeWorkerIds });
+  const offers = [];
+  for (const { worker, distance, travel_plan: travelPlan } of eligible) {
+    const info = db.prepare(`INSERT OR IGNORE INTO booking_offers
+        (booking_id,worker_id,round,status,distance_km,distance_source,expires_at,
+         priority_score,travel_json)
+        VALUES(?,?,?, 'sent',?,?,?,?,?)`)
+      .run(booking.id, worker.id, round, distance.km, distance.source || '',
+        sqlTime(expiresAt), travelPlan.priority_score, JSON.stringify(travelPlan));
+    if (!info.changes) continue;
+    const offerId = info.lastInsertRowid;
+    const area = offerAreaText(booking);
+    const note = notify(worker.id, travelPlan.tight
+        ? 'Nytt uppdrag – kontrollera restiden' : 'Nytt städuppdrag nära dig!',
+      `${serviceName} ${booking.date} kl ${booking.time}, ${booking.hours} tim, ${exactAddressText(booking) || area}.` +
+      (distance.km !== null ? ` Ca ${String(distance.km).replace('.', ',')} km från dig.` : '') +
+      ` Du får ${booking.worker_amount} kr. Först att acceptera får uppdraget – att läsa notisen reserverar ingenting.` +
+      ` Material: ${SUPPLIES_CHOICES[normalizeSuppliesChoice(booking.supplies_choice)]}.` +
+      (travelPlan.requires_confirmation
+        ? ` ${travelPlan.question} Tryck "Jag hinner – acceptera" – eller "För tight – skicka vidare" utan påföljd.`
+        : ` Restid ca ${travelPlan.total_travel_minutes} min totalt.`));
+    // Popup i appen direkt (klienten visar erbjudandekort med Acceptera).
+    io.to('user: ' + worker.id).emit('job-offer', {
+      offer_id: offerId, booking_id: booking.id, round,
+      service_name: serviceName, date: booking.date, time: booking.time,
+      hours: booking.hours, area, address: booking.address || '',
+      exact_address: exactAddressText(booking),
+      postal_code: booking.postal_code || '',
+      city: booking.city || '', distance_km: distance.km,
+      travel_plan: travelPlan, priority_score: travelPlan.priority_score,
+      worker_amount: booking.worker_amount, pay_breakdown: offerPayBreakdown(booking),
+      expires_at: sqlTime(expiresAt),
+      notification_id: note?.id || null,
+    });
+    const email = await queueOfferEmail(worker, booking, serviceName, distance.km, expiresAt, travelPlan);
+    db.prepare('UPDATE booking_offers SET email_status=?, email_error=? WHERE id=?')
+      .run(email.status, email.error || '', offerId);
+    offers.push({ offer_id: offerId, worker_id: worker.id, worker_name: worker.name,
+      distance_km: distance.km, email_status: email.status, round,
+      priority_score: travelPlan.priority_score, travel_plan: travelPlan,
+      expires_at: sqlTime(expiresAt) });
+  }
+  recordEvent(booking.id, null, 'offers_sent',
+    `Erbjudande skickat till ${offers.length} arbetare (${reason}, omgång ${round})`);
+  return offers;
+}
+function markOffersTaken(bookingId, winnerWorkerId) {
+  const others = db.prepare(`SELECT * FROM booking_offers
+    WHERE booking_id=? AND status IN ('sent','seen') AND worker_id<>?`)
+    .all(bookingId, winnerWorkerId);
+  db.prepare(`UPDATE booking_offers SET status='accepted', responded_at=datetime('now')
+    WHERE booking_id=? AND worker_id=? AND status IN ('sent','seen')`)
+    .run(bookingId, winnerWorkerId);
+  db.prepare(`UPDATE booking_offers SET status='taken', responded_at=datetime('now')
+    WHERE booking_id=? AND status IN ('sent','seen') AND worker_id<>?`)
+    .run(bookingId, winnerWorkerId);
+  const booking = db.prepare('SELECT date,time FROM bookings WHERE id=?').get(bookingId);
+  others.forEach(o => {
+    notify(o.worker_id, 'Uppdraget är taget',
+      `Uppdraget ${booking?.date || ''} kl ${booking?.time || ''} accepterades av en annan arbetare. Nya uppdrag dyker upp under Lediga uppdrag.`);
+    io.to('user: ' + o.worker_id).emit('job-offer-taken', { booking_id: bookingId, offer_id: o.id });
+  });
+  return others.length;
+}
+// Skip-fönster: >24h gratis, 24-2h varning/pålitlighetspoäng,
+// <2h bara admin/SOS (går inte att skippa i appen).
+function skipWindowFor(booking, now = new Date()) {
+  const start = bookingStartAt(booking);
+  const hoursBefore = start ? (start - now) / 3600000 : null;
+  const cfg = schedulingConfig();
+  const window = hoursBefore === null ? 'admin_only'
+    : hoursBefore > cfg.skip_free_hours ? 'free'
+    : hoursBefore >= cfg.skip_admin_only_hours ? 'late' : 'admin_only';
+  return { window, hours_before: hoursBefore === null ? null
+      : Math.round(hoursBefore * 10) / 10,
+    free_until: start ? new Date(start.getTime() - cfg.skip_free_hours * 3600000).toISOString() : '',
+    admin_only_from: start ? new Date(start.getTime() - cfg.skip_admin_only_hours * 3600000).toISOString() : '',
+    penalty_points: window === 'late' ? cfg.late_skip_penalty_points : 0 };
+}
+function skipPayload(booking, viewer) {
+  if (!booking || booking.status !== 'accepted' || !booking.worker_id) return null;
+  const info = skipWindowFor(booking);
+  return { ...info,
+    can_skip: Boolean(viewer && viewer.id === booking.worker_id && info.window !== 'admin_only'),
+    label: info.window === 'free'
+      ? 'Du kan skippa uppdraget gratis fram till 24 timmar före start. Det öppnas då för andra arbetare.'
+      : info.window === 'late'
+        ? 'Skip nu (24–2 timmar före start) ger varning och pålitlighetspoäng som påverkar din synlighet.'
+        : 'Mindre än 2 timmar till start: uppdraget kan inte skippas i appen. Kontakta admin direkt, eller SOS vid akut fara.' };
+}
+// Släpp ett accepterat uppdrag tillbaka till poolen och skicka nya
+// erbjudanden till närliggande arbetare (inte den som skippade).
+async function releaseBookingToPool(booking, { actor, window, reason = '' }) {
+  const previousWorkerId = booking.worker_id;
+  db.prepare(`UPDATE bookings SET worker_id=NULL, requested_worker_id=NULL, mode='auto',
+      status='pending', live_phase='', on_the_way_at='', eta_minutes=NULL,
+      checkin_at='', identity_verified_at='', accepted_at='',
+      skipped_count=COALESCE(skipped_count,0)+1, last_skipped_by=?, last_skipped_at=datetime('now')
+    WHERE id=?`).run(previousWorkerId, booking.id);
+  db.prepare(`UPDATE booking_offers SET status='withdrawn'
+    WHERE booking_id=? AND status IN ('sent','seen')`).run(booking.id);
+  recordEvent(booking.id, actor?.id || null, 'job_skipped',
+    `${actor?.name || 'Admin'} släppte uppdraget (${window})${reason ? ': ' + reason : ''} – öppnat för andra arbetare`);
+  notify(booking.customer_id, 'Din städare har ändrats – vi hittar en ny',
+    `Städningen ${booking.date} kl ${booking.time} ligger kvar med samma pris och tid. ` +
+    'Uppdraget har skickats till andra närliggande städare och du får besked så fort någon accepterar. Du behöver inte göra något.');
+  notifyAdmins('Uppdrag skippades – ny matchning pågår',
+    `Bokning #${booking.id} ${booking.date} kl ${booking.time} släpptes (${window})` +
+    `${reason ? ' – ' + reason : ''}. Nya erbjudanden skickas till närliggande arbetare.`);
+  const offers = await dispatchJobOffers(booking.id,
+    { excludeWorkerIds: previousWorkerId ? [previousWorkerId] : [], reason: 'skip_reopen' });
+  emitLive(booking.id);
+  return offers;
+}
+// Arbetarens schema: dag/vecka/månad med uppdrag, lediga luckor
+// (restidsbuffert inräknad) och inkomst per dag/vecka.
+function workerSchedulePayload(worker, { view = 'week', date = '' } = {}) {
+  const anchor = isValidDateStr(date) ? date : todayStr();
+  let from, to;
+  if (view === 'day') { from = anchor; to = anchor; }
+  else if (view === 'month') {
+    from = anchor.slice(0, 8) + '01';
+    const d = new Date(from + 'T12:00:00Z');
+    d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0);
+    to = dateOnly(d);
+  } else {
+    view = 'week';
+    const dow = weekdayOf(anchor); // 0=söndag
+    from = addDays(anchor, -((dow + 6) % 7)); // måndag
+    to = addDays(from, 6);
+  }
+  const buffer = schedulingConfig().travel_buffer_minutes;
+  const cal = workerCalendarPayload(worker, from, to, { includeRequested: true });
+  const rows = db.prepare(bookingSelect + `WHERE b.worker_id=? AND b.date BETWEEN ? AND ?
+      AND b.status IN ('accepted','in_progress','completed','reviewed')
+      ORDER BY b.date, b.time, b.id`).all(worker.id, from, to);
+  const byDate = new Map();
+  rows.forEach(r => {
+    if (!byDate.has(r.date)) byDate.set(r.date, []);
+    byDate.get(r.date).push(r);
+  });
+  const days = cal.days.map(day => {
+    const jobs = (byDate.get(day.date) || []).map(r => {
+      const b = decorateBooking(r, worker);
+      const bm = bookingMinutes(r);
+      return { id: r.id, date: r.date, time: r.time, hours: Number(r.hours) || 0,
+        end_time: bm ? minutesToTime(bm.end) : '',
+        buffer_end_time: bm ? minutesToTime(bm.end + buffer) : '',
+        status: r.status, service_name: r.service_name || '',
+        customer_name: r.customer_name || '', address: r.address || '',
+        exact_address: exactAddressText(r), city: r.city || '',
+        postal_code: r.postal_code || '',
+        travel_plan: travelAssessment(worker, r.date, r.time, r.hours, r.id, r),
+        worker_amount: Number(r.worker_amount) || 0,
+        job_flow: b.job_flow, skip: skipPayload(r, worker) };
+    });
+    // Lediga luckor inom arbetstiden. Restid bedöms per adresspar;
+    // tight lucka kan fyllas efter arbetarens "Jag hinner – acceptera".
+    const gaps = [];
+    if (day.window_start && day.window_end && !day.is_past) {
+      const winStart = timeToMinutes(day.window_start), winEnd = timeToMinutes(day.window_end);
+      const busy = jobs.filter(j => ['accepted', 'in_progress'].includes(j.status))
+        .map(j => ({ start: timeToMinutes(j.time),
+          end: timeToMinutes(j.end_time) }))
+        .sort((a, b) => a.start - b.start);
+      let cursor = winStart;
+      busy.forEach(seg => {
+        if (seg.start > cursor) gaps.push({ start: minutesToTime(cursor),
+          end: minutesToTime(Math.min(seg.start, winEnd)),
+          minutes: Math.min(seg.start, winEnd) - cursor });
+        cursor = Math.max(cursor, seg.end);
+      });
+      if (winEnd > cursor) gaps.push({ start: minutesToTime(cursor),
+        end: minutesToTime(winEnd), minutes: winEnd - cursor });
+    }
+    const earnings = jobs.reduce((sum, j) => sum + j.worker_amount, 0);
+    return { ...day, jobs, gaps: gaps.filter(g => g.minutes > 0),
+      job_count: jobs.length, earnings,
+      booked_minutes: jobs.reduce((sum, j) => sum + Math.round(j.hours * 60), 0) };
+  });
+  const weeks = [];
+  days.forEach(day => {
+    const dow = weekdayOf(day.date);
+    const monday = addDays(day.date, -((dow + 6) % 7));
+    let week = weeks.find(w => w.from === monday);
+    if (!week) { week = { from: monday, to: addDays(monday, 6), job_count: 0, earnings: 0 }; weeks.push(week); }
+    week.job_count += day.job_count; week.earnings += day.earnings;
+  });
+  return { view, date: anchor, from, to, travel_buffer_minutes: buffer,
+    master_available: Boolean(worker.available),
+    weekly_schedule: cal.weekly_schedule, days, weeks,
+    totals: { job_count: days.reduce((s, d) => s + d.job_count, 0),
+      earnings: days.reduce((s, d) => s + d.earnings, 0),
+      booked_minutes: days.reduce((s, d) => s + d.booked_minutes, 0) } };
 }
 
 function smsStatusPayload(user) {
@@ -2422,9 +3022,14 @@ function workerVisibilityMetrics(w) {
   const completed = rows.filter(r => ['completed', 'reviewed'].includes(r.status)).length;
   const workerCancellations = rows.filter(r => r.status === 'cancelled' && r.cancelled_by === w.id).length;
   const complaints = rows.filter(r => ['open', 'resolved'].includes(r.dispute_status)).length;
-  const denominator = completed + workerCancellations;
+  let lateSkips = 0, penaltyPoints = Number(w.reliability_penalty_points) || 0;
+  try {
+    lateSkips = db.prepare(`SELECT COUNT(*) c FROM booking_skips
+      WHERE worker_id=? AND window='late'`).get(w.id).c;
+  } catch {}
+  const denominator = completed + workerCancellations + lateSkips;
   const reliability = denominator
-    ? Math.max(0, Math.min(1, 1 - (workerCancellations + complaints) / denominator)) : null;
+    ? Math.max(0, Math.min(1, 1 - (workerCancellations + complaints + lateSkips) / denominator)) : null;
   const responses = rows.map(r => {
     const a = parseDbDate(r.created_at), b = parseDbDate(r.accepted_at);
     return a && b ? (b - a) / 60000 : null;
@@ -2433,6 +3038,8 @@ function workerVisibilityMetrics(w) {
   return {
     completed_jobs: completed,
     worker_cancellations: workerCancellations,
+    late_skips: lateSkips,
+    reliability_penalty_points: penaltyPoints,
     complaints,
     reliability_rate: reliability,
     reliability_pct: reliability === null ? null : Math.round(reliability * 100),
@@ -2477,7 +3084,7 @@ function workerCard(w, customerPos, favoriteIds, calendarQuery = null) {
   };
   if (calendarQuery?.date) {
     card.availability_on_date = calendarQuery.time
-      ? workerAvailabilityForSlot(w, calendarQuery.date, calendarQuery.time, calendarQuery.hours || 2)
+      ? workerAvailabilityForSlot(w, calendarQuery.date, calendarQuery.time, calendarQuery.hours || 2, null, from)
       : { date: calendarQuery.date, available: workerAvailableOnDate(w, calendarQuery.date),
           window: (() => { const win = workerDayWindow(w, calendarQuery.date);
             return { start: win.start, end: win.end, source: win.source }; })() };
@@ -2518,7 +3125,7 @@ app.get('/api/workers', (req, res) => {
     ? { date: req.query.date, time: isValidTimeStr(req.query.time) ? req.query.time : '',
         hours: Math.max(1, Math.min(12, Number(req.query.hours) || 2)) } : null;
   if (calendarQuery) rows = rows.filter(w => calendarQuery.time
-    ? workerAvailabilityForSlot(w, calendarQuery.date, calendarQuery.time, calendarQuery.hours).available
+    ? workerAvailabilityForSlot(w, calendarQuery.date, calendarQuery.time, calendarQuery.hours, null, customerPos).available
     : workerAvailableOnDate(w, calendarQuery.date));
   const favs = favoriteIdsFor(req);
   let cards = rows.map(w => workerCard(w, customerPos, favs, calendarQuery));
@@ -2627,7 +3234,7 @@ app.post('/api/recurring-bookings', auth, requireRole('customer'), requireAdult(
   const entryError = entryValidationError(entry);
   if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED'});
   if (!isValidTimeStr(time)) return res.status(400).json({ error: 'Ogiltig tid'});
-  const calendarConflicts = recurringConflicts(worker, startDate, interval, time, hours, 6);
+  const calendarConflicts = recurringConflicts(worker, startDate, interval, time, hours, 6, req.body || {});
   if (calendarConflicts.length)
     return res.status(409).json({
       error: `Städaren är inte ledig alla tillfällen: ${calendarConflicts.map(c => c.date).join(', ')}. Välj annan dag/tid eller städare.`,
@@ -2713,7 +3320,7 @@ app.post('/api/recurring-bookings/:id/resume', auth, requireRole('customer', 'ad
   while (next < todayStr() && guard++ < 200) next = addDays(next, series.interval_weeks * 7);
   const resumeWorker = db.prepare('SELECT * FROM users WHERE id=? ').get(series.worker_id);
   const resumeConflicts = resumeWorker
-    ? recurringConflicts(resumeWorker, next, series.interval_weeks, series.time, series.hours, 6) : [];
+    ? recurringConflicts(resumeWorker, next, series.interval_weeks, series.time, series.hours, 6, series) : [];
   if (resumeConflicts.length)
     return res.status(409).json({
       error: `Serien kan inte återupptas: städaren är blockerad/upptagen ${resumeConflicts.map(c => c.date).join(', ')}.`,
@@ -2782,7 +3389,7 @@ app.post('/api/bookings/:id/rebook', auth, requireRole('customer'), requireAdult
   const entry = parseEntryInput(req.body || {}, old);
   const entryError = entryValidationError(entry);
   if (entryError) return res.status(400).json({ error: entryError, code: 'ENTRY_INSTRUCTIONS_REQUIRED'});
-  const rebookCheck = workerAvailabilityForSlot(worker, date, old.time, old.hours);
+  const rebookCheck = workerAvailabilityForSlot(worker, date, old.time, old.hours, null, old);
   if (!rebookCheck.available)
     return res.status(409).json({ error: rebookCheck.label, code: 'WORKER_UNAVAILABLE',
       availability: rebookCheck });
@@ -2908,7 +3515,7 @@ app.get('/api/config', (req, res) => {
     extraTimeOptions: EXTRA_TIME_OPTIONS,
     suppliesModes: SUPPLIES_MODES, suppliesChoices: SUPPLIES_CHOICES,
     suppliesFeeDefault: SUPPLIES_FEE_DEFAULT, suppliesFeeMax: SUPPLIES_FEE_MAX,
-    suppliesChecklists: SUPPLIES_CHECKLISTS });
+    suppliesChecklists: SUPPLIES_CHECKLISTS, scheduling: schedulingConfig() });
 });
 
 // ---------- Bokningar ----------
@@ -2951,7 +3558,9 @@ app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka stä
   const h = Math.max(1, Math.min(12, Number(hours) || 2));
   let calendarCheck = null;
   if (bookingMode === 'manual') {
-    calendarCheck = workerAvailabilityForSlot(chosenWorker, date, time, h);
+    calendarCheck = workerAvailabilityForSlot(chosenWorker, date, time, h, null,
+      { address, postal_code: postal_code || req.user.postal_code || '',
+        city: city || req.user.city || '', lat: custLat, lng: custLng });
     if (!calendarCheck.available)
       return res.status(409).json({ error: calendarCheck.label, code: 'WORKER_UNAVAILABLE',
         availability: calendarCheck });
@@ -3036,7 +3645,8 @@ app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka stä
   if (bookingMode === 'manual') {
     // Endast den valda städaren får förfrågan.
     notify(chosenWorker.id, 'Personlig bokningsförfrågan!',
-`${req.user.name} valde dig: ${service.name} ${date} kl ${time}, ${h} tim. Du får ${workerAmount} kr efter slutfört arbete.`+
+`${req.user.name} valde dig: ${service.name} ${date} kl ${time}, ${h} tim på ${exactAddressText({ address, postal_code: postal_code || req.user.postal_code, city: city || req.user.city })}. Du får ${workerAmount} kr efter slutfört arbete.`+
+      (calendarCheck?.requires_travel_confirmation ? calendarCheck.travel_plan.question + ' Tryck "Jag hinner – acceptera", eller "För tight – skicka vidare" utan påföljd. ' : '')+
 `Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ?`(materialtillägg ${suppliesFee} kr ingår oavkortat)`: ''}.`+
 'Dclean levererar inget material –'+
       (suppliesChoice === 'worker'? 'ta med dina egna medel/utrustning.': 'kunden ställer fram material enligt checklistan.') +
@@ -3044,30 +3654,17 @@ app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka stä
       (entry.entry_mode === 'keybox'? 'Instruktionerna för nyckel/kod visas i bokningen när du accepterat.': '') +
       (photoConsent ? 'Kunden har gett fototillstånd för före/efter-bilder.': 'Kunden har nekat fototillstånd – inga före/efter-bilder.'));
   } else {
-    // Snabbokning: närmaste godkända + tillgängliga arbetare först.
-    // Kundens position (geolocation) används om den finns, annars postnummer.
-    const from = { lat: bookingGeo?.lat ?? custLat, lng: bookingGeo?.lng ?? custLng,
-      postal_code: postal_code || req.user.postal_code };
-    const workers = db.prepare("SELECT * FROM users WHERE role= 'worker'AND status= 'approved'AND (phone_verified=1 OR email_verified=1 OR bankid_verified=1) AND available=1 AND COALESCE(id_card_status, 'active')<>'blocked'").all()
-      .filter(w => workerReady(w) && suppliesCompatible(w, suppliesChoice) &&
-        workerAvailabilityForSlot(w, date, time, h).available)
-      .map(w => ({ w, d: distanceBetween(from, workerPosition(w)) }))
-      .sort((a, b) => (a.d.km ?? 9999) - (b.d.km ?? 9999));
-    eligibleWorkers = workers.length;
-    workers.forEach(({ w, d }, i) => notify(w.id, 'Nytt städuppdrag nära dig!',
-`${service.name} ${date} kl ${time}, ${h} tim, ${city || ''} ${postal_code || ''}.`+
-      (d.km !== null ?`Ca ${String(d.km).replace('.', ', ')} km från dig.`: '') +
-`Du får ${workerAmount} kr.`+ (i === 0 ? 'Du är närmast kunden!': '') +
-`Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ?`(standardtillägg ${suppliesFee} kr ingår oavkortat)`: ''}.`+
-`Insläpp: ${ENTRY_MODE_SHORT[entry.entry_mode]}.`+
-      (photoConsent ? 'Fototillstånd: ja.': 'Fototillstånd: nej.')));
+    // Snabbokning: erbjudande (popup/notis + e-post) till ALLA behöriga
+    // arbetare nära adressen som är lediga tiden – kalender, material och
+    // restid per adress bedöms. Första accept vinner.
+    const offers = await dispatchJobOffers(bookingId, { reason: 'quick_booking' });
+    eligibleWorkers = offers.length;
   }
-
   const booking = decorateBooking(db.prepare(bookingSelect +'WHERE b.id=? ').get(bookingId), req.user);
   res.status(201).json({ booking, price_breakdown: calc,
     eligible_workers: bookingMode === 'auto'? eligibleWorkers : 1,
     calendar_warning: bookingMode === 'auto'&& eligibleWorkers === 0
-      ? 'Ingen städare är ledig i kalendern den tiden just nu. Bokningen ligger kvar och syns för städare som öppnar dagen.'
+      ? 'Ingen städare nära adressen är ledig den tiden just nu (kalender/restidsbuffert). Bokningen ligger kvar och syns för städare som blir lediga.'
       : '', payment: { method: payment.method, clientSecret: payment.clientSecret,
     simulated: payment.method !== 'stripe', status: 'held',
     swish: swishInfo ? { reference: swishInfo.reference, payer_masked: swishInfo.payer_masked, message: swishInfo.message, test_mode: true } : null } });
@@ -3089,9 +3686,20 @@ app.get('/api/bookings/available', auth, requireRole('worker'), (req, res) => {
   const rows = db.prepare(bookingSelect +`WHERE b.status= 'pending'AND b.worker_id IS NULL
     AND (b.mode= 'auto'OR b.requested_worker_id=?) ORDER BY b.id DESC`).all(req.user.id)
     .filter(b => suppliesCompatible(req.user, normalizeSuppliesChoice(b.supplies_choice)) &&
-      workerAvailabilityForSlot(req.user, b.date, b.time, b.hours, b.id).available);
-  rows.forEach(r => { const d = distanceBetween(req.user, r); r.distance_km = d.km; r.distance_source = d.source; });
-  rows.sort((a, b) => (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
+      workerAvailabilityForSlot(req.user, b.date, b.time, b.hours, b.id, b).available);
+  expireStaleOffers();
+  rows.forEach(r => { const d = distanceBetween(req.user, r); r.distance_km = d.km; r.distance_source = d.source;
+    const offer = db.prepare(`SELECT * FROM booking_offers WHERE booking_id=? AND worker_id=?
+      ORDER BY round DESC, id DESC LIMIT 1`).get(r.id, req.user.id);
+    r.travel_plan = travelAssessment(req.user, r.date, r.time, r.hours, r.id, r);
+    r.priority_score = r.travel_plan.priority_score;
+    r.offer = offer ? { id: offer.id, status: offer.status, round: offer.round,
+      distance_km: offer.distance_km, expires_at: offer.expires_at,
+      email_status: offer.email_status, priority_score: offer.priority_score,
+      travel_plan: r.travel_plan } : null; });
+  rows.sort((a, b) => Number(a.travel_plan.tight) - Number(b.travel_plan.tight)
+    || b.priority_score - a.priority_score
+    || (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
   res.json(decorateBookings(rows, req.user));
 });
 
@@ -3105,10 +3713,23 @@ app.post('/api/bookings/:id/accept', auth, requireRole('worker'), requireAdult('
     return res.status(409).json({ error: 'Uppdraget är redan taget av en annan arbetare'});
   if (pending.mode === 'manual'&& pending.requested_worker_id !== req.user.id)
     return res.status(403).json({ error: 'Detta uppdrag är riktat till en annan städare'});
-  const acceptCheck = workerAvailabilityForSlot(req.user, pending.date, pending.time, pending.hours, pending.id);
+  const skippedByMe = db.prepare(`SELECT id FROM booking_skips WHERE booking_id=? AND worker_id=?
+    ORDER BY id DESC LIMIT 1`).get(pending.id, req.user.id);
+  if (skippedByMe && pending.mode === 'auto')
+    return res.status(409).json({ error: 'Du har skippat detta uppdrag – det går nu till andra arbetare.',
+      code: 'JOB_SKIPPED_BY_YOU' });
+  const acceptCheck = workerAvailabilityForSlot(req.user, pending.date, pending.time,
+    pending.hours, pending.id, pending);
   if (!acceptCheck.available)
     return res.status(409).json({ error: acceptCheck.label, code: 'WORKER_UNAVAILABLE',
-      availability: acceptCheck });
+      availability: acceptCheck, travel_plan: acceptCheck.travel_plan });
+  const travelConfirmed = [true, 1, '1', 'true', 'yes'].includes(
+    req.body?.travel_confirmed ?? req.body?.confirm_travel ?? req.body?.can_make_it);
+  if (acceptCheck.requires_travel_confirmation && !travelConfirmed)
+    return res.status(409).json({
+      error: acceptCheck.travel_plan.question,
+      code: 'TRAVEL_CONFIRMATION_REQUIRED',
+      availability: acceptCheck, travel_plan: acceptCheck.travel_plan });
   if (pending && !suppliesCompatible(req.user, normalizeSuppliesChoice(pending.supplies_choice)))
     return res.status(409).json({ error: 'Uppdragets materialval passar inte din profil (egna medel/kundens). Uppdatera materialvalet i profilen om du vill ta sådana uppdrag.',
       code: 'SUPPLIES_INCOMPATIBLE', worker_supplies: suppliesInfo(req.user) });
@@ -3117,7 +3738,11 @@ app.post('/api/bookings/:id/accept', auth, requireRole('worker'), requireAdult('
     AND (mode= 'auto'OR requested_worker_id=?)`).run(req.user.id, req.params.id, req.user.id);
   if (result.changes === 0) return res.status(409).json({ error: 'Uppdraget är redan taget av en annan arbetare'});
   const booking = decorateBooking(db.prepare(bookingSelect +'WHERE b.id=? ').get(req.params.id), req.user);
-  recordEvent(booking.id, req.user.id, 'accepted', `${req.user.name} accepterade uppdraget`);
+  recordEvent(booking.id, req.user.id, 'accepted',
+    `${req.user.name} accepterade uppdraget` +
+    (acceptCheck.requires_travel_confirmation
+      ? ' och bekräftade uttryckligen "Jag hinner – acceptera" trots tight restid' : ''));
+  markOffersTaken(booking.id, req.user.id);
   notify(booking.customer_id, 'Din städning är accepterad!',
 `${req.user.name} kommer ${booking.date} kl ${booking.time}. Du kan följa uppdraget live i appen.`+
 `Material: ${booking.supplies.label}. Insläpp: ${booking.entry.short_label}.`+
@@ -3127,6 +3752,344 @@ app.post('/api/bookings/:id/accept', auth, requireRole('worker'), requireAdult('
 `(${booking.supplies.checklist_done_count}/${booking.supplies.checklist_total} klara).`);
   emitLive(booking.id);
   res.json({ booking });
+});
+
+
+// Skip av accepterat uppdrag: >24h gratis, 24-2h varning +
+// pålitlighetspoäng, <2h bara admin/SOS. Uppdraget öppnas igen för
+// andra närliggande arbetare; kund och admin notifieras. Admin kan
+// alltid släppa/omfördela (även <2h, men inte pågående städning).
+app.post('/api/bookings/:id/skip', auth, requireRole('worker', 'admin'), async (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isAdmin = req.user.role === 'admin';
+  if (!isAdmin && booking.worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte ditt uppdrag' });
+  if (booking.status !== 'accepted' || !booking.worker_id)
+    return res.status(409).json({ error: 'Bara ett accepterat uppdrag kan skippas/släppas' });
+  if (booking.started_at || booking.live_phase === 'in_progress')
+    return res.status(409).json({ error: 'Städningen har startat – kontakta admin direkt eller använd SOS vid akut fara.',
+      code: 'JOB_ALREADY_STARTED' });
+  const info = skipWindowFor(booking);
+  if (!isAdmin && (booking.checkin_at || booking.live_phase === 'arrived'))
+    return res.status(409).json({ error: 'Du är redan på plats – kontakta admin direkt i stället för att skippa.',
+      code: 'SKIP_TOO_LATE', skip: info });
+  const sick = !isAdmin && (req.body?.sick === true || req.body?.reason_category === 'sick');
+  if (!isAdmin && info.window === 'admin_only' && !sick)
+    return res.status(409).json({
+      error: 'Mindre än 2 timmar till start: uppdraget kan inte skippas i appen. Är du sjuk, använd "Jag är sjuk" så hittar vi ersättare och varnar admin. Annars kontakta admin, eller SOS vid akut fara.',
+      code: 'SKIP_TOO_LATE', skip: info });
+  const window = isAdmin ? 'admin' : sick && info.window === 'admin_only' ? 'late' : info.window;
+  const penalty = window === 'late' ? info.penalty_points : 0;
+  const reason = String(req.body?.reason || '').trim().slice(0, 300);
+  if (reason && contactViolation(req.user.id, 'skip_reason', reason, booking.id))
+    return res.status(400).json({ error: CONTACT_WARNING });
+  const previousWorkerId = booking.worker_id;
+  const previousWorker = db.prepare('SELECT * FROM users WHERE id=?').get(previousWorkerId);
+  db.prepare(`INSERT INTO booking_skips(booking_id,worker_id,skipped_by,skipped_by_role,window,hours_before,penalty_points,reason)
+    VALUES(?,?,?,?,?,?,?,?)`)
+    .run(booking.id, previousWorkerId, req.user.id, req.user.role, window,
+      info.hours_before, penalty, reason);
+  db.prepare(`UPDATE users SET skip_count=COALESCE(skip_count,0)+1,
+      late_skip_count=COALESCE(late_skip_count,0)+?,
+      reliability_penalty_points=COALESCE(reliability_penalty_points,0)+?
+    WHERE id=?`).run(window === 'late' ? 1 : 0, penalty, previousWorkerId);
+  const offers = await releaseBookingToPool(booking,
+    { actor: isAdmin ? req.user : previousWorker, window, reason });
+  if (!isAdmin && (window === 'late' || sick)) {
+    notifyAdmins(sick ? 'AKUT: arbetare sjuk – ersättare söks' : 'Sen skip – ersättare söks',
+      `${previousWorker?.name || 'Arbetaren'} ${sick ? 'är sjuk och kan inte ta' : 'skippade sent'} uppdraget ` +
+      `${booking.date} kl ${booking.time} på ${exactAddressText(booking)}. ` +
+      `Erbjudande har skickats till ${offers.length} närliggande arbetare. ` +
+      (offers.length ? 'Första accept vinner.' : 'INGEN ersättare hittades ännu – kontakta kunden!'));
+  }
+  if (window === 'late') {
+    notify(previousWorkerId, 'Varning: sen skip av uppdrag',
+      `Du skippade uppdraget ${booking.date} kl ${booking.time} mindre än 24 timmar före start. ` +
+      `Det ger ${penalty} pålitlighetspoäng och kan påverka din synlighet. Uppdraget har öppnats för andra arbetare.`);
+  } else if (!isAdmin) {
+    notify(previousWorkerId, 'Uppdrag skippades utan påföljd',
+      `Uppdraget ${booking.date} kl ${booking.time} har öppnats för andra arbetare. Ingen påföljd eftersom det var mer än 24 timmar till start.`);
+  } else if (previousWorkerId) {
+    notify(previousWorkerId, 'Uppdrag omplanerat av admin',
+      `Bokningen ${booking.date} kl ${booking.time} har släppts av admin och skickats till andra arbetare.`);
+  }
+  if (isAdmin) auditAdmin(req, 'booking.release', { targetType: 'booking', targetId: booking.id,
+    targetUserId: previousWorkerId,
+    details: { window, hours_before: info.hours_before, offers_sent: offers.length, reason } });
+  const updated = decorateBooking(db.prepare(bookingSelect + 'WHERE b.id=?').get(booking.id),
+    isAdmin ? req.user : { id: booking.customer_id, role: 'customer' });
+  res.json({ ok: true, window, sick: Boolean(sick), replacement_search: true,
+    hours_before: info.hours_before,
+    penalty_points: penalty, warning: window === 'late',
+    offers_sent: offers.length, offers, booking: updated });
+});
+// Admin släpper/omfördelar när som helst (samma flöde som skip).
+app.post('/api/admin/bookings/:id/release', auth, requireRole('admin'), async (req, res) => {
+  req.url = `/api/bookings/${req.params.id}/skip`;
+  // Kör samma handler-logik via intern omdirigering är bräcklig; gör det direkt:
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  if (booking.status !== 'accepted' || !booking.worker_id)
+    return res.status(409).json({ error: 'Bara ett accepterat uppdrag kan släppas' });
+  if (booking.started_at)
+    return res.status(409).json({ error: 'Städningen har startat – hantera via live-uppdraget/SOS.' });
+  const info = skipWindowFor(booking);
+  const reason = String(req.body?.reason || '').trim().slice(0, 300);
+  const previousWorkerId = booking.worker_id;
+  db.prepare(`INSERT INTO booking_skips(booking_id,worker_id,skipped_by,skipped_by_role,window,hours_before,penalty_points,reason)
+    VALUES(?,?,?,?, 'admin',?,0,?)`)
+    .run(booking.id, previousWorkerId, req.user.id, 'admin', info.hours_before, reason);
+  db.prepare('UPDATE users SET skip_count=COALESCE(skip_count,0)+1 WHERE id=?').run(previousWorkerId);
+  const offers = await releaseBookingToPool(booking, { actor: req.user, window: 'admin', reason });
+  notify(previousWorkerId, 'Uppdrag omplanerat av admin',
+    `Bokningen ${booking.date} kl ${booking.time} har släppts av admin och skickats till andra arbetare.`);
+  auditAdmin(req, 'booking.release', { targetType: 'booking', targetId: booking.id,
+    targetUserId: previousWorkerId,
+    details: { window: 'admin', hours_before: info.hours_before, offers_sent: offers.length, reason } });
+  res.json({ ok: true, window: 'admin', offers_sent: offers.length, offers,
+    booking: decorateBooking(db.prepare(bookingSelect + 'WHERE b.id=?').get(booking.id), req.user) });
+});
+// Mina erbjudanden (snabbokning). Att öppna/läsa reserverar ingenting.
+app.get('/api/worker/offers', auth, requireRole('worker'), (req, res) => {
+  expireStaleOffers();
+  const rows = db.prepare(`SELECT o.*, b.date, b.time, b.hours, b.address, b.city, b.postal_code,
+      b.lat, b.lng, b.worker_amount, b.price, b.commission_amount, b.supplies_fee,
+      b.status AS booking_status, b.mode, b.supplies_choice,
+      s.name AS service_name
+    FROM booking_offers o JOIN bookings b ON b.id=o.booking_id
+    JOIN services s ON s.id=b.service_id
+    WHERE o.worker_id=? ORDER BY o.id DESC LIMIT 100`).all(req.user.id);
+  res.json({ offers: rows.map(o => ({ id: o.id, booking_id: o.booking_id, round: o.round,
+    status: o.status, distance_km: o.distance_km, email_status: o.email_status,
+    expires_at: o.expires_at, sent_at: o.sent_at, seen_at: o.seen_at,
+    service_name: o.service_name, date: o.date, time: o.time, hours: o.hours,
+    area: [o.city, o.postal_code].filter(Boolean).join(' '),
+    address: o.address || '', exact_address: exactAddressText(o),
+    city: o.city || '', postal_code: o.postal_code || '',
+    priority_score: o.priority_score || 0, response: o.response || '',
+    travel_plan: travelAssessment(req.user, o.date, o.time, o.hours, o.booking_id, o),
+    worker_amount: o.worker_amount, pay_breakdown: offerPayBreakdown(o),
+    booking_status: o.booking_status,
+    supplies_choice: normalizeSuppliesChoice(o.supplies_choice),
+    reserves_nothing: true })) });
+});
+app.post('/api/worker/offers/:id/seen', auth, requireRole('worker'), (req, res) => {
+  expireStaleOffers();
+  const offer = db.prepare('SELECT * FROM booking_offers WHERE id=? AND worker_id=?')
+    .get(req.params.id, req.user.id);
+  if (!offer) return res.status(404).json({ error: 'Erbjudandet finns inte' });
+  if (offer.status === 'sent')
+    db.prepare(`UPDATE booking_offers SET status='seen', seen_at=datetime('now') WHERE id=?`)
+      .run(offer.id);
+  const fresh = db.prepare('SELECT * FROM booking_offers WHERE id=?').get(offer.id);
+  res.json({ ok: true, offer: { id: fresh.id, booking_id: fresh.booking_id,
+    status: fresh.status, seen_at: fresh.seen_at, expires_at: fresh.expires_at },
+    reserves_nothing: true,
+    message: 'Att läsa erbjudandet reserverar ingenting – först att acceptera får uppdraget.' });
+});
+// Nej/skippa ett erbjudande (t.ex. hinner inte till nästa adress):
+// ingen påföljd, erbjudandet dras tillbaka för denna arbetare och
+// närmare/ledigare arbetare prioriteras. Manuell förfrågan öppnas då
+// som snabbokning till andra arbetare.
+async function declineOfferForWorker(worker, booking, reason = '') {
+  const offer = db.prepare(`SELECT * FROM booking_offers
+    WHERE booking_id=? AND worker_id=? ORDER BY round DESC, id DESC LIMIT 1`)
+    .get(booking.id, worker.id);
+  if (offer && ['sent', 'seen'].includes(offer.status)) {
+    // 'withdrawn' + response används för kompatibilitet med äldre DB-check.
+    db.prepare(`UPDATE booking_offers SET status='withdrawn', response='declined',
+        decline_reason=?, responded_at=datetime('now') WHERE id=?`)
+      .run(reason, offer.id);
+  }
+  recordEvent(booking.id, worker.id, 'offer_declined',
+    `${worker.name} svarade Nej/skippa på erbjudandet${reason ? ': ' + reason : ''} – ingen påföljd, uppdraget prioriteras till närmare/ledigare arbetare`);
+  let offers = [];
+  if (booking.mode === 'manual' && booking.requested_worker_id === worker.id
+      && booking.status === 'pending' && !booking.worker_id) {
+    db.prepare(`UPDATE bookings SET mode='auto', requested_worker_id=NULL WHERE id=?`)
+      .run(booking.id);
+    notify(booking.customer_id, 'Städaren kunde inte – vi skickar till fler',
+      `Städningen ${booking.date} kl ${booking.time} på ${exactAddressText(booking)} har skickats till andra närliggande städare. Du behöver inte göra något.`);
+    offers = await dispatchJobOffers(booking.id,
+      { excludeWorkerIds: [worker.id], reason: 'manual_declined' });
+  }
+  return { offer_id: offer?.id || null, offers };
+}
+app.post('/api/worker/offers/:id/decline', auth, requireRole('worker'), async (req, res) => {
+  const offer = db.prepare('SELECT * FROM booking_offers WHERE id=? AND worker_id=?')
+    .get(req.params.id, req.user.id);
+  if (!offer) return res.status(404).json({ error: 'Erbjudandet finns inte' });
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(offer.booking_id);
+  if (!booking || booking.status !== 'pending' || booking.worker_id)
+    return res.status(409).json({ error: 'Uppdraget är redan taget eller avslutat' });
+  const reason = String(req.body?.reason || 'Hinner inte till nästa adress').trim().slice(0, 300);
+  const result = await declineOfferForWorker(req.user, booking, reason);
+  res.json({ ok: true, declined: true, penalty: false, ...result,
+    message: 'Du skippade erbjudandet utan påföljd. Uppdraget går vidare till närmare/ledigare arbetare.' });
+});
+app.post('/api/bookings/:id/decline-offer', auth, requireRole('worker'), async (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking || booking.status !== 'pending' || booking.worker_id)
+    return res.status(409).json({ error: 'Uppdraget är redan taget eller avslutat' });
+  if (booking.mode === 'manual' && booking.requested_worker_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta uppdrag är riktat till en annan städare' });
+  const reason = String(req.body?.reason || 'Hinner inte till nästa adress').trim().slice(0, 300);
+  const result = await declineOfferForWorker(req.user, booking, reason);
+  res.json({ ok: true, declined: true, penalty: false, ...result,
+    message: 'Du skippade erbjudandet utan påföljd. Uppdraget går vidare till närmare/ledigare arbetare.' });
+});
+// Arbetarens schema dag/vecka/månad.
+app.get('/api/worker/schedule', auth, requireRole('worker'), (req, res) => {
+  res.json(workerSchedulePayload(req.user,
+    { view: ['day', 'week', 'month'].includes(req.query.view) ? req.query.view : 'week',
+      date: req.query.date }));
+});
+// Smart dagsplanering: dagens rutt i ordning, luckor och närliggande
+// lediga uppdrag som passar i luckorna (ett tryck för att öppna).
+app.get('/api/worker/day-plan', auth, requireRole('worker'), (req, res) => {
+  const date = isValidDateStr(req.query.date) ? req.query.date : todayStr();
+  const sched = workerSchedulePayload(req.user, { view: 'day', date });
+  const day = sched.days[0] || { jobs: [], gaps: [], earnings: 0, job_count: 0 };
+  const open = db.prepare(bookingSelect + `WHERE b.status='pending' AND b.worker_id IS NULL
+      AND b.date=? AND (b.mode='auto' OR b.requested_worker_id=?) ORDER BY b.time, b.id`)
+    .all(date, req.user.id)
+    .filter(b => suppliesCompatible(req.user, normalizeSuppliesChoice(b.supplies_choice))
+      && workerAvailabilityForSlot(req.user, b.date, b.time, b.hours, b.id, b).available)
+    .map(b => {
+      const plan = travelAssessment(req.user, b.date, b.time, b.hours, b.id, b);
+      const bm = bookingMinutes(b);
+      const gap = (day.gaps || []).find(g => bm
+        && timeToMinutes(g.start) <= bm.start && bm.end <= timeToMinutes(g.end)) || null;
+      const d = distanceBetween(req.user, b);
+      return { id: b.id, date: b.date, time: b.time, hours: Number(b.hours) || 0,
+        end_time: bm ? minutesToTime(bm.end) : '', service_name: b.service_name || '',
+        customer_name: b.customer_name || '', exact_address: exactAddressText(b),
+        city: b.city || '', postal_code: b.postal_code || '',
+        distance_km: d.km, worker_amount: Number(b.worker_amount) || 0,
+        pay_breakdown: offerPayBreakdown(b), travel_plan: plan,
+        fits_gap: gap ? { start: gap.start, end: gap.end, minutes: gap.minutes } : null,
+        accept_label: 'Jag hinner – acceptera', decline_label: 'För tight – skicka vidare' };
+    })
+    .sort((a, b) => Number(b.fits_gap ? 1 : 0) - Number(a.fits_gap ? 1 : 0)
+      || Number(a.travel_plan.tight) - Number(b.travel_plan.tight)
+      || (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
+  res.json({ date, jobs: day.jobs, gaps: (day.gaps || []).filter(g => g.minutes >= 30),
+    earnings: day.earnings, job_count: day.job_count,
+    window_start: day.window_start || '', window_end: day.window_end || '',
+    travel_buffer_minutes: sched.travel_buffer_minutes,
+    suggested_jobs: open });
+});
+// Inkomstmål per månad: sätt mål, se framsteg (klart + accepterat).
+function incomeGoalPayload(worker, monthParam = '') {
+  const month = /^\d{4}-\d{2}$/.test(monthParam) ? monthParam : todayStr().slice(0, 7);
+  const rows = db.prepare(`SELECT status, worker_amount FROM bookings
+    WHERE worker_id=? AND substr(date,1,7)=?
+      AND status IN ('accepted','in_progress','completed','reviewed')`).all(worker.id, month);
+  const done = rows.filter(r => ['completed', 'reviewed'].includes(r.status))
+    .reduce((s2, r) => s2 + (Number(r.worker_amount) || 0), 0);
+  const booked = rows.filter(r => ['accepted', 'in_progress'].includes(r.status))
+    .reduce((s2, r) => s2 + (Number(r.worker_amount) || 0), 0);
+  const goal = Number(worker.monthly_income_goal) || 0;
+  const total = done + booked;
+  const avg = rows.length ? Math.round(total / rows.length) : 0;
+  return { month, goal, earned_done: done, booked_upcoming: booked, total_planned: total,
+    remaining: goal ? Math.max(0, goal - total) : 0,
+    progress_pct: goal ? Math.min(100, Math.round(total / goal * 100)) : 0,
+    jobs_count: rows.length, avg_per_job: avg,
+    jobs_needed: goal && avg && total < goal ? Math.ceil((goal - total) / avg) : 0 };
+}
+app.get('/api/worker/income-goal', auth, requireRole('worker'), (req, res) => {
+  res.json(incomeGoalPayload(req.user, req.query.month));
+});
+app.put('/api/worker/income-goal', auth, requireRole('worker'), (req, res) => {
+  const goal = Math.round(Number(req.body?.goal));
+  if (!Number.isFinite(goal) || goal < 0 || goal > 200000)
+    return res.status(400).json({ error: 'Ange ett inkomstmål mellan 0 och 200 000 kr' });
+  db.prepare('UPDATE users SET monthly_income_goal=? WHERE id=?').run(goal, req.user.id);
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  res.json({ ok: true, ...incomeGoalPayload(fresh) });
+});
+// Admin problemcenter: bara det som kräver åtgärd.
+app.get('/api/admin/problem-center', auth, requireRole('admin'), (req, res) => {
+  const complaints = db.prepare(`SELECT cp.id, cp.booking_id, cp.description, cp.created_at,
+      b.date, b.time, b.address, b.city, c.name customer_name, w.name worker_name
+    FROM complaints cp JOIN bookings b ON b.id=cp.booking_id
+    JOIN users c ON c.id=cp.customer_id LEFT JOIN users w ON w.id=cp.worker_id
+    WHERE cp.status='open' ORDER BY cp.id DESC LIMIT 50`).all();
+  const sos = db.prepare(`SELECT s.id, s.booking_id, s.note, s.created_at, b.date, b.time,
+      b.address, b.city, w.name worker_name
+    FROM sos_alerts s JOIN bookings b ON b.id=s.booking_id
+    LEFT JOIN users w ON w.id=s.worker_id
+    WHERE s.status='open' ORDER BY s.id DESC LIMIT 50`).all();
+  const lateSkips = db.prepare(`SELECT sk.id, sk.booking_id, sk.window, sk.hours_before,
+      sk.penalty_points, sk.reason, sk.created_at, b.date, b.time, b.address, b.city,
+      b.status AS booking_status, b.worker_id, w.name worker_name
+    FROM booking_skips sk JOIN bookings b ON b.id=sk.booking_id
+    JOIN users w ON w.id=sk.worker_id
+    WHERE sk.window='late' ORDER BY sk.id DESC LIMIT 50`).all();
+  const unassigned = db.prepare(bookingSelect + `WHERE b.status='pending' AND b.worker_id IS NULL
+      AND b.date<=? ORDER BY b.date, b.time LIMIT 50`).all(addDays(todayStr(), 2))
+    .map(b => decorateBooking(b, req.user));
+  res.json({ counts: { complaints: complaints.length, sos: sos.length,
+      late_skips: lateSkips.length, unassigned: unassigned.length,
+      total: complaints.length + sos.length + lateSkips.length + unassigned.length },
+    complaints, sos, late_skips: lateSkips, unassigned });
+});
+// Admin: erbjudanden skickade/accepterade, skip och e-postkö.
+app.get('/api/admin/scheduling', auth, requireRole('admin'), (req, res) => {
+  expireStaleOffers();
+  const offers = db.prepare(`SELECT o.*, w.name AS worker_name, b.date, b.time, b.hours,
+      b.address, b.city, b.postal_code, b.worker_amount, b.status AS booking_status,
+      s.name AS service_name
+    FROM booking_offers o JOIN users w ON w.id=o.worker_id
+    JOIN bookings b ON b.id=o.booking_id JOIN services s ON s.id=b.service_id
+    ORDER BY o.id DESC LIMIT 200`).all();
+  const skips = db.prepare(`SELECT sk.*, w.name AS worker_name, b.date, b.time,
+      b.status AS booking_status
+    FROM booking_skips sk JOIN users w ON w.id=sk.worker_id
+    JOIN bookings b ON b.id=sk.booking_id ORDER BY sk.id DESC LIMIT 100`).all();
+  const outbox = db.prepare(`SELECT id,user_id,booking_id,kind,to_email,subject,body,status,
+      provider,error,attempts,created_at,sent_at FROM email_outbox
+    ORDER BY id DESC LIMIT 100`).all();
+  const countBy = (rows, key) => rows.reduce((acc, r) => {
+    acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
+  res.json({ config: schedulingConfig(),
+    counts: { offers: countBy(offers, 'status'), skips: countBy(skips, 'window'),
+      email: countBy(outbox, 'status') },
+    offers, skips, email_outbox: outbox });
+});
+app.post('/api/admin/offers/expire', auth, requireRole('admin'), (req, res) => {
+  const simulate = req.body?.simulate_now;
+  const now = simulate && process.env.DCLEAN_ALLOW_TIME_SIMULATION === '1'
+    ? new Date(simulate) : new Date();
+  if (Number.isNaN(now.getTime())) return res.status(400).json({ error: 'Ogiltig tid' });
+  res.json({ ok: true, expired: expireStaleOffers(now) });
+});
+app.post('/api/admin/email-outbox/process', auth, requireRole('admin'), async (req, res) => {
+  const queued = db.prepare(`SELECT * FROM email_outbox
+    WHERE status IN ('queued','failed') ORDER BY id LIMIT 50`).all();
+  let sent = 0, test = 0, failed = 0;
+  for (const row of queued) {
+    if (!isValidEmail(row.to_email)) {
+      db.prepare(`UPDATE email_outbox SET status='skipped', error='Ingen giltig e-postadress' WHERE id=?`)
+        .run(row.id); continue;
+    }
+    try {
+      const result = await sendEmailMessage({ to: row.to_email, subject: row.subject, text: row.body });
+      const status = result.test_mode ? 'test' : 'sent';
+      db.prepare(`UPDATE email_outbox SET status=?, provider=?, error='', attempts=attempts+1,
+          sent_at=datetime('now') WHERE id=?`).run(status, result.provider, row.id);
+      db.prepare(`UPDATE booking_offers SET email_status=? WHERE booking_id=? AND worker_id=?`)
+        .run(status, row.booking_id, row.user_id);
+      if (status === 'test') test++; else sent++;
+    } catch (e) {
+      db.prepare(`UPDATE email_outbox SET status='failed', provider=?, error=?, attempts=attempts+1
+        WHERE id=?`).run(emailProvider(), String(e.message || e).slice(0, 300), row.id);
+      failed++;
+    }
+  }
+  res.json({ ok: true, processed: queued.length, sent, test, failed });
 });
 
 // Kundens förberedelse-checklista före städningen (material m.m.).
@@ -3956,6 +4919,24 @@ app.post('/api/bookings/:id/time-requests/:requestId/approve', auth,
     if (!['accepted', 'in_progress'].includes(booking.status))
       return res.status(409).json({ error: 'Extra tid kan bara läggas till en accepterad eller pågående bokning'});
     newHours = (Number(booking.hours) || 0) + request.minutes / 60;
+    const workerRow = db.prepare('SELECT * FROM users WHERE id=?').get(booking.worker_id);
+    if (workerRow) {
+      const check = workerAvailabilityForSlot(workerRow, booking.date, booking.time, newHours, booking.id, booking);
+      // Arbetstidsfönstret får överskridas vid godkänd extra tid, men
+      // aldrig överlapp mot nästa uppdrag. Tight restid kräver
+      // arbetarens "Jag hinner – acceptera" (implicit om arbetaren föreslog).
+      if (!check.available && check.reason === 'booked_overlap')
+        return res.status(409).json({ error: check.label, code: 'WORKER_UNAVAILABLE',
+          availability: check, travel_plan: check.travel_plan });
+      const travelConfirmed = [true, 1, '1', 'true', 'yes'].includes(
+        req.body?.travel_confirmed ?? req.body?.confirm_travel)
+        || request.requested_by === booking.worker_id;
+      if (check.requires_travel_confirmation && !travelConfirmed)
+        return res.status(409).json({
+          error: check.travel_plan.question + ' Arbetaren måste bekräfta att hen hinner till nästa adress.',
+          code: 'TRAVEL_CONFIRMATION_REQUIRED', availability: check,
+          travel_plan: check.travel_plan });
+    }
     calc = priceForHours(booking, newHours).calc;
   }
   const delta = applyPriceCalc(booking, calc, newHours);
@@ -4778,7 +5759,10 @@ app.get('/api/workers/:id/availability', (req, res) => {
   if (isValidDateStr(req.query.date)) {
     payload.requested = isValidTimeStr(req.query.time)
       ? workerAvailabilityForSlot(worker, req.query.date, req.query.time,
-          Math.max(1, Math.min(12, Number(req.query.hours) || 2)))
+          Math.max(1, Math.min(12, Number(req.query.hours) || 2)), null,
+          { address: req.query.address || '', postal_code: req.query.postal_code || '',
+            city: req.query.city || '', lat: validCoord(req.query.lat, 90),
+            lng: validCoord(req.query.lng, 180) })
       : { date: req.query.date, available: workerAvailableOnDate(worker, req.query.date) };
   }
   res.json(payload);
@@ -5374,7 +6358,7 @@ function planningWorker(w, booking) {
   const dist = booking ? distanceBetween(
     { lat: booking.lat, lng: booking.lng, postal_code: booking.postal_code }, pos) : { km: null, source: null };
   const avail = booking
-    ? workerAvailabilityForSlot(w, booking.date, booking.time, booking.hours, booking.id)
+    ? workerAvailabilityForSlot(w, booking.date, booking.time, booking.hours, booking.id, booking)
     : null;
   return {
     id: w.id, name: w.name, worker_code: w.worker_code || '', status: w.status,
@@ -5469,7 +6453,10 @@ app.get('/api/admin/planning', auth, requireRole('admin'), (req, res) => {
     const suggestions = workers
       .map(w => planningWorker(w, row))
       .filter(x => x.availability?.available)
-      .sort((a, b2) => (a.distance_km ?? 9999) - (b2.distance_km ?? 9999)
+      .sort((a, b2) => Number(a.availability?.travel_plan?.tight)
+          - Number(b2.availability?.travel_plan?.tight)
+        || (b2.availability?.priority_score || 0) - (a.availability?.priority_score || 0)
+        || (a.distance_km ?? 9999) - (b2.distance_km ?? 9999)
         || Number(b2.live_location.fresh) - Number(a.live_location.fresh)
         || b2.rating_avg - a.rating_avg)
       .slice(0, 5);
@@ -5568,17 +6555,28 @@ app.post('/api/admin/bookings/:id/assign', auth, requireRole('admin'), (req, res
     .get(req.body?.worker_id ?? req.body?.workerId);
   if (!workerReady(worker))
     return res.status(400).json({ error: 'Välj en godkänd arbetare med komplett profil' });
-  const avail = workerAvailabilityForSlot(worker, booking.date, booking.time, booking.hours, booking.id);
+  const avail = workerAvailabilityForSlot(worker, booking.date, booking.time, booking.hours, booking.id, booking);
   if (!avail.available)
-    return res.status(409).json({ error: avail.label, code: 'WORKER_UNAVAILABLE', availability: avail });
+    return res.status(409).json({ error: avail.label, code: 'WORKER_UNAVAILABLE',
+      availability: avail, travel_plan: avail.travel_plan });
+  const travelConfirmed = [true, 1, '1', 'true', 'yes'].includes(
+    req.body?.travel_confirmed ?? req.body?.confirm_travel);
+  if (avail.requires_travel_confirmation && !travelConfirmed)
+    return res.status(409).json({
+      error: avail.travel_plan.question + ' Tilldela en närmare/ledigare arbetare, eller bekräfta uttryckligen att arbetaren hinner.',
+      code: 'TRAVEL_CONFIRMATION_REQUIRED', availability: avail,
+      travel_plan: avail.travel_plan });
   const previousWorkerId = booking.worker_id;
   db.prepare(`UPDATE bookings SET worker_id=?, requested_worker_id=?,
       status='accepted', live_phase=CASE WHEN live_phase='' THEN '' ELSE live_phase END
       WHERE id=?`).run(worker.id, worker.id, booking.id);
+  markOffersTaken(booking.id, worker.id);
   recordEvent(booking.id, req.user.id, 'admin_assign',
     `Admin tilldelade ${worker.name} (planering/närmaste).`);
   notify(worker.id, 'Du har tilldelats ett uppdrag av admin',
-    `${booking.date} kl ${booking.time}, ${booking.hours} tim i ${booking.city || ''} ${booking.postal_code || ''}. Öppna uppdraget i appen.`);
+    `${booking.date} kl ${booking.time}, ${booking.hours} tim på ${exactAddressText(booking)}. ` +
+    (avail.travel_plan ? `Restid ca ${avail.travel_plan.total_travel_minutes} min totalt. ` : '') +
+    'Öppna uppdraget i appen.');
   notify(booking.customer_id, 'Din städare är klar',
     `${worker.name} kommer ${booking.date} kl ${booking.time}. Du kan följa uppdraget live i appen.`);
   if (previousWorkerId && previousWorkerId !== worker.id)

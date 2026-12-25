@@ -179,6 +179,45 @@ async function sendEmailCode(email, code, name = '', options = {}) {
   throw new Error(`Okänd EMAIL_PROVIDER "${provider}". Använd test, resend eller brevo.`);
 }
 
+// Generellt e-postutskick (t.ex. uppdragserbjudande till arbetare).
+// Samma leverantörer som koderna: test loggar bara, brevo/resend skickar
+// riktigt om API-nyckel + verifierad EMAIL_FROM finns.
+async function sendEmailMessage({ to, subject, text, html = '' } = {}) {
+  const provider = emailProvider();
+  const addr = normalizeEmail(to);
+  if (!isValidEmail(addr)) throw new Error('Ogiltig e-postadress');
+  const subj = String(subject || 'Dclean').slice(0, 200);
+  const bodyText = String(text || '');
+  const bodyHtml = html || `<p>${bodyText.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/\n/g, '<br>')}</p>`;
+  if (provider === 'test') {
+    console.log(`[E-POST TEST] "${subj}" till ${maskEmail(addr)} (inget riktigt mejl skickades)`);
+    return { provider: 'test', test_mode: true, status: 'simulated' };
+  }
+  const from = parseFrom(process.env.EMAIL_FROM || '');
+  if (!isValidEmail(from.email)) {
+    throw new Error('EMAIL_FROM måste vara en verifierad avsändaradress, t.ex. "Dclean <hej@dclean.se>"');
+  }
+  if (provider === 'resend') {
+    const apiKey = process.env.RESEND_API_KEY || '';
+    if (!apiKey) throw new Error('Resend är inte konfigurerat: sätt RESEND_API_KEY och EMAIL_FROM');
+    const data = await postJson('https://api.resend.com/emails',
+      { from: `${from.name} <${from.email}>`, to: [addr], subject: subj, text: bodyText, html: bodyHtml },
+      { Authorization: `Bearer ${apiKey}` });
+    return { provider: 'resend', test_mode: false, status: 'sent', reference: data.id || '' };
+  }
+  if (provider === 'brevo') {
+    const apiKey = process.env.BREVO_API_KEY || '';
+    if (!apiKey) throw new Error('Brevo är inte konfigurerat: sätt BREVO_API_KEY och EMAIL_FROM');
+    const data = await postJson('https://api.brevo.com/v3/smtp/email',
+      { sender: { name: from.name, email: from.email }, to: [{ email: addr }],
+        subject: subj, textContent: bodyText, htmlContent: bodyHtml },
+      { 'api-key': apiKey, accept: 'application/json' });
+    return { provider: 'brevo', test_mode: false, status: 'sent', reference: data.messageId || '' };
+  }
+  throw new Error(`Okänd EMAIL_PROVIDER "${provider}". Använd test, resend eller brevo.`);
+}
+
 async function sendPasswordResetCode(email, code, name = '') {
   return sendEmailCode(email, code, name,
     { purpose: 'password_reset', ttlSeconds: passwordResetCodeTtlSeconds() });
@@ -189,6 +228,6 @@ module.exports = {
   emailResendCooldownSeconds, passwordResetCodeTtlSeconds,
   passwordResetMaxAttempts, passwordResetResendCooldownSeconds,
   normalizeEmail, isValidEmail, maskEmail,
-  generateEmailCode, hashEmailCode, emailCodeMatches, sendEmailCode,
+  generateEmailCode, hashEmailCode, emailCodeMatches, sendEmailCode, sendEmailMessage,
   hashPasswordResetCode, passwordResetCodeMatches, sendPasswordResetCode,
 };

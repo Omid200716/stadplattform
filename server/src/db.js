@@ -838,4 +838,77 @@ addColumn('complaints', 'worker_remaining_amount', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('complaints', 'platform_commission_amount', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('complaints', 'material_to_worker_amount', 'INTEGER NOT NULL DEFAULT 0');
 
+// ---------- Schemaläggning: erbjudanden, skip, e-postkö ----------
+// Snabbokning skickas som erbjudande (booking_offers) till alla behöriga
+// närliggande arbetare. Att läsa erbjudandet reserverar ingenting –
+// första accept vinner atomärt. Skip av accepterat uppdrag loggas i
+// booking_skips (pålitlighetspoäng vid sen skip). E-post till arbetare
+// köas i email_outbox och skickas via Brevo/Resend om konfigurerat,
+// annars loggas den som testutskick.
+addColumn('bookings', 'offer_round', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('bookings', 'offer_expires_at', "TEXT DEFAULT ''");
+addColumn('bookings', 'skipped_count', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('bookings', 'last_skipped_by', 'INTEGER');
+addColumn('bookings', 'last_skipped_at', "TEXT DEFAULT ''");
+addColumn('users', 'reliability_penalty_points', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'late_skip_count', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'skip_count', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'monthly_income_goal', 'INTEGER NOT NULL DEFAULT 0');
+db.exec(`CREATE TABLE IF NOT EXISTS booking_offers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id),
+  worker_id INTEGER NOT NULL REFERENCES users(id),
+  round INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'sent'
+    CHECK(status IN ('sent','seen','accepted','taken','expired','withdrawn','declined')),
+  distance_km REAL,
+  distance_source TEXT DEFAULT '',
+  email_status TEXT NOT NULL DEFAULT 'queued'
+    CHECK(email_status IN ('queued','sent','test','failed','skipped')),
+  email_error TEXT DEFAULT '',
+  expires_at TEXT DEFAULT '',
+  sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+  seen_at TEXT DEFAULT '',
+  responded_at TEXT DEFAULT '',
+  UNIQUE(booking_id, worker_id, round)
+)`);
+addColumn('booking_offers', 'priority_score', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('booking_offers', 'travel_json', "TEXT DEFAULT ''");
+addColumn('booking_offers', 'response', "TEXT DEFAULT ''");
+addColumn('booking_offers', 'decline_reason', "TEXT DEFAULT ''");
+db.exec('CREATE INDEX IF NOT EXISTS idx_booking_offers_booking ON booking_offers(booking_id, round, status)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_booking_offers_worker ON booking_offers(worker_id, status, id DESC)');
+db.exec(`CREATE TABLE IF NOT EXISTS booking_skips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id),
+  worker_id INTEGER NOT NULL REFERENCES users(id),
+  skipped_by INTEGER REFERENCES users(id),
+  skipped_by_role TEXT NOT NULL DEFAULT 'worker',
+  window TEXT NOT NULL DEFAULT 'free' CHECK(window IN ('free','late','admin')),
+  hours_before REAL,
+  penalty_points INTEGER NOT NULL DEFAULT 0,
+  reason TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_booking_skips_worker ON booking_skips(worker_id, id DESC)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_booking_skips_booking ON booking_skips(booking_id, id DESC)');
+db.exec(`CREATE TABLE IF NOT EXISTS email_outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
+  booking_id INTEGER REFERENCES bookings(id),
+  kind TEXT NOT NULL DEFAULT 'job_offer',
+  to_email TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK(status IN ('queued','sent','test','failed','skipped')),
+  provider TEXT DEFAULT '',
+  error TEXT DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  sent_at TEXT DEFAULT ''
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_email_outbox_status ON email_outbox(status, id)');
+db.exec("INSERT OR IGNORE INTO settings(key,value) VALUES ('travel_buffer_minutes','30')");
+
 module.exports = { db, getSetting, setSetting, assignWorkerCode, usingPostgres };
