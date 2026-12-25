@@ -1001,3 +1001,26 @@ stadplattform/
 │   └── .env.example     Mall för miljövariabler
 └── README.md
 ```
+
+## Separat registrering + språk SV/EN (2026-12-25)
+
+- **Kund och arbetare registreras separat**, inte blandat: kund via
+  ”Boka städning” (header, bottenmeny ”Boka”, snabbokning, bokning av vald
+  städare) och arbetare via ”Jobba hos Dclean” / ”Ansök som städare” /
+  bottenmeny ”Jobba”. Rollen är fast per flöde (ingen rollväxlare i
+  formuläret), formulären korslänkar till varandra, och inloggningen länkar
+  till båda. Tvåstegsregistrering, e-post/SMS-aktivering och admin-godkännande
+  för arbetare är oförändrade: enkelt för kund, strikt för arbetare.
+- **Språkväxlare SV|EN** i headern (syns även på mobil), sparas i
+  `localStorage` (`dclean-lang`), svenska är standard. Översättning via
+  `client/src/i18n.js` (ordbok + mönster för dynamiska texter) täcker
+  startsida, navigation, registrering/inloggning, kund-/arbetar-/adminpanel,
+  bokning, kalender, chattetiketter samt fel/toasts som matchar ordboken.
+  Datum/tal följer locale (`sv-SE`/`en-GB`).
+- **Sessionsfix:** servern parsar nu `Authorization: Bearer <token>` korrekt
+  (tidigare lämnade `replace('Bearer','')` ett ledande mellanslag och
+  `jwt.verify` avvisade alla tokens med ”Ogiltig eller saknad inloggning”),
+  `SESSION_SECRET` accepteras som fallback för `JWT_SECRET`, och klienten
+  rensar bara sparad token vid 401 (inte vid nätverksfel), så sessionen
+  överlever omladdning och e-postverifieringen fungerar efter registrering
+  och inloggning.
