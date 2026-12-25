@@ -10,7 +10,10 @@
 // BankID-koder samlas in eller lagras.
 const crypto = require('crypto');
 
-const bankIdTestMode = () => process.env.BANKID_TEST_MODE !== '0' && !process.env.BANKID_PROVIDER;
+// Testläge är standard tills en riktig leverantör är konfigurerad
+// (provider + API-URL). BANKID_TEST_MODE=0/false/no/off stänger av simulering.
+const bankIdTestMode = () => !['0', 'false', 'no', 'off'].includes(String(process.env.BANKID_TEST_MODE || '').trim().toLowerCase())
+  && !(process.env.BANKID_PROVIDER && process.env.BANKID_API_URL);
 const swishTestMode = () => process.env.SWISH_TEST_MODE !== '0' && !process.env.SWISH_MERCHANT_NUMBER;
 
 function normalizeSwishNumber(value) {

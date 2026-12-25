@@ -3322,6 +3322,107 @@ app.post('/api/bookings/:id/contact-admin', auth, requireRole('worker', 'custome
     message: db.prepare('SELECT * FROM booking_messages WHERE id=? ').get(info.lastInsertRowid) });
 });
 
+// ---------- Inbyggd navigation till kundens adress ----------
+// Endast accepterad arbetare eller admin får exakt adress/rutt. Google
+// Directions används om servernyckel finns; annars ungefärlig rutt.
+const NAV_MODES = {
+  walking: { google: 'walking', speed: 5, factor: 1.15 },
+  bicycling: { google: 'bicycling', speed: 15, factor: 1.2 },
+  driving: { google: 'driving', speed: 32, factor: 1.3 },
+  transit: { google: 'transit', speed: 22, factor: 1.25 },
+};
+function decodePolyline(encoded) {
+  const points = []; let index = 0, lat = 0, lng = 0;
+  while (index < encoded.length) {
+    let shift = 0, result = 0, byte;
+    do { byte = encoded.charCodeAt(index++) - 63; result |= (byte & 0x1f) << shift; shift += 5; } while (byte >= 0x20);
+    lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+    shift = 0; result = 0;
+    do { byte = encoded.charCodeAt(index++) - 63; result |= (byte & 0x1f) << shift; shift += 5; } while (byte >= 0x20);
+    lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+  return points;
+}
+const stripHtml = (s) => String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+app.get('/api/bookings/:id/navigation', auth, async (req, res) => {
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const isAdmin = req.user.role === 'admin';
+  const isAssignedWorker = req.user.role === 'worker' && booking.worker_id === req.user.id
+    && ['accepted', 'in_progress'].includes(booking.status);
+  if (!isAdmin && !isAssignedWorker)
+    return res.status(403).json({ error: 'Navigation visas bara för accepterad arbetare eller admin' });
+  const mode = NAV_MODES[req.query.mode] ? req.query.mode : 'driving';
+  const lang = req.query.lang === 'en' ? 'en' : 'sv';
+  let destination = booking.lat != null && booking.lng != null
+    ? { lat: Number(booking.lat), lng: Number(booking.lng), source: booking.location_source || 'saved' } : null;
+  if (!destination) {
+    const geo = await geocodeAddress({ address: booking.address, postal_code: booking.postal_code, city: booking.city });
+    if (geo) {
+      destination = { lat: geo.lat, lng: geo.lng, source: geo.source };
+      db.prepare(`UPDATE bookings SET lat=?, lng=?, location_source=?,
+        location_updated_at=datetime('now') WHERE id=?`).run(geo.lat, geo.lng, geo.source || '', booking.id);
+    }
+  }
+  if (!destination) return res.status(422).json({ error: 'Adressens plats saknas ännu – kontrollera adressen eller kontakta admin.' });
+  const worker = booking.worker_id ? db.prepare('SELECT * FROM users WHERE id=?').get(booking.worker_id) : null;
+  const queryLat = validCoord(req.query.lat, 90), queryLng = validCoord(req.query.lng, 180);
+  const fallbackOrigin = worker ? workerPosition(worker) : null;
+  const origin = queryLat !== null && queryLng !== null
+    ? { lat: queryLat, lng: queryLng, source: 'current' }
+    : fallbackOrigin?.lat != null ? { lat: fallbackOrigin.lat, lng: fallbackOrigin.lng, source: fallbackOrigin.source } : null;
+  const address = [booking.address, booking.postal_code, booking.city].filter(Boolean).join(', ');
+  const external = new URLSearchParams({ api: '1', destination: address || `${destination.lat},${destination.lng}`,
+    travelmode: NAV_MODES[mode].google });
+  if (origin) external.set('origin', `${origin.lat},${origin.lng}`);
+  const base = {
+    booking_id: booking.id, mode,
+    destination: { ...destination, address,
+      approximate: ['postal', 'city'].includes(destination.source) },
+    origin, external_url: `https://www.google.com/maps/dir/?${external}`,
+    arrived: origin ? haversineKm(origin.lat, origin.lng, destination.lat, destination.lng) <= 0.15 : false,
+  };
+  if (!origin) return res.json({ ...base, provider: 'none', distance_km: null,
+    duration_minutes: null, eta_at: null, route_points: [destination], steps: [] });
+
+  const key = process.env.GOOGLE_MAPS_API_KEY || '';
+  if (key) {
+    try {
+      const q = new URLSearchParams({ origin: `${origin.lat},${origin.lng}`,
+        destination: `${destination.lat},${destination.lng}`, mode: NAV_MODES[mode].google,
+        language: lang, region: 'se', key });
+      if (mode === 'driving') q.set('departure_time', 'now');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const response = await fetch(`https://maps.googleapis.com/maps/directions/json?${q}`, { signal: ctrl.signal });
+      clearTimeout(timer);
+      const data = await response.json().catch(() => ({}));
+      const leg = data?.routes?.[0]?.legs?.[0];
+      if (data?.status === 'OK' && leg) {
+        const duration = Math.max(1, Math.round((leg.duration_in_traffic?.value || leg.duration?.value || 0) / 60));
+        return res.json({ ...base, provider: 'google',
+          distance_km: Math.round((leg.distance?.value || 0) / 100) / 10,
+          distance_text: leg.distance?.text || '', duration_minutes: duration,
+          duration_text: leg.duration_in_traffic?.text || leg.duration?.text || '',
+          eta_at: new Date(Date.now() + duration * 60000).toISOString(),
+          route_points: decodePolyline(data.routes[0].overview_polyline?.points || ''),
+          steps: (leg.steps || []).map(s => ({ instruction: stripHtml(s.html_instructions),
+            distance_text: s.distance?.text || '', duration_text: s.duration?.text || '',
+            travel_mode: s.travel_mode || '' })) });
+      }
+      console.warn('Google Directions gav ingen rutt, använder fallback:', data?.status || response.status);
+    } catch (e) { console.warn('Google Directions misslyckades, använder fallback:', e.message); }
+  }
+  const straightKm = haversineKm(origin.lat, origin.lng, destination.lat, destination.lng) || 0;
+  const distanceKm = Math.round(straightKm * NAV_MODES[mode].factor * 10) / 10;
+  const duration = Math.max(1, Math.round(distanceKm / NAV_MODES[mode].speed * 60) + (mode === 'transit' ? 8 : 2));
+  return res.json({ ...base, provider: 'fallback', approximate: true,
+    distance_km: distanceKm, duration_minutes: duration,
+    eta_at: new Date(Date.now() + duration * 60000).toISOString(),
+    route_points: [origin, destination], steps: [] });
+});
+
 // Live-vy för en bokning: status, händelselogg och meddelandetråd.
 app.get('/api/bookings/:id/live', auth, (req, res) => {
   const booking = db.prepare(bookingSelect +'WHERE b.id=? ').get(req.params.id);
