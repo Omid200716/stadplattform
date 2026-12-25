@@ -1130,8 +1130,8 @@ stadplattform/
   `booking_reminders` hindrar dubbletter; körs varje minut).
 - **Kvalitet**: före/efter-bilder med samtycke, kvalitetsstatus på
   bokningen och adminlarm vid reklamation med bildantal.
-- **Tillgänglighet**: A+-knapp för större text/knappar (sparas),
-  hjälpknapp (?) med tydlig hjälp på svenska/engelska, SV|EN som förut.
+- **Hjälp och språk**: hjälpknapp (?) med tydlig hjälp på
+  svenska/engelska, SV|EN som förut.
 
 ## Admin Live-karta
 
