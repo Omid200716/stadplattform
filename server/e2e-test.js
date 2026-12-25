@@ -253,10 +253,10 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    r.j.offers.some(o=>o.booking_id===qb.id&&o.worker_id===work2.user.id&&o.status==='taken'));
  // free skip >24h reopens, excludes skipper
  x=await req(`/api/bookings/${qb.id}/skip`,{m:'POST',t:work3.token,b:{reason:'Familjeskäl'}});
- ok('free skip >24h',x.s===200&&x.j.window==='free'&&x.j.booking?.status==='pending'&&!x.j.booking?.worker_id,
+ ok('free skip >24h',x.s===200&&x.j.skip_window==='free'&&x.j.window==='free'&&x.j.booking?.status==='pending'&&!x.j.booking?.worker_id,
    JSON.stringify(x.j).slice(0,260));
  r=await req('/api/admin/scheduling',{t:admin});
- ok('skip recorded + redispatched excl skipper',r.j.skips.some(s=>s.booking_id===qb.id&&s.window==='free')&&
+ ok('skip recorded + redispatched excl skipper',r.j.skips.some(s=>s.booking_id===qb.id&&s.skip_window==='free'&&s.window==='free')&&
    r.j.offers.some(o=>o.booking_id===qb.id&&o.round>=2&&o.worker_id===work2.user.id&&['sent','seen'].includes(o.status))&&
    !r.j.offers.some(o=>o.booking_id===qb.id&&o.round>=2&&o.worker_id===work3.user.id));
  notifs=(await req('/api/notifications',{t:cust.token})).j;
@@ -276,7 +276,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  x=await req(`/api/bookings/${lateB.id}/accept`,{m:'POST',t:work2.token,b:{}});
  ok('late-skip job accepted',x.s===200,JSON.stringify(x.j).slice(0,180));
  x=await req(`/api/bookings/${lateB.id}/skip`,{m:'POST',t:work2.token,b:{reason:'Sjuk'}});
- ok('late skip 24-2h warning+penalty',x.s===200&&x.j.window==='late'&&x.j.penalty_points===5&&!!x.j.warning,
+ ok('late skip 24-2h warning+penalty',x.s===200&&x.j.skip_window==='late'&&x.j.window==='late'&&x.j.penalty_points===5&&!!x.j.warning,
    JSON.stringify(x.j).slice(0,280));
  r=await req('/api/worker/visibility',{t:work2.token});
  ok('reliability penalty recorded',r.j.visibility?.metrics?.late_skips>=1&&
@@ -293,7 +293,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('skip <2h blocked contact admin',x.s===409&&x.j.code==='SKIP_TOO_LATE'&&/admin/i.test(x.j.error||''),
    JSON.stringify(x.j).slice(0,240));
  x=await req(`/api/admin/bookings/${soonB.id}/release`,{m:'POST',t:admin,b:{reason:'Akut'}});
- ok('admin release anytime',x.s===200&&x.j.window==='admin'&&x.j.booking?.status==='pending',
+ ok('admin release anytime',x.s===200&&x.j.skip_window==='admin'&&x.j.window==='admin'&&x.j.booking?.status==='pending',
    JSON.stringify(x.j).slice(0,240));
  r=await req('/api/admin/scheduling',{t:admin});
  ok('admin scheduling counts',r.j.counts.skips.free>=1&&r.j.counts.skips.late>=1&&r.j.counts.skips.admin>=1&&
