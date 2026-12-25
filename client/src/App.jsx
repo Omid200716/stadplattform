@@ -195,6 +195,11 @@ function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
           {other ? (user?.role === 'worker' ? `Kund: ${other}` : `Städare: ${other}`) : 'Ingen städare ännu'}
           {b.city ? ` · ${b.city}` : ''}
         </span>
+        {b.job_flow && ['accepted', 'in_progress'].includes(b.status) && (
+          <span className="booking-step-label">
+            Steg {b.job_flow.current_step} av 8 · {b.job_flow.steps?.[b.job_flow.current_step - 1]?.label}
+          </span>
+        )}
       </span>
       <span className="booking-summary-side">
         <strong>{kr(b.price)}</strong>
@@ -204,7 +209,7 @@ function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
   );
 }
 
-function BookingActionBar({ b, user, onChat, onCall, onNavigate }) {
+function BookingActionBar({ b, user, onChat, onOpenChat, onCall, onNavigate, onOpenNav, hideMaps = false }) {
   const showChat = canChatBooking(b, user) && user?.role !== 'admin';
   const showAddress = canSeeExactAddress(b, user);
   const googleUrl = showAddress ? googleDirectionsUrl(b) : '';
@@ -212,7 +217,7 @@ function BookingActionBar({ b, user, onChat, onCall, onNavigate }) {
   return (
     <div className="booking-action-bar" aria-label="Snabbval för bokningen">
       {showChat && (
-        <button type="button" className="btn" onClick={() => onChat?.(b)}>
+        <button type="button" className="btn" onClick={() => (onChat || onOpenChat)?.(b)}>
           <Icon name="message" size={19} /> Skriv meddelande
         </button>
       )}
@@ -221,13 +226,13 @@ function BookingActionBar({ b, user, onChat, onCall, onNavigate }) {
           <Icon name="phone" size={19} /> Ring i appen
         </button>
       )}
-      {showAddress && googleUrl && (
+      {!hideMaps && showAddress && googleUrl && (
         <a className="btn" href={googleUrl} target="_blank" rel="noreferrer">
           <Icon name="pin" size={19} /> Öppna i Google Maps
         </a>
       )}
-      {showAddress && onNavigate && user?.role !== 'customer' && (
-        <button type="button" className="btn ghost" onClick={() => onNavigate(b)}>
+      {!hideMaps && showAddress && (onNavigate || onOpenNav) && user?.role !== 'customer' && (
+        <button type="button" className="btn ghost" onClick={() => (onNavigate || onOpenNav)?.(b)}>
           <Icon name="pin" size={19} /> Karta i Dclean
         </button>
       )}
@@ -2477,14 +2482,17 @@ function QrCode({ payload, size = 168 }) {
   } catch { return <p className="muted">QR-koden kunde inte visas – använd engångskoden nedan.</p>; }
 }
 
-// Digitalt ID-kort: foto, namn, unikt Dclean-ID och QR med roterande
-// engångskod (byter var 30:e sekund) som kunden verifierar vid dörren.
+// Digitalt ID-kort: vändbart kort (tryck/klicka eller Enter/Blanksteg).
+// Framsida: foto, namn, unikt Dclean-ID, QR + roterande engångskod.
+// Baksida: foto, nivå, betyg, erfarenhet, språk, område, giltighet,
+// medlem sedan. Kunden verifierar framsidan vid dörren.
 function WorkerIdCard({ user, showToast }) {
   const [card, setCard] = useState(null);
   const [seconds, setSeconds] = useState(null);
+  const [flipped, setFlipped] = useState(false);
   const load = () => api('/api/worker/id-card').then(d => {
     setCard(d.id_card); setSeconds(d.id_card?.code_expires_in_seconds ?? null);
-  }).catch(err => showToast && showToast( err.message));
+  }).catch(err => showToast && showToast(err.message));
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, []); // eslint-disable-line
   useEffect(() => {
     if (seconds === null) return;
@@ -2493,37 +2501,113 @@ function WorkerIdCard({ user, showToast }) {
     return () => clearTimeout(t);
   }, [seconds]); // eslint-disable-line
   if (!card) return <div className="card"><p className="muted">Hämtar ditt ID-kort…</p></div>;
+
+  const blocked = card.id_card_blocked;
+  const statusLabel = blocked ? 'ID spärrat'
+    : card.status === 'approved' ? 'Godkänd städare' : 'Väntar på godkännande';
+  const rating = card.rating_count
+    ? `${Number(card.rating_avg).toFixed(1).replace('.', ',')} av 5 (${card.rating_count})`
+    : 'Inga betyg ännu';
+  const experience = Number(card.experience_years) > 0
+    ? `${String(card.experience_years).replace('.', ',')} år` : 'Ny på Dclean';
+  const validity = blocked ? 'Spärrat'
+    : card.validity === 'active' || card.status === 'approved'
+      ? 'Aktivt – gäller tills vidare' : 'Väntar på godkännande';
+  const memberSince = card.member_since ? fmtDate(String(card.member_since).slice(0, 10)) : '–';
+  const levelName = card.level?.name || 'Brons';
+
+  const flip = () => setFlipped(v => !v);
+  const onCardClick = (e) => {
+    if (e.target.closest('button, a, input, select, textarea')) return;
+    flip();
+  };
+  const onCardKey = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); }
+  };
+
+  const facts = [
+    ['Nivå', `${levelName}${card.completed_jobs ? ` · ${card.completed_jobs} jobb` : ''}`],
+    ['Betyg', rating],
+    ['Erfarenhet', experience],
+    ['Språk', card.languages || '–'],
+    ['Område', card.area || card.city || '–'],
+    ['Medlem sedan', memberSince],
+    ['Giltighet', validity],
+    ['Identitet', card.bankid_verified ? 'BankID-verifierad' : 'Ej BankID-verifierad ännu'],
+  ];
+
   return (
-    <div className={'id-card' + (card.id_card_blocked ? ' blocked' : '')}>
-      <div className="id-card-top">
-        <span className="id-card-brand"> Dclean</span>
-        <span className={'badge ' + (card.id_card_blocked ? 'disputed' : 'approved')}>
-          {card.id_card_blocked ? 'ID spärrat' : card.status === 'approved' ? 'Godkänd städare' : ' Väntar på godkännande'}
-        </span>
-      </div>
-      <div className="id-card-main">
-        <Avatar name={card.name} size="xl" photoUrl={card.photo_url} />
-        <div>
-          <h3 style={{ fontSize: 24 }}>{card.name}</h3>
-          <div className="worker-code">{card.worker_code}</div>
-          <p className="muted">{card.area || ''}{card.rating_count ? ` · betyg ${Number(card.rating_avg).toFixed(1).replace('.', ',')} av 5 (${card.rating_count})` : ''}</p>
-          <p className="muted small-text">
-            {card.bankid_verified ? 'BankID-verifierad · ' : ''}{card.account_activated ? (card.email_verified ? 'E-post aktiverad' : 'SMS-verifierad') : 'Ej aktiverad'}
-          </p>
-        </div>
-        {!card.id_card_blocked && <QrCode payload={card.qr_payload} />}
-      </div>
-      {card.id_card_blocked
-        ? <p className="warn-box">Ditt ID-kort är spärrat av admin{card.block_reason ? ': ' + card.block_reason : ''}. Kontakta Dclean.</p>
-        : (
-          <div className="id-card-code">
-            <span>Engångskod till kunden:</span>
-            <strong>{card.one_time_code}</strong>
-            <span className="muted">ny kod om {seconds ?? '–'} s</span>
-            <button type="button" className="btn ghost small" onClick={load}><Icon name="refresh" size={15} /> Ny kod</button>
+    <div>
+      <div
+        className={'id-flip' + (flipped ? ' flipped' : '') + (blocked ? ' blocked' : '')}
+        role="button" tabIndex={0} aria-pressed={flipped}
+        aria-label="Vänd ID-kortet"
+        onClick={onCardClick} onKeyDown={onCardKey}
+      >
+        <div className="id-flip-inner">
+          {/* ---------- Framsida ---------- */}
+          <div className="id-face id-front" aria-hidden={flipped}>
+            <div className="id-card-top">
+              <span className="id-card-brand">Dclean</span>
+              <span className={'badge ' + (blocked ? 'disputed' : 'approved')}>{statusLabel}</span>
+            </div>
+            <div className="id-card-main">
+              <Avatar name={card.name} size="xl" photoUrl={card.photo_url} />
+              <div className="id-front-info">
+                <h3>{card.name}</h3>
+                <div className="worker-code">{card.worker_code}</div>
+                <p className="muted">
+                  {card.area || ''}{card.rating_count ? ` · betyg ${rating}` : ''}
+                </p>
+                <p className="muted small-text">
+                  {card.bankid_verified ? 'BankID-verifierad · ' : ''}
+                  {card.account_activated ? (card.email_verified ? 'E-post aktiverad' : 'SMS-verifierad') : 'Ej aktiverad'}
+                </p>
+              </div>
+              {!blocked && <QrCode payload={card.qr_payload} size={132} />}
+            </div>
+            {blocked
+              ? <p className="warn-box">Ditt ID-kort är spärrat av admin{card.block_reason ? ': ' + card.block_reason : ''}. Kontakta Dclean.</p>
+              : (
+                <div className="id-card-code">
+                  <span>Engångskod till kunden:</span>
+                  <strong>{card.one_time_code}</strong>
+                  <span className="muted">ny kod om {seconds ?? '–'} s</span>
+                  <button type="button" className="btn ghost small" onClick={(e) => { e.stopPropagation(); load(); }}>
+                    <Icon name="refresh" size={15} /> Ny kod
+                  </button>
+                </div>
+              )}
+            <p className="id-flip-hint"><Icon name="refresh" size={14} /> Tryck på kortet för att se baksidan</p>
           </div>
-        )}
-      <p className="muted small-text" style={{ marginTop: 10 }}>
+
+          {/* ---------- Baksida ---------- */}
+          <div className="id-face id-back" aria-hidden={!flipped}>
+            <div className="id-card-top">
+              <span className="id-card-brand">Dclean</span>
+              <span className={'badge ' + (blocked ? 'disputed' : 'approved')}>{statusLabel}</span>
+            </div>
+            <div className="id-back-head">
+              <Avatar name={card.name} size="lg" photoUrl={card.photo_url} />
+              <div>
+                <h3>{card.name}</h3>
+                <div className="worker-code">{card.worker_code}</div>
+                {card.headline && <p className="muted">{card.headline}</p>}
+              </div>
+              <span className={'id-level-chip level-' + (card.level?.key || 'bronze')}>
+                <Icon name="award" size={15} /> {levelName}
+              </span>
+            </div>
+            <dl className="id-facts">
+              {facts.map(([label, value]) => (
+                <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+              ))}
+            </dl>
+            <p className="id-flip-hint"><Icon name="refresh" size={14} /> Tryck på kortet för att se framsidan</p>
+          </div>
+        </div>
+      </div>
+      <p className="muted small-text" style={{ marginTop: 10, maxWidth: 560 }}>
         Visa ID-kortet vid dörren. Kunden kontrollerar foto, namn, ID och engångskod innan arbetet startar.
         Endast du får utföra uppdraget – att skicka en ersättare är förbjudet och leder till avstängning.
       </p>
@@ -2653,627 +2737,700 @@ function LiveMap({ b }) {
 
 /* Live-vy för ett uppdrag: steg, ETA/karta, progress, paus, admin-kontakt.
    Uppdateras via Socket.IO + periodisk hämtning. */
-function LiveTracker({ b: initial, user, reload, showToast, onOpenChat = null, onCall = null }) {
+function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }) {
   const [data, setData] = useState(null);
-  const [nowTick, setNowTick] = useState(Date.now());
-  const [shareLoc, setShareLoc] = useState(true);
-  const [etaInput, setEtaInput] = useState('');
-  const [pauseReason, setPauseReason] = useState('no_access');
-  const [pauseNote, setPauseNote] = useState('');
-  const [showPause, setShowPause] = useState(false);
+  const [msg, setMsg] = useState('');
   const [adminMsg, setAdminMsg] = useState('');
-  const [replyTo, setReplyTo] = useState('worker');
-  const [remoteFile, setRemoteFile] = useState(null);
-  const [showNoAccess, setShowNoAccess] = useState(false);
-  const [noAccessNote, setNoAccessNote] = useState('');
-  const [extraMinutes, setExtraMinutes] = useState(30);
-  const [entryEditMode, setEntryEditMode] = useState('home');
-  const [entryEditInstructions, setEntryEditInstructions] = useState('');
-  const [showNavigation, setShowNavigation] = useState(false);
+  const [eta, setEta] = useState('');
   const [busy, setBusy] = useState(false);
+  const [tick, setTick] = useState(0);
+  const [showNav, setShowNav] = useState(false);
+  const [pauseOpen, setPauseOpen] = useState(false);
+  const [pauseReason, setPauseReason] = useState('Kunden är inte hemma');
+  const [pauseNote, setPauseNote] = useState('');
+  const [extraOpen, setExtraOpen] = useState(false);
+  const [extraMinutes, setExtraMinutes] = useState(30);
+  const [entryEditOpen, setEntryEditOpen] = useState(false);
+  const [entryEditMode, setEntryEditMode] = useState(entryOf(initial).mode);
+  const [entryEditInstructions, setEntryEditInstructions] = useState(entryOf(initial).instructions || '');
+  const [skipConfirm, setSkipConfirm] = useState(false);
+  const [ordinaryConfirm, setOrdinaryConfirm] = useState(false);
+  const [continueConfirm, setContinueConfirm] = useState(false);
+  const [remotePhoto, setRemotePhoto] = useState(null);
   const b = data?.booking || initial;
-  const live = b.live || {};
-  const phase = live.phase || 'booked';
-  const isWorker = user?.role === 'worker' && b.worker_id === user.id;
-  const isCustomer = user?.role === 'customer' && b.customer_id === user.id;
-  const isAdmin = user?.role === 'admin';
   const entry = entryOf(b);
-  useEffect(() => {
-    setEntryEditMode(entryOf(initial).mode);
-    setEntryEditInstructions(entryOf(initial).instructions || '');
-  }, [initial.id]); // eslint-disable-line
-  const active = ['booked', 'on_the_way', 'arrived', 'in_progress', 'paused'].includes(phase)
-    && b.status !== 'cancelled';
+  const isWorker = user.role === 'worker' && b.worker_id === user.id;
+  const isCustomer = user.role === 'customer' && b.customer_id === user.id;
+  const isAdmin = user.role === 'admin';
+  const live = b.live || {};
+  const phase = live.phase || b.live_phase || 'booked';
+  const flow = b.job_flow || {
+    current_step: ['completed', 'reviewed', 'cancelled'].includes(b.status) ? 8
+      : b.status === 'in_progress' ? 5
+      : b.identity_verified_at ? 4
+      : b.checkin_at ? 3 : b.on_the_way_at ? 2 : 1,
+    total_steps: 8,
+    steps: [
+      ['accepted', 'Uppdrag accepterat'], ['on_the_way', 'På väg'],
+      ['arrived', 'Framme och insläpp'], ['before_photos', 'Före-bilder'],
+      ['cleaning', 'Städning pågår'], ['after_photos', 'Efter-bilder'],
+      ['finish', 'Klart med städningen'], ['summary', 'Sammanfattning'],
+    ].map(([key, label], i) => ({ number: i + 1, key, label, state: 'locked' })),
+    before_photos: { count: b.photo_counts?.before || 0, consent: Boolean(b.photo_consent) },
+    after_photos: { count: b.photo_counts?.after || 0, consent: Boolean(b.photo_consent) },
+    early_finish: null,
+  };
+  const step = flow.current_step || 1;
+  const steps = (flow.steps || []).map(s => ({
+    ...s, state: s.number < step ? 'done' : s.number === step ? 'current' : 'locked',
+  }));
+  const currentLabel = steps[step - 1]?.label || 'Uppdrag';
+  const tr = b.time_request || null;
+  const noAccess = b.no_access || null;
+  const remote = entry.remote || {};
+  const delay = b.delay || {};
+  const early = flow.early_finish || null;
 
-  const loadLive = () => api(`/api/bookings/${initial.id}/live`).then(setData).catch(() => {});
-  useEffect(() => { loadLive(); }, [initial.id, initial.status, initial.live?.phase]); // eslint-disable-line
+  const load = useCallback(() => {
+    api(`/api/bookings/${initial.id}/live`).then(setData).catch(() => {});
+  }, [initial.id]);
+  useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    if (!active) return;
-    const t = setInterval(loadLive, 15000);
-    const socket = io({ auth: { token: getToken() } });
-    socket.on('booking-live', (payload) => {
-      if (payload?.booking?.id === initial.id) { setData(d => ({ ...(d || {}), booking: payload.booking })); loadLive(); reload?.(); }
-    });
-    return () => { clearInterval(t); socket.disconnect(); };
-  }, [initial.id, active]); // eslint-disable-line
+    const socket = getSocket();
+    if (!socket) return undefined;
+    const onUpdate = (payload) => {
+      if (payload?.bookingId === initial.id) { load(); reload && reload(); }
+    };
+    socket.on('booking:live', onUpdate);
+    socket.on('booking:updated', onUpdate);
+    return () => { socket.off('booking:live', onUpdate); socket.off('booking:updated', onUpdate); };
+  }, [initial.id, load, reload]);
+  useEffect(() => { setSkipConfirm(false); setOrdinaryConfirm(false); setContinueConfirm(false); }, [step]);
   useEffect(() => {
-    if (!['in_progress', 'paused', 'on_the_way', 'no_access'].includes(phase) &&
-        !b.no_access?.active && !entry.remote?.pending) return;
-    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    if (!(b.status === 'in_progress' && step === 5 && phase !== 'paused')) return undefined;
+    const t = setInterval(() => setTick(v => v + 1), 1000);
     return () => clearInterval(t);
-  }, [phase, b.no_access?.active, entry.remote?.pending]); // eslint-disable-line
-  // Arbetaren delar position automatiskt under på-väg-fasen (med tillstånd).
+  }, [b.status, step, phase]);
+
+  // Arbetaren delar position automatiskt medan hen är på väg/på plats.
   useEffect(() => {
-    if (!isWorker || phase !== 'on_the_way' || !live.location_shared || !navigator.geolocation) return;
+    if (!isWorker || !['accepted', 'in_progress'].includes(b.status) || step >= 6) return undefined;
+    if (!navigator.geolocation) return undefined;
     let last = 0;
-    const watch = navigator.geolocation.watchPosition((p) => {
-      if (Date.now() - last < 20000) return;
-      last = Date.now();
+    const send = (pos) => {
+      const now = Date.now();
+      if (now - last < 15000) return;
+      last = now;
       api(`/api/bookings/${b.id}/live-location`, {
-        method: 'POST', body: { lat: p.coords.latitude, lng: p.coords.longitude, share_location: true },
-      }).then(() => loadLive()).catch(() => {});
-    }, () => {}, { maximumAge: 30000, timeout: 10000 });
+        method: 'POST',
+        body: { lat: pos.coords.latitude, lng: pos.coords.longitude },
+      }).then(() => load()).catch(() => {});
+    };
+    const watch = navigator.geolocation.watchPosition(send, () => {},
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
     return () => navigator.geolocation.clearWatch(watch);
-  }, [isWorker, phase, live.location_shared, b.id]); // eslint-disable-line
+  }, [isWorker, b.id, b.status, step, load]);
 
-  const act = async (action, body = {}, msg = '') => {
+  const act = async (path, body = {}, success = '', method = 'POST') => {
     setBusy(true);
     try {
-      await api(`/api/bookings/${b.id}/${action}`, { method: 'POST', body });
-      if (msg) showToast(msg);
-      setShowPause(false); setPauseNote('');
-      await loadLive(); reload?.();
-    } catch (err) { showToast( err.message); }
-    setBusy(false);
+      const out = await api(`/api/bookings/${b.id}${path}`, { method, body });
+      if (success) showToast(success);
+      setMsg(''); setAdminMsg('');
+      load(); reload && reload();
+      return out;
+    } catch (err) {
+      showToast(err.message);
+      load();
+      return null;
+    } finally { setBusy(false); }
   };
-  const actPut = async (action, body = {}, msg = '') => {
+  const actSequence = async (actions, success = '') => {
     setBusy(true);
     try {
-      await api(`/api/bookings/${b.id}/${action}`, { method: 'PUT', body });
-      if (msg) showToast(msg);
-      await loadLive(); reload?.();
-    } catch (err) { showToast( err.message); }
-    setBusy(false);
-  };
-  const sendRemote = async () => {
-    const coords = await getCoords();
-    if (!coords) { showToast('Position krävs för fjärrverifiering – tillåt platsåtkomst.'); return; }
-    if (!remoteFile) { showToast('Ta ett foto vid dörren först.'); return; }
-    const fd = new FormData();
-    fd.append('photo', remoteFile);
-    fd.append('lat', String(coords.lat)); fd.append('lng', String(coords.lng));
-    setBusy(true);
-    try {
-      await apiUpload(`/api/bookings/${b.id}/remote-verification`, fd);
-      showToast('Skickat! Kunden godkänner insläppet i appen (admin efter 15 min utan svar).');
-      setRemoteFile(null); await loadLive(); reload?.();
-    } catch (err) { showToast( err.message); }
-    setBusy(false);
-  };
-  const reportNoAccess = async () => {
-    const coords = await getCoords();
-    setShowNoAccess(false);
-    act('no-access', { note: noAccessNote.trim(), ...(coords || {}) },
-      'Timern har startat – kund och admin är notifierade. Chatta eller ring i appen.');
-    setNoAccessNote('');
-  };
-  const arrivedNotice = async () => {
-    const coords = isWorker ? await getCoords() : null;
-    act('arrived-notice', coords || {}, 'Motparten har fått besked att du är framme');
-  };
-  const goOnTheWay = async () => {
-    const coords = shareLoc ? await getCoords() : null;
-    if (shareLoc && !coords) showToast('Position kunde inte hämtas – kunden ser ETA utan karta.');
-    act('on-the-way', {
-      share_location: shareLoc, ...(coords || {}),
-      ...(etaInput ? { eta_minutes: Number(etaInput) } : {}),
-    }, 'Kunden har fått notis om att du är på väg!');
-  };
-  const checkin = async () => {
-    const coords = await getCoords();
-    act('checkin', coords || {}, 'Incheckad! Visa ditt ID-kort för kunden vid dörren.');
-  };
-  const sendAdminMsg = async () => {
-    if (adminMsg.trim().length < 3) return;
-    setBusy(true);
-    try {
-      if (isAdmin) await api(`/api/admin/bookings/${b.id}/message`, { method: 'POST', body: { message: adminMsg.trim(), recipient: replyTo } });
-      else await api(`/api/bookings/${b.id}/contact-admin`, { method: 'POST', body: { message: adminMsg.trim() } });
-      showToast(isAdmin ? 'Svar skickat' : 'Meddelande skickat till admin');
-      setAdminMsg(''); await loadLive(); reload?.();
-    } catch (err) { showToast( err.message); }
-    setBusy(false);
+      let out = null;
+      for (const [path, body] of actions) {
+        out = await api(`/api/bookings/${b.id}${path}`, { method: 'POST', body: body || {} });
+      }
+      if (success) showToast(success);
+      load(); reload && reload();
+      return out;
+    } catch (err) {
+      showToast(err.message); load(); return null;
+    } finally { setBusy(false); }
   };
 
-  // Tidsberäkning som tickar live mellan serverhämtningarna.
-  const serverNow = live.server_now ? new Date(live.server_now).getTime() : nowTick;
-  const drift = Math.max(0, (nowTick - serverNow) / 1000);
-  const elapsed = live.elapsed_seconds == null ? null
-    : live.elapsed_seconds + (phase === 'in_progress' ? drift : 0);
-  const remaining = elapsed == null ? live.remaining_seconds
-    : Math.max(0, (live.planned_seconds || 0) - elapsed);
-  const progress = elapsed == null || !live.planned_seconds ? (live.progress_pct || 0)
-    : Math.min(100, Math.round(elapsed / live.planned_seconds * 100));
-  const etaInMin = live.eta_at
-    ? Math.max(0, Math.round((new Date(live.eta_at).getTime() - nowTick) / 60000)) : live.eta_minutes;
-  const stepIdx = phase === 'paused' ? 3 : Math.max(0, LIVE_STEPS.findIndex(([id]) => id === phase));
-  const pauseReasons = data?.pause_reasons || PAUSE_REASON_FALLBACK;
-  const noAccessSeconds = b.no_access?.deadline_at
-    ? Math.max(0, Math.round((new Date(b.no_access.deadline_at).getTime() - nowTick) / 1000))
-    : b.no_access?.seconds_left;
-  const noAccessLeft = noAccessSeconds == null ? '–'
-    : `${Math.floor(noAccessSeconds / 60)}:${String(noAccessSeconds % 60).padStart(2, '0')}`;
-  const events = data?.events || [];
-  const messages = data?.messages || [];
+  if (!['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status)) return null;
 
-  if (b.status === 'cancelled') return null;
-  return (
-    <div className={'live-tracker' + (phase === 'paused' ? ' paused' : '')}>
-      <div className="live-head">
-        <strong>{active && <span className="live-dot" aria-hidden="true" />} Live: {live.label || phase}</strong>
-        {phase === 'on_the_way' && (
-          <span className="muted">
-            {etaInMin != null ? ` Framme om ca ${etaInMin} min${live.eta_at ? ` (kl ${fmtClock(live.eta_at)})` : ''}` : ' ETA saknas'}
-            {live.distance_km != null && ` ·  ${String(live.distance_km).replace('.', ',')} km bort`}
-            {!live.location_shared && ' · position delas inte'}
-          </span>
-        )}
-        {phase === 'arrived' && <span className="muted"> {b.identity_verified_at ? 'Identitet verifierad – redo att starta' : 'Kontrollera ID-kortet vid dörren'}</span>}
-        {phase === 'completed' && <span className="muted"> Kunden har 48h att bekräfta eller reklamera</span>}
+  const workedSeconds = (live.worked_seconds || 0) +
+    (b.status === 'in_progress' && step === 5 && phase !== 'paused' ? tick : 0);
+  const workedMinutes = Math.floor(workedSeconds / 60);
+  const plannedMinutes = Math.round((Number(b.hours) || 0) * 60);
+  const progress = plannedMinutes ? Math.min(100, Math.round((workedMinutes / plannedMinutes) * 100)) : 0;
+  const fmtDuration = (minutes) => minutes >= 60
+    ? `${Math.floor(minutes / 60)} tim ${minutes % 60} min` : `${minutes} min`;
+  const materialLabel = b.material_mode === 'worker_brings' ? 'Städaren tar med eget material'
+    : b.material_mode === 'customer_provides' ? 'Kunden tillhandahåller material' : 'Material enligt överenskommelse';
+  const checklist = Array.isArray(b.preparation_checklist) ? b.preparation_checklist : [];
+  const paymentLabel = b.payment_status === 'paid_out' ? 'Utbetald till städaren'
+    : b.payment_status === 'released' ? 'Släppt till städaren'
+    : b.payment_status === 'awaiting_confirmation' ? 'Väntar på kundens bekräftelse (48 timmar)'
+    : b.payment_status === 'disputed' ? 'Fryst under reklamation'
+    : 'Hålls säkert av Dclean';
+
+  const summaryRows = (
+    <div className="job-summary-rows">
+      <div><span>Tjänst</span><strong>{b.service_name || 'Städning'} · {b.hours} tim</strong></div>
+      <div><span>Datum och tid</span><strong>{fmtDate(b.date)} kl {fmtClock(b.time)}</strong></div>
+      <div><span>{isWorker ? 'Kund' : 'Städare'}</span>
+        <strong>{isWorker ? (b.customer_name || 'Kund') : (b.worker_name || 'Städare')}
+          {!isWorker && b.worker_code ? ` · ${b.worker_code}` : ''}</strong></div>
+      <div><span>Adress</span><strong>{b.address || 'Adress visas för accepterad städare'}</strong></div>
+      <div><span>Insläpp</span><strong>{entry.label}</strong></div>
+      <div><span>Material</span><strong>{materialLabel}</strong></div>
+      <div><span>Pris</span><strong>{money(b.price)} totalt · {money(b.worker_amount)} till städaren</strong></div>
+      {b.notes && <div><span>Önskemål</span><strong>{b.notes}</strong></div>}
+    </div>
+  );
+
+  const contactBar = (hideMaps = false) => (
+    <BookingActionBar b={b} user={user} onOpenChat={onOpenChat} onCall={onCall}
+      onOpenNav={() => setShowNav(true)} hideMaps={hideMaps} />
+  );
+
+  const timeRequestBox = tr && (
+    <div className="warn-box job-alert">
+      <strong>{tr.type === 'early_finish'
+        ? 'Klart tidigare – kunden ska bekräfta prisjusteringen'
+        : `Extra tid ${tr.minutes} min väntar på godkännande`}</strong>
+      <p className="muted small-text">
+        {tr.type === 'early_finish'
+          ? <>Arbetad tid {fmtDuration(tr.actual_minutes || workedMinutes)} · debiteras {fmtDuration(tr.billed_minutes || 0)}.
+              Nytt pris {money(tr.new_price)} (åter {money(tr.refund_amount)} till kunden).</>
+          : <>Nytt pris {money(tr.new_price)} (+{money(tr.price_delta)}).</>}
+      </p>
+      <div className="btn-row">
+        {((isCustomer && tr.requested_by_role === 'worker') ||
+          (isWorker && tr.requested_by_role === 'customer')) && <>
+          <button className="btn" disabled={busy}
+            onClick={() => act(`/time-requests/${tr.id}/approve`, {}, 'Godkänt')}>
+            {tr.type === 'early_finish' ? 'Bekräfta pris och avslut' : 'Godkänn extra tid'}
+          </button>
+          <button className="btn ghost" disabled={busy}
+            onClick={() => act(`/time-requests/${tr.id}/reject`, {}, 'Avvisat')}>Avvisa</button>
+        </>}
+        {((isWorker && tr.requested_by_role === 'worker') ||
+          (isCustomer && tr.requested_by_role === 'customer')) &&
+          <button className="btn ghost" disabled={busy}
+            onClick={() => act(`/time-requests/${tr.id}/cancel`, {}, 'Förfrågan avbruten')}>
+            Avbryt förfrågan
+          </button>}
+        {isAdmin && <span className="muted small-text">Admin ser förfrågan – kunden/arbetaren beslutar.</span>}
       </div>
+    </div>
+  );
 
-      <ol className="live-steps" aria-label="Uppdragets steg">
-        {LIVE_STEPS.map(([id, icon, label], i) => (
-          <li key={id} className={i < stepIdx ? 'done' : i === stepIdx ? 'current' : ''}>
-            <span className="live-step-icon"><Icon name={phase === 'paused' && id === 'in_progress' ? 'clock' : icon} size={19} /></span>
-            <span>{phase === 'paused' && id === 'in_progress' ? 'Pausad' : label}</span>
+  const noAccessBox = noAccess?.active && (
+    <div className="warn-box job-alert">
+      <strong>Städaren kommer inte in</strong>
+      <p className="muted small-text">
+        Väntetid sedan {fmtDate(noAccess.started_at)}
+        {noAccess.minutes_left > 0 ? ` · ${noAccess.minutes_left} min kvar innan avgift kan tas ut` : ' · väntetiden är slut'}.
+        {noAccess.note ? ` ${noAccess.note}` : ''}
+      </p>
+      <div className="btn-row">
+        {(isCustomer || isAdmin) &&
+          <button className="btn" disabled={busy}
+            onClick={() => act('/no-access/resolve', {}, 'Markerat som löst')}>Problemet är löst</button>}
+        {isWorker &&
+          <button className="btn" disabled={busy}
+            onClick={() => act('/no-access/resolve', {}, 'Markerat som löst')}>Jag kom in</button>}
+        {isWorker && noAccess.can_cancel &&
+          <button className="btn ghost" disabled={busy}
+            onClick={() => act('/no-access/cancel', {}, 'Uppdraget avbrutet – kompensation registrerad')}>
+            Avbryt uppdraget
+          </button>}
+      </div>
+    </div>
+  );
+
+  const remoteBox = entry.mode === 'remote' && step === 3 && (
+    <div className="job-step-box">
+      <h3>Fjärrverifiering</h3>
+      {remote.pending
+        ? <p className="muted">Städaren väntar vid dörren. Kontrollera foto och position och godkänn insläppet.</p>
+        : remote.approved
+          ? <p className="ok-box">Insläppet är godkänt.</p>
+          : <p className="muted">När städaren är framme skickas position och dörrfoto för godkännande.</p>}
+      {remote.photo_url && <img className="remote-door-photo" src={remote.photo_url} alt="Foto vid dörren" />}
+      {remote.distance_m !== null && remote.distance_m !== undefined &&
+        <p className="muted small-text">Ca {remote.distance_m} m från adressen.</p>}
+      {isWorker && !remote.approved && <>
+        <label className="file-label">Foto vid dörren
+          <input type="file" accept="image/*" capture="environment"
+            onChange={e => setRemotePhoto(e.target.files?.[0] || null)} />
+        </label>
+        <p className="muted small-text">Position hämtas automatiskt när du skickar.</p>
+      </>}
+      {(isCustomer || (isAdmin && remote.admin_can_approve)) && remote.pending &&
+        <div className="btn-row">
+          <button className="btn" disabled={busy}
+            onClick={() => act('/remote-verification/approve', {}, 'Insläpp godkänt')}>Godkänn insläpp</button>
+          <button className="btn ghost" disabled={busy}
+            onClick={() => act('/remote-verification/reject', {}, 'Insläpp avvisat')}>Avvisa</button>
+        </div>}
+      {isAdmin && remote.pending && !remote.admin_can_approve &&
+        <p className="muted small-text">Admin kan godkänna efter 15 min utan kundens svar.</p>}
+    </div>
+  );
+
+  const sendRemote = () => {
+    if (!remotePhoto) { showToast('Ta ett foto vid dörren först.'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const finish = (coords) => act('/remote-verification', {
+        lat: coords?.latitude, lng: coords?.longitude, photo_data_url: reader.result,
+      }, 'Skickat för godkännande');
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(p => finish(p.coords), () => finish(null),
+          { enableHighAccuracy: true, timeout: 10000 });
+      } else finish(null);
+    };
+    reader.readAsDataURL(remotePhoto);
+  };
+
+  const problemBox = (
+    <details className="job-problem">
+      <summary>Problem eller hjälp</summary>
+      <div className="job-problem-body">
+        {isWorker && step <= 3 && !noAccess?.active && (
+          <div className="job-step-box">
+            <h3>Kommer du inte in?</h3>
+            <p className="muted small-text">Starta väntetiden. Kunden och admin får besked direkt.</p>
+            <button className="btn ghost" disabled={busy}
+              onClick={() => act('/no-access', { note: msg }, 'Kunden och admin har fått besked')}>
+              Jag kommer inte in
+            </button>
+          </div>
+        )}
+        {(isWorker || isCustomer) && step <= 3 && (
+          <div className="job-step-box">
+            <h3>Blir du sen?</h3>
+            <div className="btn-row">
+              {[10, 20, 30].map(min => (
+                <button key={min} className="btn ghost" disabled={busy}
+                  onClick={() => act('/delay', { minutes: min }, 'Motparten har fått besked')}>
+                  Jag blir {min} min sen
+                </button>
+              ))}
+              <button className="btn ghost" disabled={busy}
+                onClick={() => act('/delay', { minutes: 0 }, 'Markerat som framme/i tid')}>Jag är framme</button>
+            </div>
+            {delay.active && <p className="muted small-text">Senast meddelat: ca {delay.minutes} min sen.</p>}
+          </div>
+        )}
+        {isCustomer && step <= 3 && (
+          <div className="job-step-box">
+            <h3>Ändra insläpp</h3>
+            {!entryEditOpen
+              ? <button className="btn ghost" onClick={() => setEntryEditOpen(true)}>Ändra insläppssätt</button>
+              : <>
+                <div className="seg-row" role="group" aria-label="Insläppssätt">
+                  {[['home', 'Jag är hemma'], ['keybox', 'Nyckel / kodlåda'], ['remote', 'Fjärrverifiering']]
+                    .map(([value, label]) => (
+                      <button key={value} type="button"
+                        className={'seg-btn' + (entryEditMode === value ? ' active' : '')}
+                        onClick={() => setEntryEditMode(value)}>{label}</button>
+                    ))}
+                </div>
+                {entryEditMode === 'keybox' &&
+                  <textarea value={entryEditInstructions}
+                    onChange={e => setEntryEditInstructions(e.target.value)}
+                    placeholder="Instruktioner för nyckel/kodlåda" rows={3} />}
+                <div className="btn-row">
+                  <button className="btn" disabled={busy} onClick={async () => {
+                    const out = await act('/entry', {
+                      mode: entryEditMode, instructions: entryEditInstructions,
+                    }, 'Insläppet är uppdaterat', 'PUT');
+                    if (out) setEntryEditOpen(false);
+                  }}>Spara insläpp</button>
+                  <button className="btn ghost" onClick={() => setEntryEditOpen(false)}>Avbryt</button>
+                </div>
+              </>}
+          </div>
+        )}
+        {(isWorker || isCustomer) && step < 8 && (
+          <div className="job-step-box">
+            <h3>Kontakta admin</h3>
+            <textarea value={msg} onChange={e => setMsg(e.target.value)} rows={3}
+              placeholder="Skriv vad som har hänt…" />
+            <button className="btn ghost" disabled={busy || !msg.trim()}
+              onClick={() => act('/contact-admin', { message: msg }, 'Meddelandet är skickat till admin')}>
+              Skicka till admin
+            </button>
+          </div>
+        )}
+        {isAdmin && (data?.admin_messages || []).length > 0 && (
+          <div className="job-step-box">
+            <h3>Meddelanden till admin</h3>
+            {(data.admin_messages || []).map(m => (
+              <div key={m.id} className="admin-message">
+                <strong>{m.sender_name} · {fmtDate(m.created_at)}</strong>
+                <p>{m.body}</p>
+                {!m.reply && <>
+                  <textarea value={adminMsg} onChange={e => setAdminMsg(e.target.value)} rows={2}
+                    placeholder="Svara…" />
+                  <button className="btn ghost" disabled={busy || !adminMsg.trim()}
+                    onClick={() => act(`/admin-messages/${m.id}/reply`, { message: adminMsg }, 'Svar skickat')}>
+                    Svara
+                  </button>
+                </>}
+                {m.reply && <p className="muted small-text">Admin: {m.reply}</p>}
+              </div>
+            ))}
+          </div>
+        )}
+        {(data?.events || []).length > 0 && (
+          <div className="job-step-box">
+            <h3>Händelser</h3>
+            <ul className="event-list">
+              {(data.events || []).slice(-8).reverse().map(ev => (
+                <li key={ev.id}><span>{fmtDate(ev.created_at)}</span> {ev.message}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+
+  let primary = null;
+  if (isWorker && step === 1) {
+    primary = { label: 'Jag är på väg', icon: 'car',
+      onClick: () => act('/on-the-way', { eta_minutes: eta ? Number(eta) : undefined },
+        'Kunden ser att du är på väg') };
+  } else if (isWorker && step === 2) {
+    primary = { label: 'Framme – checka in', icon: 'pin',
+      onClick: () => {
+        const send = (coords) => act('/checkin', {
+          lat: coords?.latitude, lng: coords?.longitude,
+        }, 'Incheckad');
+        if (navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition(p => send(p.coords), () => send(null),
+            { enableHighAccuracy: true, timeout: 10000 });
+        } else send(null);
+      } };
+  } else if (isWorker && step === 3 && entry.mode === 'keybox' && !entry.confirmed) {
+    primary = { label: 'Jag är inne – bekräfta insläpp', icon: 'key',
+      onClick: () => act('/entry/confirm', {}, 'Insläpp bekräftat') };
+  } else if (isWorker && step === 3 && entry.mode === 'remote' && !remote.approved) {
+    primary = { label: remote.pending ? 'Skicka igen för godkännande' : 'Skicka för godkännande',
+      icon: 'camera', onClick: sendRemote };
+  } else if (isWorker && step === 4) {
+    const count = flow.before_photos?.count || b.photo_counts?.before || 0;
+    primary = { label: 'Starta städningen', icon: 'sparkles', onClick: () => {
+      if (b.photo_consent && count === 0 && !skipConfirm) { setSkipConfirm(true); return; }
+      actSequence([
+        ['/job/before-photos/done', { skip: count === 0 }],
+        ['/start', {}],
+      ], 'Städningen har startat');
+    } };
+  } else if (isWorker && step === 5) {
+    primary = { label: 'Klart med städningen', icon: 'check',
+      onClick: () => act('/job/cleaning/done', {}, 'Städningen är klar – ta efter-bilder') };
+  } else if (isWorker && step === 6) {
+    const count = flow.after_photos?.count || b.photo_counts?.after || 0;
+    primary = { label: 'Fortsätt till avslut', icon: 'arrowRight', onClick: () => {
+      if (b.photo_consent && count === 0 && !skipConfirm) { setSkipConfirm(true); return; }
+      act('/job/after-photos/done', { skip: count === 0 }, 'Efter-bilder klara');
+    } };
+  } else if (isWorker && step === 7 && !tr) {
+    primary = early
+      ? { label: 'Skicka prisjustering till kunden', icon: 'check',
+          onClick: () => act('/time-requests', { type: 'early_finish' },
+            'Skickat – kunden bekräftar priset') }
+      : { label: 'Avsluta uppdraget', icon: 'check',
+          onClick: () => act('/complete', {}, 'Uppdraget är avslutat') };
+  }
+
+  const stepContent = () => {
+    if (step === 1) return <>
+      <p className="job-step-lead">
+        {isWorker ? 'Uppdraget är ditt. Kontrollera detaljerna och åk när det är dags.'
+          : isCustomer ? `${b.worker_name || 'Städaren'} har accepterat. Du kan skriva eller ringa i appen.`
+          : 'Uppdraget är accepterat och väntar på att städaren åker.'}
+      </p>
+      {summaryRows}
+      {checklist.length > 0 && <div className="job-step-box">
+        <h3>Förberedelse</h3>
+        <ul className="check-list">{checklist.map(item => <li key={item}>{item}</li>)}</ul>
+      </div>}
+      {isWorker && <div className="job-step-box">
+        <label>Beräknad restid i minuter <span className="opt">(valfritt)</span></label>
+        <input type="number" min="1" max="240" value={eta} onChange={e => setEta(e.target.value)}
+          placeholder="T.ex. 20" inputMode="numeric" />
+      </div>}
+      {contactBar()}
+    </>;
+    if (step === 2) return <>
+      <p className="job-step-lead">
+        {isWorker ? 'Kunden ser att du är på väg. Öppna adressen i Google Maps eller kartan i Dclean.'
+          : `${b.worker_name || 'Städaren'} är på väg${live.eta_minutes ? ` – ca ${live.eta_minutes} min` : ''}.`}
+      </p>
+      {summaryRows}
+      {delay.active && <p className="warn-box">Meddelad försening: ca {delay.minutes} min.</p>}
+      {contactBar()}
+    </>;
+    if (step === 3) return <>
+      <p className="job-step-lead">
+        {entry.mode === 'home'
+          ? (isWorker ? 'Visa ditt ID-kort vid dörren. Kunden verifierar dig innan nästa steg låses upp.'
+            : isCustomer ? 'Kontrollera städarens foto, namn och engångskod vid dörren.'
+            : 'Väntar på ID-verifiering vid dörren.')
+          : entry.mode === 'keybox'
+            ? 'Följ nyckel-/kodlådeinstruktionerna. De visas bara för accepterad städare och admin.'
+            : 'Insläppet godkänns med position och dörrfoto.'}
+      </p>
+      {summaryRows}
+      {entry.mode === 'keybox' && <div className="job-step-box">
+        <h3>Nyckel / kodlåda</h3>
+        <p>{entry.instructions_visible ? entry.instructions : 'Instruktionerna visas för den accepterade städaren.'}</p>
+        {entry.confirmed && <p className="ok-box">Insläppet är bekräftat.</p>}
+      </div>}
+      {remoteBox}
+      {isWorker && entry.mode === 'home' && <WorkerIdCard user={user} showToast={showToast} />}
+      {isCustomer && entry.mode === 'home' && !b.identity_verified_at &&
+        <VerifyIdentity b={b} reload={() => { load(); reload && reload(); }} showToast={showToast} />}
+      {b.identity_verified_at && <p className="ok-box">Identiteten är verifierad.</p>}
+      {contactBar()}
+    </>;
+    if (step === 4) return <>
+      <p className="job-step-lead">
+        {b.photo_consent
+          ? 'Ta privata före-bilder av kök, badrum och vardagsrum. De visas bara för dig, kunden och admin vid reklamation.'
+          : 'Kunden har inte tillåtit bilder. Steget hoppas över automatiskt när du startar.'}
+      </p>
+      <BookingPhotos user={user} b={b} reload={() => { load(); reload && reload(); }}
+        showToast={showToast} embeddedPhase="before" />
+      {isWorker && skipConfirm && <div className="warn-box">
+        <strong>Starta utan före-bilder?</strong>
+        <p className="muted small-text">Bilder hjälper vid reklamation. Tryck på Starta städningen igen för att hoppa över.</p>
+      </div>}
+      {!isWorker && <p className="muted">Städaren tar före-bilder och startar sedan städningen.</p>}
+    </>;
+    if (step === 5) return <>
+      <div className="job-timer" aria-live="polite">
+        <span>{phase === 'paused' ? 'Pausad' : 'Städning pågår'}</span>
+        <strong>{fmtDuration(workedMinutes)}</strong>
+        <span>av {fmtDuration(plannedMinutes)} · {progress} %</span>
+        <div className="progress-track"><div style={{ width: progress + '%' }} /></div>
+      </div>
+      {phase === 'paused' && <p className="warn-box">
+        Pausad{b.pause_reason ? `: ${b.pause_reason}` : ''}{b.pause_note ? ` – ${b.pause_note}` : ''}
+      </p>}
+      {isWorker && <p className="job-step-lead">
+        Blir du klar snabbt? Tryck på den stora knappen nedan direkt – tiden och priset räknas om och kunden bekräftar.
+      </p>}
+      {!isWorker && <p className="job-step-lead">Städningen pågår. Du kan skriva eller ringa i appen.</p>}
+      {contactBar(true)}
+      {isWorker && <div className="job-secondary-row">
+        {phase !== 'paused'
+          ? <button className="btn ghost" disabled={busy} onClick={() => setPauseOpen(v => !v)}>Paus</button>
+          : <button className="btn ghost" disabled={busy}
+              onClick={() => act('/resume', {}, 'Städningen fortsätter')}>Återuppta</button>}
+        <button className="btn ghost" disabled={busy} onClick={() => setExtraOpen(v => !v)}>Extra tid</button>
+        <SosButton b={b} user={user} reload={() => { load(); reload && reload(); }} showToast={showToast} />
+      </div>}
+      {isWorker && pauseOpen && phase !== 'paused' && <div className="job-step-box">
+        <h3>Pausa städningen</h3>
+        <label>Anledning</label>
+        <select value={pauseReason} onChange={e => setPauseReason(e.target.value)}>
+          <option>Kunden är inte hemma</option>
+          <option>Material saknas</option>
+          <option>Hinder i bostaden</option>
+          <option>Behöver instruktioner</option>
+          <option>Annat</option>
+        </select>
+        <textarea value={pauseNote} onChange={e => setPauseNote(e.target.value)} rows={2}
+          placeholder="Kommentar (valfritt)" />
+        <button className="btn" disabled={busy} onClick={async () => {
+          const out = await act('/pause', { reason: pauseReason, note: pauseNote }, 'Städningen är pausad');
+          if (out) setPauseOpen(false);
+        }}>Bekräfta paus</button>
+      </div>}
+      {isWorker && extraOpen && <div className="job-step-box">
+        <h3>Begär extra tid</h3>
+        <div className="seg-row">
+          {[30, 60, 90, 120].map(min => (
+            <button key={min} type="button"
+              className={'seg-btn' + (extraMinutes === min ? ' active' : '')}
+              onClick={() => setExtraMinutes(min)}>{min} min</button>
+          ))}
+        </div>
+        <p className="muted small-text">Kunden godkänner prisökningen innan tiden läggs till.</p>
+        <button className="btn" disabled={busy} onClick={async () => {
+          const out = await act('/time-requests', { type: 'extra_time', minutes: extraMinutes },
+            'Förfrågan skickad till kunden');
+          if (out) setExtraOpen(false);
+        }}>Skicka förfrågan</button>
+      </div>}
+      {isCustomer && !tr && <div className="job-step-box">
+        <h3>Behöver du mer tid?</h3>
+        <div className="seg-row">
+          {[30, 60, 90, 120].map(min => (
+            <button key={min} type="button"
+              className={'seg-btn' + (extraMinutes === min ? ' active' : '')}
+              onClick={() => setExtraMinutes(min)}>{min} min</button>
+          ))}
+        </div>
+        <button className="btn ghost" disabled={busy}
+          onClick={() => act('/time-requests', { type: 'extra_time', minutes: extraMinutes },
+            'Förfrågan skickad till städaren')}>Begär extra tid</button>
+      </div>}
+    </>;
+    if (step === 6) return <>
+      <p className="job-step-lead">
+        Städningen är markerad klar efter {fmtDuration(workedMinutes)}.
+        {b.photo_consent ? ' Ta privata efter-bilder innan avslutet.' : ' Kunden har inte tillåtit bilder.'}
+      </p>
+      <BookingPhotos user={user} b={b} reload={() => { load(); reload && reload(); }}
+        showToast={showToast} embeddedPhase="after" />
+      {isWorker && skipConfirm && <div className="warn-box">
+        <strong>Fortsätta utan efter-bilder?</strong>
+        <p className="muted small-text">Tryck på Fortsätt till avslut igen för att hoppa över.</p>
+      </div>}
+      {isWorker && <button className="btn ghost" disabled={busy}
+        onClick={() => act('/job/continue-cleaning', {}, 'Städningen fortsätter')}>
+        Fortsätt städa i stället
+      </button>}
+    </>;
+    if (step === 7) return <>
+      <p className="job-step-lead">
+        {early
+          ? 'Du blev klar tidigare. Kunden bekräftar den nya tiden och priset innan uppdraget avslutas.'
+          : 'Kontrollera tiden och avsluta uppdraget. Kunden har sedan 48 timmar att bekräfta eller reklamera.'}
+      </p>
+      <div className="job-summary-rows">
+        <div><span>Planerad tid</span><strong>{fmtDuration(plannedMinutes)}</strong></div>
+        <div><span>Arbetad tid</span><strong>{fmtDuration(early?.actual_minutes ?? workedMinutes)}</strong></div>
+        {early && <>
+          <div><span>Debiterad tid</span><strong>{fmtDuration(early.billed_minutes)}</strong></div>
+          <div><span>Pris före</span><strong>{money(early.current_price)}</strong></div>
+          <div><span>Nytt pris</span><strong>{money(early.new_price)}</strong></div>
+          <div><span>Tillbaka till kunden</span><strong>{money(early.refund_amount)}</strong></div>
+          <div><span>Till städaren</span><strong>{money(early.worker_amount)}</strong></div>
+        </>}
+        {!early && <>
+          <div><span>Pris</span><strong>{money(b.price)}</strong></div>
+          <div><span>Till städaren</span><strong>{money(b.worker_amount)}</strong></div>
+        </>}
+        <div><span>Bilder</span>
+          <strong>{b.photo_counts?.before || 0} före · {b.photo_counts?.after || 0} efter</strong></div>
+      </div>
+      {contactBar(true)}
+      {isWorker && early && !tr && <div className="job-secondary-col">
+        {!ordinaryConfirm
+          ? <button className="btn ghost" disabled={busy} onClick={() => setOrdinaryConfirm(true)}>
+              Avsluta till ordinarie pris i stället
+            </button>
+          : <div className="warn-box">
+              <strong>Avsluta till ordinarie pris {money(b.price)}?</strong>
+              <p className="muted small-text">Kunden får då ingen prisjustering för den kortare tiden.</p>
+              <div className="btn-row">
+                <button className="btn" disabled={busy}
+                  onClick={() => act('/complete', { confirm_ordinary_price: true }, 'Uppdraget är avslutat')}>
+                  Ja, avsluta ordinarie
+                </button>
+                <button className="btn ghost" onClick={() => setOrdinaryConfirm(false)}>Avbryt</button>
+              </div>
+            </div>}
+        {!continueConfirm
+          ? <button className="btn ghost" disabled={busy} onClick={() => setContinueConfirm(true)}>
+              Fortsätt städa
+            </button>
+          : <div className="warn-box">
+              <strong>Fortsätta städa?</strong>
+              <p className="muted small-text">Timern startar igen. Väntetiden här räknas inte som arbetstid.</p>
+              <div className="btn-row">
+                <button className="btn" disabled={busy}
+                  onClick={() => act('/job/continue-cleaning', {}, 'Städningen fortsätter')}>
+                  Ja, fortsätt städa
+                </button>
+                <button className="btn ghost" onClick={() => setContinueConfirm(false)}>Avbryt</button>
+              </div>
+            </div>}
+      </div>}
+      {isWorker && tr?.type === 'early_finish' &&
+        <p className="muted">Väntar på kundens bekräftelse. Du kan avbryta förfrågan ovan och fortsätta städa.</p>}
+      {isCustomer && tr?.type === 'early_finish' &&
+        <p className="muted">Bekräfta prisjusteringen ovan för att avsluta uppdraget.</p>}
+    </>;
+    return <>
+      <p className="job-step-lead">
+        {b.status === 'cancelled' ? 'Uppdraget är avbrutet.'
+          : isWorker ? 'Uppdraget är avslutat. Betalningen släpps när kunden bekräftar eller efter 48 timmar.'
+          : isCustomer ? 'Uppdraget är avslutat. Bekräfta att du är nöjd eller reklamera inom 48 timmar.'
+          : 'Uppdraget är avslutat och betalningen följs upp här.'}
+      </p>
+      {summaryRows}
+      <div className="job-summary-rows">
+        <div><span>Arbetad tid</span><strong>{fmtDuration(workedMinutes)}</strong></div>
+        <div><span>Betalning</span><strong>{paymentLabel}</strong></div>
+        {b.confirmation_deadline && b.payment_status === 'awaiting_confirmation' &&
+          <div><span>Bekräfta senast</span><strong>{fmtDate(b.confirmation_deadline)}</strong></div>}
+        <div><span>Bilder</span>
+          <strong>{b.photo_counts?.before || 0} före · {b.photo_counts?.after || 0} efter</strong></div>
+      </div>
+      <BookingPhotos user={user} b={b} reload={() => { load(); reload && reload(); }}
+        showToast={showToast} embeddedPhase="both" />
+      {contactBar(true)}
+    </>;
+  };
+
+  return (
+    <section className="card job-flow" aria-label="Uppdragets steg">
+      <div className="job-flow-head">
+        <div>
+          <span className="job-step-count">Steg {step} av 8</span>
+          <h2>{currentLabel}</h2>
+        </div>
+        <span className={'badge ' + b.status}>{STATUS_LABEL[b.status] || b.status}</span>
+      </div>
+      <ol className="job-steps" aria-label="Alla steg">
+        {steps.map(s => (
+          <li key={s.key} className={s.state} aria-current={s.state === 'current' ? 'step' : undefined}>
+            <span className="job-step-dot">
+              {s.state === 'done' ? <Icon name="check" size={14} /> : s.number}
+            </span>
+            <span>{s.label}</span>
           </li>
         ))}
       </ol>
-
-      {phase === 'on_the_way' && <LiveMap b={b} />}
-      {(isWorker || isAdmin) && ['accepted', 'in_progress'].includes(b.status) && (
-        <div style={{ marginTop: 12 }}>
-          <div className="address-actions">
-            {canSeeExactAddress(b, user) && googleDirectionsUrl(b) && (
-              <a className="btn" href={googleDirectionsUrl(b)} target="_blank" rel="noreferrer">
-                <Icon name="pin" size={18} /> Öppna i Google Maps
-              </a>
-            )}
-            <button type="button" className="btn ghost" onClick={() => setShowNavigation(true)}>
-              <Icon name="pin" size={18} /> Karta i Dclean
-            </button>
-          </div>
-        </div>
-      )}
-      {b.sos?.active && (
-        <p className="warn-box sos-active" role="alert">
-          <strong>SOS-larm aktivt.</strong> Dclean admin är kontaktad.
-          {isCustomer ? ' Arbetet är pausat medan admin hanterar det.' : ''}
-          {' '}Vid akut fara ring alltid 112.
-        </p>
-      )}
-      {isWorker && ['accepted', 'in_progress'].includes(b.status) && !b.sos?.active && (
-        <div className="sos-row">
-          <button type="button" className="btn danger sos-btn" disabled={busy}
-            onClick={() => {
-              if (!window.confirm('Skicka SOS till Dclean admin? Vid akut fara ring 112 först.')) return;
-              const send = (coords) => act('sos', coords || {}, 'SOS skickat till Dclean admin');
-              if (navigator.geolocation) {
-                navigator.geolocation.getCurrentPosition(
-                  pos => send({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-                  () => send({}), { timeout: 3000 });
-              } else send({});
-            }}>
-            <Icon name="alert" size={18} /> SOS – hjälp från admin
-          </button>
-          <span className="muted small-text">Larmar admin direkt och pausar jobbet. Vid akut fara ring 112.</span>
-        </div>
-      )}
-      {showNavigation && (
-        <NavigationModal booking={b} user={user} onClose={() => setShowNavigation(false)}
-          showToast={showToast} reload={() => { loadLive(); reload?.(); }} />
-      )}
-
-      {['in_progress', 'paused', 'completed'].includes(phase) && elapsed != null && (
-        <div className="live-progress">
-          <div className="meter live-meter"><div className="fill" style={{ width: progress + '%' }} /></div>
-          <p className="muted">
-             <strong>{progress} % klart</strong> · arbetat {fmtDuration(elapsed)} av {fmtDuration(live.planned_seconds)}
-            {phase !== 'completed' && <> · kvar ca <strong>{fmtDuration(remaining)}</strong>
-              {live.expected_end_at && <> · beräknas klar kl {fmtClock(live.expected_end_at)}</>}</>}
-            {live.total_paused_seconds > 0 && <> ·  paustid {fmtDuration(live.total_paused_seconds)} (räknas inte)</>}
-          </p>
-        </div>
-      )}
-      {phase === 'paused' && (
-        <p className="warn-box" style={{ margin: '10px 0 0' }}>
-           <strong>Pausad:</strong> {live.pause_reason_label || live.pause_reason}
-          {live.pause_note && <> – {live.pause_note}</>}
-          <br /><span className="muted">Kunden och admin har fått notis. Tiden räknas inte under pausen.</span>
-        </p>
-      )}
-
-      {/* Insläpp, kommer inte in, försening och tidsjustering */}
-      {b.worker_id && ['accepted', 'in_progress'].includes(b.status) && (
-        <div className="info-box" style={{ marginTop: 12 }}>
-          <strong> Insläpp: {entry.label}</strong>
-          {entry.mode === 'keybox' && entry.instructions_visible && (
-            <p className="muted" style={{ marginTop: 6 }}>
-              Instruktioner (hemliga, bara accepterad städare): {entry.instructions}
-            </p>
-          )}
-          {entry.mode === 'keybox' && !entry.instructions_visible && (
-            <p className="muted" style={{ marginTop: 6 }}> Instruktionerna visas när uppdraget accepterats och betalningen hålls.</p>
-          )}
-          {entry.mode === 'remote' && entry.remote?.pending && (
-            <div style={{ marginTop: 8 }}>
-              <p className="muted">
-                 Städaren har checkat in med position
-                {entry.remote.distance_m != null ? ` (ca ${entry.remote.distance_m} m från adressen)` : ''} och foto.
-                {isCustomer ? 'Kontrollera fotot och godkänn insläppet.' : ''}
-                {isAdmin && !entry.remote.admin_can_approve_now &&
-                  `Admin kan godkänna efter 15 min utan kundens svar (kl ${fmtClock(entry.remote.admin_can_approve_at)}).`}
-              </p>
-              {entry.remote.photo_url && (
-                <PrivatePhoto photo={{ id: 'remote-' + b.id, photo_url: entry.remote.photo_url,
-                  phase: 'before', room_label: 'Fjärrverifiering' }} />
-              )}
-              {(isCustomer || isAdmin) && (
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
-                  <button className="btn small" disabled={busy || (isAdmin && !entry.remote.admin_can_approve_now)}
-                    onClick={() => act('remote-verification/approve', {}, 'Insläppet godkänt – städaren kan starta')}>
-                     Godkänn insläpp{isAdmin ? ' (admin)' : ''}
-                  </button>
-                  <button className="btn ghost small" disabled={busy}
-                    onClick={() => act('remote-verification/reject', { note: 'Fotot/positionen stämmer inte – kontrollera adressen' }, 'Fjärrverifieringen avvisad')}>
-                    Avvisa
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-          {entry.mode === 'remote' && entry.remote?.rejected_at && !b.identity_verified_at && (
-            <p className="warn-box" style={{ marginTop: 8 }}>
-               Fjärrverifieringen avvisades{entry.remote.reject_note ? `: ${entry.remote.reject_note}` : ''}.
-              {isWorker ? 'Kontrollera adressen och skicka en ny incheckning med foto.' : ''}
-            </p>
-          )}
-          {isWorker && entry.mode === 'keybox' && b.status === 'accepted' && !b.identity_verified_at && (
-            <div style={{ marginTop: 10 }}>
-              {!b.checkin_at && <p className="muted">Checka in på plats först, bekräfta sedan insläppet.</p>}
-              <button className="btn small" disabled={busy || !b.checkin_at || b.no_access?.active}
-                onClick={() => act('entry/confirm', {}, 'Insläpp bekräftat – du kan starta städningen')}>
-                 Jag är inne med nyckel/kod
-              </button>
-            </div>
-          )}
-          {isWorker && entry.mode === 'remote' && b.status === 'accepted' && !b.identity_verified_at && !entry.remote?.pending && (
-            <div style={{ marginTop: 10 }}>
-              <label style={{ marginTop: 0 }}> Foto vid dörren för fjärrverifiering</label>
-              <input type="file" accept=".jpg,.jpeg,.png,.webp"
-                onChange={e => setRemoteFile(e.target.files[0] || null)} />
-              <p className="muted small-text">
-                Position och foto skickas till kunden, som godkänner insläppet i appen.
-                Svarar kunden inte inom 15 minuter kan admin godkänna. Fotot är privat.
-              </p>
-              <button className="btn small" disabled={busy || !remoteFile} onClick={sendRemote}>
-                 Checka in med position + foto
-              </button>
-            </div>
-          )}
-          {isCustomer && b.status === 'accepted' && !b.identity_verified_at && (
-            <details style={{ marginTop: 10 }}>
-              <summary>Ändra insläpp (t.ex. du blir sen)</summary>
-              <div style={{ marginTop: 10 }}>
-                <select value={entryEditMode} onChange={e => setEntryEditMode(e.target.value)}>
-                  <option value="home"> Jag är hemma – släpper in</option>
-                  <option value="keybox"> Nyckel / kodlåda</option>
-                  <option value="remote"> Fjärrverifiering</option>
-                </select>
-                {entryEditMode === 'keybox' && (
-                  <textarea rows="2" style={{ marginTop: 10 }} value={entryEditInstructions}
-                    onChange={e => setEntryEditInstructions(e.target.value)}
-                    placeholder="Instruktioner för nyckel/kodlåda (bara accepterad städare ser dem)" />
-                )}
-                <button className="btn small" style={{ marginTop: 10 }} disabled={busy}
-                  onClick={() => actPut('entry', { entryMode: entryEditMode, entryInstructions: entryEditInstructions },
-                    'Insläppet uppdaterat – städaren har fått notis')}>
-                  Spara insläpp
-                </button>
-              </div>
-            </details>
-          )}
-        </div>
-      )}
-
-      {b.no_access?.active && (
-        <div className="warn-box" style={{ marginTop: 12 }}>
-           <strong>Städaren kommer inte in!</strong>
-          {b.no_access.note && <> {b.no_access.note}</>}
-          <br /> Timer: <strong>{noAccessLeft}</strong> kvar av {b.no_access.wait_minutes} minuter.
-          Lös det via chatt eller samtal i appen – privata nummer byts aldrig.
-          <br /><span className="muted">
-            Efter timern kan uppdraget avbrytas: avgift {kr(b.no_access.fee_if_cancel)}
-            ({b.no_access.fee_pct} % av arbetspriset), städaren får {kr(b.no_access.worker_compensation_if_cancel)},
-            {' '}{kr(b.no_access.refund_if_cancel)} återbetalas.
-          </span>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
-            {isCustomer && (
-              <button className="btn small" disabled={busy}
-                onClick={() => act('arrived-notice', {}, 'Städaren har fått besked att du är framme')}>
-                 Jag är framme – släpper in
-              </button>
-            )}
-            {isWorker && (
-              <button className="btn small" disabled={busy}
-                onClick={() => act('no-access/resolve', {}, 'Timern stoppad – du kom in')}>
-                 Jag kom in nu
-              </button>
-            )}
-            {(isWorker || isAdmin) && (
-              <button className="btn ghost small" disabled={busy || !b.no_access.can_cancel_now}
-                onClick={() => act('no-access/cancel', {}, 'Uppdraget avbrutet – ersättning enligt villkoren')}>
-                {b.no_access.can_cancel_now ? 'Avbryt uppdraget (ersättning enligt villkor)' : `Avbryt om ${noAccessLeft}`}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {(isWorker || isCustomer) && b.worker_id && ['accepted', 'in_progress'].includes(b.status) && (
-        <div className="info-box" style={{ marginTop: 12 }}>
-          <strong> Försening &amp; framme</strong>
-          {(b.delay?.worker?.minutes > 0 || b.delay?.customer?.minutes > 0) && (
-            <p className="muted" style={{ marginTop: 6 }}>
-              {b.delay.worker.minutes > 0 && <>Städaren: ca {b.delay.worker.minutes} min sen{b.delay.worker.note ? ` (${b.delay.worker.note})` : ''}. </>}
-              {b.delay.customer.minutes > 0 && <>Kunden: ca {b.delay.customer.minutes} min sen{b.delay.customer.note ? ` (${b.delay.customer.note})` : ''}.</>}
-            </p>
-          )}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-            {[10, 20, 30].map(m => (
-              <button key={m} className="btn ghost small" disabled={busy}
-                onClick={() => act('delay', { minutes: m }, ` Motparten har fått besked: ca ${m} min sen`)}>
-                 Jag blir {m} min sen
-              </button>
-            ))}
-            <button className="btn small" disabled={busy} onClick={arrivedNotice}>
-               Jag är framme
-            </button>
-            {isWorker && b.status === 'accepted' && !b.identity_verified_at && !b.no_access?.active && (
-              <button className="btn ghost small" disabled={busy} onClick={() => setShowNoAccess(v => !v)}>
-                 Kommer inte in
-              </button>
-            )}
-          </div>
-          {isWorker && showNoAccess && !b.no_access?.active && (
-            <div style={{ marginTop: 10 }}>
-              <label style={{ marginTop: 0 }}>Vad händer vid dörren?</label>
-              <textarea rows="2" value={noAccessNote} onChange={e => setNoAccessNote(e.target.value)}
-                placeholder="T.ex. ingen öppnar, portkoden fungerar inte, nyckeln saknas i lådan…" />
-              <p className="muted small-text">
-                Då startar en timer på 20 minuter. Kunden och admin notifieras direkt och ni
-                löser det via chatt/samtal i appen. Efter 20 minuter kan du avbryta uppdraget
-                med ersättning enligt villkoren (50 % av arbetspriset minus serviceavgift).
-              </p>
-              <button className="btn small" disabled={busy} onClick={reportNoAccess}>
-                 Starta 20-minuterstimern
-              </button>
-            </div>
-          )}
-          <p className="muted small-text" style={{ marginTop: 8 }}>
-            Allt sker i appen – använd Meddelanden eller ringknappen på bokningen. Privata nummer byts aldrig.
-          </p>
-        </div>
-      )}
-
-      {b.time_request && (
-        <div className="info-box" style={{ marginTop: 12 }}>
-          <strong>{b.time_request.type === 'early_finish'
-            ? 'Klart tidigare – bekräfta prisjusteringen'
-            : ` Extra tid ${b.time_request.minutes} min – godkänn prisökningen`}</strong>
-          <p className="muted" style={{ marginTop: 6 }}>
-            {b.time_request.type === 'early_finish'
-              ? <>Faktisk tid {b.time_request.minutes} min (debiteras {b.time_request.billed_minutes} min).
-                  Priset ändras med {kr(b.time_request.price_delta)} till {kr(b.price + b.time_request.price_delta)}.</>
-              : <>Priset ökar med {kr(b.time_request.price_delta)} till {kr(b.price + b.time_request.price_delta)}.
-                  Utan godkännande debiteras inget extra.</>}
-            {b.time_request.note && <> {b.time_request.note}</>}
-          </p>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
-            {((isCustomer || isWorker) && b.time_request.requested_by !== user.id) || isAdmin ? (
-              <>
-                <button className="btn small" disabled={busy}
-                  onClick={() => act(`time-requests/${b.time_request.id}/approve`, {},
-                    b.time_request.type === 'early_finish' ? 'Bekräftat – priset justerat och uppdraget avslutat' : 'Extra tid godkänd')}>
-                  {b.time_request.type === 'early_finish' ? 'Bekräfta klart tidigare' : 'Godkänn extra tid'}
-                </button>
-                <button className="btn ghost small" disabled={busy}
-                  onClick={() => act(`time-requests/${b.time_request.id}/reject`, {}, 'Förfrågan avvisad – ordinarie tid/pris gäller')}>
-                  Avvisa
-                </button>
-              </>
-            ) : null}
-            {(isCustomer || isWorker) && b.time_request.requested_by === user.id && (
-              <>
-                <span className="badge pending"> Väntar på motpartens svar</span>
-                <button className="btn ghost small" disabled={busy}
-                  onClick={() => act(`time-requests/${b.time_request.id}/cancel`, {}, 'Förfrågan avbruten')}>
-                  Avbryt förfrågan
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {(isWorker || isCustomer) && b.worker_id && ['accepted', 'in_progress'].includes(b.status) && !b.time_request && (
-        <div className="info-box" style={{ marginTop: 12 }}>
-          <strong> Tid &amp; pris</strong>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10, alignItems: 'center' }}>
-            {isWorker && phase === 'in_progress' && (
-              <button className="btn small" disabled={busy}
-                onClick={() => act('time-requests', { type: 'early_finish' },
-                  'Kunden har fått förfrågan om klart tidigare med prisjustering')}>
-                 Klart tidigare
-              </button>
-            )}
-            <select value={extraMinutes} onChange={e => setExtraMinutes(Number(e.target.value))} style={{ width: 150 }}>
-              {[30, 60, 90, 120].map(m => <option key={m} value={m}>+{m} min extra</option>)}
-            </select>
-            <button className="btn ghost small" disabled={busy}
-              onClick={() => act('time-requests', { type: 'extra_time', minutes: extraMinutes },
-                ' Motparten har fått förslag om extra tid')}>
-              Begär extra tid
-            </button>
-          </div>
-          <p className="muted small-text" style={{ marginTop: 8 }}>
-            Klart tidigare: kunden bekräftar och priset justeras till faktisk tid
-            (avrundat uppåt till 15 min, minst 1 timme). Extra tid: motparten
-            godkänner prisökningen innan den läggs till.
-          </p>
-        </div>
-      )}
-
-      {isWorker && (
-        <div className="live-actions">
-          {b.status === 'accepted' && !b.checkin_at && phase !== 'on_the_way' && (
-            <>
-              <label className="switch small-switch">
-                <input type="checkbox" checked={shareLoc} onChange={e => setShareLoc(e.target.checked)} />
-                 Dela min ungefärliga position med kunden under resan
-              </label>
-              <input type="number" min="1" max="180" placeholder="ETA min (valfritt)"
-                value={etaInput} onChange={e => setEtaInput(e.target.value)} style={{ width: 170 }} />
-              <button className="btn small" disabled={busy} onClick={goOnTheWay}> Jag är på väg</button>
-            </>
-          )}
-          {phase === 'on_the_way' && (
-            <>
-              <button className="btn small" disabled={busy} onClick={checkin}> Checka in – jag är på plats</button>
-              {live.location_shared
-                ? <button className="btn ghost small" disabled={busy}
-                    onClick={() => act('live-location', { share_location: false }, 'Positionsdelning stoppad')}>Stoppa positionsdelning</button>
-                : <button className="btn ghost small" disabled={busy} onClick={goOnTheWay}> Dela position</button>}
-            </>
-          )}
-          {b.status === 'accepted' && b.checkin_at && !b.identity_verified_at && entry.mode === 'home' &&
-            <span className="badge pending"> Visa ID-kortet – kunden verifierar vid dörren</span>}
-          {b.status === 'accepted' && entry.mode === 'remote' && entry.remote?.pending &&
-            <span className="badge pending"> Väntar på kundens godkännande (admin efter 15 min)</span>}
-          {b.status === 'accepted' && b.identity_verified_at &&
-            <button className="btn small" disabled={busy} onClick={() => act('start', {}, ' Uppdraget påbörjat – kunden följer live')}> Starta städningen</button>}
-          {phase === 'in_progress' && (<>
-            <button className="btn ghost small" disabled={busy} onClick={() => setShowPause(v => !v)}> Pausa – hinder på plats</button>
-            <button className="btn small" disabled={busy}
-              onClick={() => act('complete', {}, 'Klart! Kunden har 48h att bekräfta eller reklamera.')}><Icon name="check" size={15} /> Avsluta uppdraget</button>
-          </>)}
-          {phase === 'paused' &&
-            <button className="btn small" disabled={busy} onClick={() => act('resume', {}, ' Uppdraget återupptaget')}> Återuppta städningen</button>}
-        </div>
-      )}
-      {isWorker && showPause && phase === 'in_progress' && (
-        <div className="live-pause-form">
-          <label style={{ marginTop: 0 }}>Vad är hindret?</label>
-          <select value={pauseReason} onChange={e => setPauseReason(e.target.value)}>
-            {Object.entries(pauseReasons).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select>
-          <label>Beskriv kort <span className="opt">(kunden och admin ser detta)</span></label>
-          <textarea rows="2" value={pauseNote} onChange={e => setPauseNote(e.target.value)}
-            placeholder="T.ex. portkoden fungerar inte, väntar på kunden…" />
-          <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
-            <button className="btn small" disabled={busy || (pauseReason === 'other' && pauseNote.trim().length < 5)}
-              onClick={() => act('pause', { reason: pauseReason, note: pauseNote.trim() }, ' Pausad – kund och admin har fått notis')}>
-               Pausa uppdraget
-            </button>
-            <button className="btn ghost small" onClick={() => setShowPause(false)}>Avbryt</button>
-          </div>
-        </div>
-      )}
-
-      {events.length > 0 && (
-        <ul className="live-events">
-          {events.slice(-6).map(e => (
-            <li key={e.id}><span className="muted">{fmtClock(e.created_at.replace(' ', 'T') + 'Z')}</span> {e.message || e.type}</li>
-          ))}
-        </ul>
-      )}
-
-      {(isWorker || isCustomer) && b.worker_id && onOpenChat && (
-        <div className="communication-actions">
-          <button type="button" className="btn" onClick={() => onOpenChat(b)}>
-            <Icon name="message" size={19} /> Skriv meddelande
-          </button>
-          <button type="button" className="btn soft" onClick={() => (onCall || onOpenChat)(b)}>
-            <Icon name="phone" size={19} /> Ring i appen
+      {b.sos_active && <div className="warn-box job-alert">
+        <strong>SOS är aktivt</strong>
+        <p className="muted small-text">{b.sos_message || 'Städaren behöver hjälp.'} Vid fara ring 112.</p>
+        {isAdmin && <button className="btn" disabled={busy}
+          onClick={() => act('/sos/acknowledge', {}, 'SOS bekräftat')}>Bekräfta SOS</button>}
+      </div>}
+      {noAccessBox}
+      {timeRequestBox}
+      <div className="job-step-screen">{stepContent()}</div>
+      {problemBox}
+      {primary && (
+        <div className="job-primary-bar">
+          <button className="btn block job-primary" disabled={busy} onClick={primary.onClick}>
+            <Icon name={primary.icon || 'arrowRight'} size={20} /> {busy ? 'Vänta…' : primary.label}
           </button>
         </div>
       )}
-      {isAdmin && (b.dispute_status === 'open' || b.open_complaints > 0) && (
-        <BookingChat b={b} user={user} showToast={showToast} />
-      )}
-
-      {(isWorker || isCustomer || isAdmin) && b.status !== 'pending' && (
-        <div className="live-messages">
-          <strong> {isAdmin ? 'Meddelanden om uppdraget' : 'Kontakta admin om uppdraget'}</strong>
-          {messages.length === 0
-            ? <p className="muted small-text">Inga meddelanden ännu.{isWorker ? 'Problem på plats? Skriv direkt till admin här.' : ''}</p>
-            : messages.map(m => (
-              <div key={m.id} className={'app-message' + (m.sender_role === 'admin' ? ' from-admin' : '')}>
-                <strong>{m.sender_role === 'admin' ? 'Dclean admin' : m.sender_name}</strong>
-                <span className="muted small-text"> · {fmtClock(m.created_at.replace(' ', 'T') + 'Z')}</span>
-                <p>{m.body}</p>
-              </div>
-            ))}
-          <div className="live-msg-row">
-            {isAdmin && (
-              <select value={replyTo} onChange={e => setReplyTo(e.target.value)} style={{ width: 150 }}>
-                <option value="worker">Till arbetaren</option>
-                <option value="customer">Till kunden</option>
-              </select>
-            )}
-            <input value={adminMsg} onChange={e => setAdminMsg(e.target.value)}
-              placeholder={isAdmin ? 'Skriv svar…' : 'Skriv till admin… (inga telefonnummer/e-post)'}
-              onKeyDown={e => { if (e.key === 'Enter') sendAdminMsg(); }} />
-            <button className="btn small" disabled={busy || adminMsg.trim().length < 3} onClick={sendAdminMsg}>Skicka</button>
-          </div>
-        </div>
-      )}
-    </div>
+      {showNav && <NavigationModal b={b} user={user} onClose={() => setShowNav(false)} showToast={showToast} />}
+    </section>
   );
 }
 
-/* ===================== Före/efter-bilder (privata) ===================== */
-
-const PHOTO_ROOM_FALLBACK = {
-  kitchen: 'Kök', bathroom: 'Badrum', living_room: 'Vardagsrum',
-  bedroom: 'Sovrum', hallway: 'Hall', other: 'Annat rum',
-};
-
-/* Privat bild: hämtas med inloggningstoken, visas aldrig via publik URL. */
-function PrivatePhoto({ photo, onOpen }) {
-  const [url, setUrl] = useState('');
-  useEffect(() => {
-    let objectUrl = '';
-    fetch(photo.photo_url, { headers: { Authorization: 'Bearer ' + getToken() } })
-      .then(r => (r.ok ? r.blob() : null))
-      .then(blob => { if (blob) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); } })
-      .catch(() => {});
-    return () => { if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [photo.id, photo.photo_url]);
-  if (!url) return <div className="booking-photo placeholder"></div>;
-  return (
-    <img className="booking-photo" src={url} alt={`${photo.phase === 'before' ? 'Före' : 'Efter'} – ${photo.room_label || ''}`}
-      onClick={() => onOpen?.(url, photo)} />
-  );
-}
-
-/* Före/efter-bilder för en bokning: arbetaren laddar upp (endast med
-   kundens fototillstånd), kunden ser resultatet, admin ser dem vid
-   reklamation. Påminnelse om kök, badrum och vardagsrum. */
-function BookingPhotos({ b, user, showToast, reload }) {
+function BookingPhotos({ b, user, showToast, reload, embeddedPhase = null }) {
   const [data, setData] = useState(null);
-  const [phase, setPhase] = useState('before');
+  const [phase, setPhase] = useState(embeddedPhase === 'after' ? 'after' : 'before');
   const [room, setRoom] = useState('kitchen');
   const [caption, setCaption] = useState('');
   const [file, setFile] = useState(null);
@@ -3284,13 +3441,16 @@ function BookingPhotos({ b, user, showToast, reload }) {
   const isAdmin = user?.role === 'admin';
   const load = () => api(`/api/bookings/${b.id}/photos`).then(setData).catch(() => setData(null));
   useEffect(() => { load(); }, [b.id, b.status, b.photo_consent, b.photo_counts?.before, b.photo_counts?.after]); // eslint-disable-line
+  useEffect(() => {
+    if (embeddedPhase === 'before' || embeddedPhase === 'after') setPhase(embeddedPhase);
+  }, [embeddedPhase]);
   if (!data || (!isWorker && !isCustomer && !isAdmin)) return null;
 
   const consent = data.photo_consent;
   const rooms = data.rooms || PHOTO_ROOM_FALLBACK;
   const reminderRooms = data.reminder_rooms || ['kitchen', 'bathroom', 'living_room'];
   const canUploadBefore = isWorker && consent && b.status === 'accepted' && b.checkin_at && b.identity_verified_at;
-  const canUploadAfter = isWorker && consent && ['in_progress', 'completed', 'reviewed'].includes(b.status);
+  const canUploadAfter = isWorker && consent && ((b.status === 'in_progress' && Boolean(b.job_cleaning_done_at)) || ['completed', 'reviewed'].includes(b.status));
   const canUpload = phase === 'before' ? canUploadBefore : canUploadAfter;
   const missing = data.missing_rooms?.[phase] || [];
 
@@ -3357,17 +3517,18 @@ function BookingPhotos({ b, user, showToast, reload }) {
     );
   };
 
+  const embedded = Boolean(embeddedPhase);
   return (
-    <div className="card list-card booking-photos">
-      <h3> Före/efter-bilder{' '}
+    <div className={embedded ? 'booking-photos embedded' : 'card list-card booking-photos'}>
+      {!embedded && <h3> Före/efter-bilder{' '}
         {consent
           ? <span className="badge approved">Fototillstånd: ja</span>
           : <span className="badge cancelled">Fototillstånd: nej</span>}
-      </h3>
-      <p className="muted small-text" style={{ marginTop: 4 }}>
+      </h3>}
+      {!embedded && <p className="muted small-text" style={{ marginTop: 4 }}>
          Privata bilder – syns bara för kunden, den tilldelade städaren och admin
         (t.ex. vid reklamation). Visas aldrig publikt.
-      </p>
+      </p>}
       {!consent && (
         <p className="warn-box" style={{ marginTop: 10 }}>
            Kunden har nekat fototillstånd – inga före/efter-bilder får tas eller laddas upp för denna bokning.
@@ -3380,13 +3541,15 @@ function BookingPhotos({ b, user, showToast, reload }) {
           Jag tillåter att städaren tar före/efter-bilder (kök, badrum, vardagsrum)
         </label>
       )}
-      {section('before', 'Före städning')}
-      {section('after', 'Efter städning')}
+      {(!embedded || embeddedPhase === 'both' || embeddedPhase === 'before') &&
+        section('before', 'Före städning')}
+      {(!embedded || embeddedPhase === 'both' || embeddedPhase === 'after') &&
+        section('after', 'Efter städning')}
 
-      {isWorker && consent && (
+      {isWorker && consent && embeddedPhase !== 'both' && (
         <div className="photo-upload">
           <strong>Ladda upp bild</strong>
-          <div className="mode-cards" style={{ gridTemplateColumns: '1fr 1fr', margin: '10px 0' }}>
+          {!embedded && <div className="mode-cards" style={{ gridTemplateColumns: '1fr 1fr', margin: '10px 0' }}>
             <button type="button" className={'mode-card' + (phase === 'before' ? ' active' : '')}
               onClick={() => setPhase('before')}>
               <h4> Före</h4><p className="muted">På plats, efter ID-verifiering, innan start</p>
@@ -3395,7 +3558,7 @@ function BookingPhotos({ b, user, showToast, reload }) {
               onClick={() => setPhase('after')}>
               <h4> Efter</h4><p className="muted">När arbetet är klart, innan eller efter Avsluta</p>
             </button>
-          </div>
+          </div>}
           {missing.length > 0 && (
             <p className="muted small-text"> Kom ihåg: {missing.map(r => rooms[r]).join(', ')} saknar {phase === 'before' ? 'före' : 'efter'}-bild.</p>
           )}
@@ -4559,29 +4722,34 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
         ? <Empty icon="calendar" title="Bokningen hittades inte" text="Gå tillbaka till Mina bokningar." />
         : [selectedBooking].map(b => (
           <div key={b.id}>
-            <BookingCard b={b} showCustomer={false} user={user} reload={loadBookings} showToast={showToast}>
-              {['pending', 'accepted'].includes(b.status) &&
-                <button className="btn ghost small" onClick={() => cancelBooking(b)}>Avboka</button>}
-              {['completed', 'reviewed'].includes(b.status) && (<>
-                <button className="btn soft small" onClick={() => rebook(b.id)}><Icon name="refresh" size={15} /> Boka igen</button>
-                {!b.tip_amount && (
-                  <button className="btn ghost small" onClick={() => { setTipFor(tipFor === b.id ? null : b.id); setTipAmount(100); }}> Ge dricks</button>
-                )}
-              </>)}
-              {b.payment_status === 'awaiting_confirmation' && b.dispute_status !== 'open' && (<>
-                <button className="btn small" onClick={() => confirmSatisfied(b.id)}> Jag är nöjd – släpp betalningen</button>
-                <button className="btn ghost small" onClick={() => setComplaintFor(b.id)}> Reklamera</button>
-              </>)}
-              {['completed', 'reviewed'].includes(b.status) && b.status !== 'reviewed' &&
-                <button className="btn small" onClick={() => setReviewFor(b.id)}> Betygsätt städaren</button>}
-            </BookingCard>
-            <BookingActionBar b={b} user={user} onChat={(x) => openChat(x)} onCall={(x) => openChat(x, true)} />
-            <LiveTracker b={b} user={user} reload={loadBookings} showToast={showToast}
-              onOpenChat={(x) => openChat(x)} onCall={(x) => openChat(x, true)} />
-            {b.worker_id && <BookingPhotos b={b} user={user} showToast={showToast} reload={loadBookings} />}
-            {b.status === 'accepted' && b.worker_id && !b.identity_verified_at &&
-              entryOf(b).mode === 'home' &&
-              <VerifyIdentity b={b} reload={loadBookings} showToast={showToast} />}
+            {b.worker_id && ['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status)
+              ? <LiveTracker b={b} user={user} reload={loadBookings} showToast={showToast}
+                  onOpenChat={(x) => openChat(x)} onCall={(x) => openChat(x, true)} />
+              : <BookingCard b={b} showCustomer={false} user={user} reload={loadBookings} showToast={showToast}>
+                  {b.status === 'pending' &&
+                    <button className="btn ghost small" onClick={() => cancelBooking(b)}>Avboka</button>}
+                </BookingCard>}
+            {(b.status === 'accepted' || ['completed', 'reviewed'].includes(b.status) ||
+              b.payment_status === 'awaiting_confirmation') && (
+              <div className="card list-card job-after-actions">
+                <h3>{['completed', 'reviewed'].includes(b.status) ? 'Efter städningen' : 'Bokning'}</h3>
+                <div className="btn-row">
+                  {b.status === 'accepted' &&
+                    <button className="btn ghost" onClick={() => cancelBooking(b)}>Avboka</button>}
+                  {b.payment_status === 'awaiting_confirmation' && b.dispute_status !== 'open' && (<>
+                    <button className="btn" onClick={() => confirmSatisfied(b.id)}>Jag är nöjd – släpp betalningen</button>
+                    <button className="btn ghost" onClick={() => setComplaintFor(b.id)}>Reklamera</button>
+                  </>)}
+                  {['completed', 'reviewed'].includes(b.status) && (<>
+                    <button className="btn soft" onClick={() => rebook(b.id)}><Icon name="refresh" size={15} /> Boka igen</button>
+                    {!b.tip_amount &&
+                      <button className="btn ghost" onClick={() => { setTipFor(tipFor === b.id ? null : b.id); setTipAmount(100); }}>Ge dricks</button>}
+                    {b.status !== 'reviewed' &&
+                      <button className="btn" onClick={() => setReviewFor(b.id)}>Betygsätt städaren</button>}
+                  </>)}
+                </div>
+              </div>
+            )}
             {tipFor === b.id && (
               <div className="card list-card">
                 <h3> Ge dricks{b.worker_name ? ` till ${b.worker_name}` : ''}</h3>
@@ -5072,20 +5240,17 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
         ? <Empty icon="briefcase" title="Uppdraget hittades inte" text="Gå tillbaka till Uppdrag." />
         : (
           <div>
-            <BookingCard b={selectedBooking} user={user} reload={load} showToast={showToast}>
-              {selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id && (
-                <button className="btn" onClick={() => act(selectedBooking.id, 'accept', 'Uppdraget är ditt!')}>
-                  Acceptera – du får {kr(selectedBooking.worker_amount)}
-                </button>
-              )}
-            </BookingCard>
-            <BookingActionBar b={selectedBooking} user={user}
-              onChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
-            {selectedBooking.worker_id === user.id && (<>
-              <LiveTracker b={selectedBooking} user={user} reload={load} showToast={showToast}
-                onOpenChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
-              <BookingPhotos b={selectedBooking} user={user} showToast={showToast} reload={load} />
-            </>)}
+            {selectedBooking.worker_id === user.id &&
+              ['accepted', 'in_progress', 'completed', 'reviewed'].includes(selectedBooking.status)
+              ? <LiveTracker b={selectedBooking} user={user} reload={load} showToast={showToast}
+                  onOpenChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
+              : <BookingCard b={selectedBooking} user={user} reload={load} showToast={showToast}>
+                  {selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id && (
+                    <button className="btn" onClick={() => act(selectedBooking.id, 'accept', 'Uppdraget är ditt!')}>
+                      Acceptera – du får {kr(selectedBooking.worker_amount)}
+                    </button>
+                  )}
+                </BookingCard>}
           </div>
         ))}
 
@@ -7252,9 +7417,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
               ? <Empty icon="clock" title="Inga pågående uppdrag just nu" text="När en arbetare markerar ”På väg” dyker uppdraget upp här live." />
               : liveData.active.map(b => (
                 <div key={b.id}>
-                  <BookingCard b={b} user={{ role: 'admin' }} reload={load} showToast={showToast} />
                   <LiveTracker b={b} user={{ role: 'admin' }} reload={load} showToast={showToast} />
-                  <BookingPhotos b={b} user={{ role: 'admin' }} showToast={showToast} reload={load} />
                 </div>
               ))}
         </>

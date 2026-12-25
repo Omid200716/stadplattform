@@ -438,6 +438,13 @@ const EN = {
   'Verifiera identitet': 'Verify identity', 'QR-kod för ID-verifiering': 'QR code for ID verification',
   'QR-koden kunde inte visas – använd engångskoden nedan.': 'The QR code could not be shown – use the one-time code below.',
   'Hämtar ditt ID-kort…': 'Loading your ID card…', 'Engångskod till kunden:': 'One-time code for the customer:',
+  'Vänd ID-kortet': 'Flip the ID card',
+  'Tryck på kortet för att se baksidan': 'Tap the card to see the back',
+  'Tryck på kortet för att se framsidan': 'Tap the card to see the front',
+  'Nivå': 'Level', 'Medlem sedan': 'Member since', 'Giltighet': 'Validity',
+  'Identitet': 'Identity', 'Inga betyg ännu': 'No ratings yet',
+  'Ny på Dclean': 'New to Dclean', 'Aktivt – gäller tills vidare': 'Active – valid until further notice',
+  'Spärrat': 'Blocked', 'Ej BankID-verifierad ännu': 'Not BankID-verified yet',
   'Ny kod': 'New code', 'Identitet verifierad – rätt städare är på plats!':
     'Identity verified – the right cleaner is here!',
   'Städaren har inte checkat in ännu': 'The cleaner has not checked in yet',
@@ -1042,11 +1049,135 @@ const EN = {
   'Fyll i ett giltigt postnummer, till exempel 211 45.': 'Enter a valid postcode, for example 211 45.',
   'Fyll i stad.': 'Enter the city.', 'Skriv instruktioner för nyckel/kodlåda.': 'Enter key/lockbox instructions.',
   'Välj en städare, eller byt till snabbmatchning.': 'Choose a cleaner, or switch to quick match.',
+  // Guidat uppdragsflöde steg för steg
+  'Uppdrag accepterat': 'Job accepted', 'På väg': 'On the way',
+  'Framme och insläpp': 'Arrived and entry', 'Före-bilder': 'Before photos',
+  'Efter-bilder': 'After photos', 'Klart med städningen': 'Cleaning finished',
+  'Alla steg': 'All steps', 'Uppdragets steg': 'Job steps',
+  'Uppdraget är ditt. Kontrollera detaljerna och åk när det är dags.':
+    'The job is yours. Check the details and head out when it is time.',
+  'Uppdraget är accepterat och väntar på att städaren åker.':
+    'The job is accepted and waiting for the cleaner to head out.',
+  'Beräknad restid i minuter': 'Estimated travel time in minutes',
+  'Jag är på väg': 'I am on my way', 'Framme – checka in': 'Arrived – check in',
+  'Kunden ser att du är på väg. Öppna adressen i Google Maps eller kartan i Dclean.':
+    'The customer can see you are on your way. Open the address in Google Maps or the Dclean map.',
+  'Meddelad försening: ca': 'Reported delay: about',
+  'Visa ditt ID-kort vid dörren. Kunden verifierar dig innan nästa steg låses upp.':
+    'Show your ID card at the door. The customer verifies you before the next step unlocks.',
+  'Kontrollera städarens foto, namn och engångskod vid dörren.':
+    'Check the cleaner’s photo, name and one-time code at the door.',
+  'Väntar på ID-verifiering vid dörren.': 'Waiting for ID verification at the door.',
+  'Följ nyckel-/kodlådeinstruktionerna. De visas bara för accepterad städare och admin.':
+    'Follow the key/lockbox instructions. They are only shown to the accepted cleaner and admin.',
+  'Insläppet godkänns med position och dörrfoto.': 'Entry is approved with location and a door photo.',
+  'Nyckel / kodlåda': 'Key / lockbox',
+  'Instruktionerna visas för den accepterade städaren.': 'The instructions are shown to the accepted cleaner.',
+  'Insläppet är bekräftat.': 'Entry is confirmed.',
+  'Identiteten är verifierad.': 'Identity is verified.',
+  'Jag är inne – bekräfta insläpp': 'I am inside – confirm entry',
+  'Skicka för godkännande': 'Send for approval', 'Skicka igen för godkännande': 'Send again for approval',
+  'Fjärrverifiering': 'Remote verification',
+  'Städaren väntar vid dörren. Kontrollera foto och position och godkänn insläppet.':
+    'The cleaner is waiting at the door. Check the photo and location and approve entry.',
+  'Insläppet är godkänt.': 'Entry is approved.',
+  'När städaren är framme skickas position och dörrfoto för godkännande.':
+    'When the cleaner arrives, location and a door photo are sent for approval.',
+  'Foto vid dörren': 'Photo at the door',
+  'Position hämtas automatiskt när du skickar.': 'Location is fetched automatically when you send.',
+  'Godkänn insläpp': 'Approve entry', 'Avvisa': 'Reject',
+  'Admin kan godkänna efter 15 min utan kundens svar.':
+    'Admin can approve after 15 min without a customer reply.',
+  'Ta privata före-bilder av kök, badrum och vardagsrum. De visas bara för dig, kunden och admin vid reklamation.':
+    'Take private before photos of the kitchen, bathroom and living room. They are only shown to you, the customer and admin in a complaint.',
+  'Kunden har inte tillåtit bilder. Steget hoppas över automatiskt när du startar.':
+    'The customer has not allowed photos. This step is skipped automatically when you start.',
+  'Starta utan före-bilder?': 'Start without before photos?',
+  'Bilder hjälper vid reklamation. Tryck på Starta städningen igen för att hoppa över.':
+    'Photos help in a complaint. Tap Start cleaning again to skip.',
+  'Städaren tar före-bilder och startar sedan städningen.':
+    'The cleaner takes before photos and then starts cleaning.',
+  'Starta städningen': 'Start cleaning', 'Pausad': 'Paused', 'Paus': 'Pause',
+  'Återuppta': 'Resume', 'Extra tid': 'Extra time',
+  'Blir du klar snabbt? Tryck på den stora knappen nedan direkt – tiden och priset räknas om och kunden bekräftar.':
+    'Finished quickly? Tap the big button below right away – time and price are recalculated and the customer confirms.',
+  'Städningen pågår. Du kan skriva eller ringa i appen.':
+    'Cleaning is in progress. You can message or call in the app.',
+  'Pausa städningen': 'Pause cleaning', 'Anledning': 'Reason',
+  'Kunden är inte hemma': 'Customer is not home', 'Material saknas': 'Supplies are missing',
+  'Hinder i bostaden': 'Obstacle in the home', 'Behöver instruktioner': 'Need instructions',
+  'Annat': 'Other', 'Kommentar (valfritt)': 'Comment (optional)', 'Bekräfta paus': 'Confirm pause',
+  'Begär extra tid': 'Request extra time',
+  'Kunden godkänner prisökningen innan tiden läggs till.':
+    'The customer approves the price increase before the time is added.',
+  'Skicka förfrågan': 'Send request', 'Behöver du mer tid?': 'Do you need more time?',
+  'Fortsätt till avslut': 'Continue to finish',
+  'Fortsätta utan efter-bilder?': 'Continue without after photos?',
+  'Tryck på Fortsätt till avslut igen för att hoppa över.': 'Tap Continue to finish again to skip.',
+  'Fortsätt städa i stället': 'Continue cleaning instead',
+  'Du blev klar tidigare. Kunden bekräftar den nya tiden och priset innan uppdraget avslutas.':
+    'You finished early. The customer confirms the new time and price before the job is completed.',
+  'Kontrollera tiden och avsluta uppdraget. Kunden har sedan 48 timmar att bekräfta eller reklamera.':
+    'Check the time and complete the job. The customer then has 48 hours to confirm or complain.',
+  'Planerad tid': 'Planned time', 'Arbetad tid': 'Worked time', 'Debiterad tid': 'Billed time',
+  'Pris före': 'Price before', 'Nytt pris': 'New price',
+  'Tillbaka till kunden': 'Back to the customer', 'Till städaren': 'To the cleaner',
+  'Bilder': 'Photos', 'Skicka prisjustering till kunden': 'Send price adjustment to the customer',
+  'Avsluta uppdraget': 'Complete the job',
+  'Avsluta till ordinarie pris i stället': 'Complete at the ordinary price instead',
+  'Kunden får då ingen prisjustering för den kortare tiden.':
+    'The customer then gets no price adjustment for the shorter time.',
+  'Ja, avsluta ordinarie': 'Yes, complete at ordinary price',
+  'Fortsätt städa': 'Continue cleaning', 'Fortsätta städa?': 'Continue cleaning?',
+  'Timern startar igen. Väntetiden här räknas inte som arbetstid.':
+    'The timer starts again. Waiting time here does not count as worked time.',
+  'Ja, fortsätt städa': 'Yes, continue cleaning',
+  'Väntar på kundens bekräftelse. Du kan avbryta förfrågan ovan och fortsätta städa.':
+    'Waiting for the customer to confirm. You can cancel the request above and continue cleaning.',
+  'Bekräfta prisjusteringen ovan för att avsluta uppdraget.':
+    'Confirm the price adjustment above to complete the job.',
+  'Klart tidigare – kunden ska bekräfta prisjusteringen':
+    'Finished early – the customer must confirm the price adjustment',
+  'Bekräfta pris och avslut': 'Confirm price and completion',
+  'Godkänn extra tid': 'Approve extra time', 'Avbryt förfrågan': 'Cancel request',
+  'Admin ser förfrågan – kunden/arbetaren beslutar.': 'Admin can see the request – the customer/worker decides.',
+  'Uppdraget är avbrutet.': 'The job is cancelled.',
+  'Uppdraget är avslutat. Betalningen släpps när kunden bekräftar eller efter 48 timmar.':
+    'The job is completed. Payment is released when the customer confirms or after 48 hours.',
+  'Uppdraget är avslutat. Bekräfta att du är nöjd eller reklamera inom 48 timmar.':
+    'The job is completed. Confirm you are satisfied or complain within 48 hours.',
+  'Uppdraget är avslutat och betalningen följs upp här.':
+    'The job is completed and payment is followed up here.',
+  'Utbetald till städaren': 'Paid out to the cleaner', 'Släppt till städaren': 'Released to the cleaner',
+  'Väntar på kundens bekräftelse (48 timmar)': 'Waiting for customer confirmation (48 hours)',
+  'Fryst under reklamation': 'Frozen during complaint', 'Hålls säkert av Dclean': 'Held securely by Dclean',
+  'Bekräfta senast': 'Confirm by', 'Efter städningen': 'After cleaning',
+  'Problem eller hjälp': 'Problem or help', 'Kommer du inte in?': 'Can you not get in?',
+  'Starta väntetiden. Kunden och admin får besked direkt.':
+    'Start the waiting time. The customer and admin are notified right away.',
+  'Jag kommer inte in': 'I cannot get in', 'Blir du sen?': 'Will you be late?',
+  'Jag är framme': 'I have arrived', 'Ändra insläpp': 'Change entry',
+  'Ändra insläppssätt': 'Change entry method', 'Spara insläpp': 'Save entry',
+  'Kontakta admin': 'Contact admin', 'Skriv vad som har hänt…': 'Write what happened…',
+  'Skicka till admin': 'Send to admin', 'Meddelanden till admin': 'Messages to admin',
+  'Händelser': 'Events', 'SOS är aktivt': 'SOS is active', 'Bekräfta SOS': 'Acknowledge SOS',
+  'Städaren kommer inte in': 'The cleaner cannot get in',
+  'Problemet är löst': 'The problem is solved', 'Jag kom in': 'I got in',
+  'Avbryt uppdraget': 'Cancel the job',
+  'Städaren tar med eget material': 'The cleaner brings their own supplies',
+  'Kunden tillhandahåller material': 'The customer provides supplies',
+  'Material enligt överenskommelse': 'Supplies as agreed',
+  'Adress visas för accepterad städare': 'Address is shown to the accepted cleaner',
+  'Förberedelse': 'Preparation',
+
   'Priset kunde inte räknas ut. Kontrollera tjänst och timmar.': 'The price could not be calculated. Check the service and hours.',
 };
 
 /* Dynamiska texter: namn, belopp, datum, antal. */
 const PATTERNS = [
+  [/^(\d+(?:,\d+)?) år$/, '$1 years'],
+  [/^(Guld|Silver|Brons) · (\d+) jobb$/, (m, lvl, n) => `${{ Guld: 'Gold', Silver: 'Silver', Brons: 'Bronze' }[lvl]} · ${n} jobs`],
+  [/^([\d,]+) av 5 \((\d+)\)$/, '$1 of 5 ($2)'],
   [/^Nästan klart, (.+)!$/, 'Almost done, $1!'],
   [/^Logga in eller skapa kundkonto för att boka (.+)$/, 'Log in or create a customer account to book $1'],
   [/^(.+) sparad som favorit$/, '$1 saved as favourite'],
@@ -1134,6 +1265,15 @@ const PATTERNS = [
   [/^(\d+) % komplett$/, '$1% complete'],
   [/^Steg (\d+) av (\d+)$/, 'Step $1 of $2'],
   [/^Steg (\d+) av 6$/, 'Step $1 of 6'],
+  [/^Steg (\d+) av 8 · (.+)$/, 'Step $1 of 8 · $2'],
+  [/^av (.+) · (\d+) %$/, 'of $1 · $2%'],
+  [/^Meddelad försening: ca (\d+) min\.$/, 'Reported delay: about $1 min.'],
+  [/^(\d+) före · (\d+) efter$/, '$1 before · $2 after'],
+  [/^Städningen är markerad klar efter (.+)\. Ta privata efter-bilder innan avslutet\.$/,
+    'Cleaning is marked finished after $1. Take private after photos before finishing.'],
+  [/^Städningen är markerad klar efter (.+)\. Kunden har inte tillåtit bilder\.$/,
+    'Cleaning is marked finished after $1. The customer has not allowed photos.'],
+  [/^Avsluta till ordinarie pris (.+)\?$/, 'Complete at the ordinary price $1?'],
   [/^Bekräfta bokning – (.+)$/, 'Confirm booking – $1'],
   [/^Bekräfta återkommande – (.+)\/tillfälle$/, 'Confirm recurring – $1/visit'],
   [/^(.+)s kalender$/, "$1's calendar"],
