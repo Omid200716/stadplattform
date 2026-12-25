@@ -2,7 +2,7 @@
    admin help, AI support, admin logout semantics. Run: node server/e2e-test.js */
 const { spawn } = require('child_process'); const fs=require('fs'); const os=require('os'); const path=require('path');
 const port=4317, base=`http://127.0.0.1:${port}`, db=path.join(os.tmpdir(),`dclean-e2e-${Date.now()}.sqlite`);
-const env={...process.env,PORT:String(port),DB_PATH:db,ADMIN_USERNAME:'Admin2026',ADMIN_PASSWORD:'AdminPass123',JWT_SECRET:'e2e-secret',EMAIL_PROVIDER:'test',SMS_PROVIDER:'test',VOICE_PROVIDER:'test',BANKID_TEST_MODE:'1',SWISH_TEST_MODE:'1',EMAIL_CODE_RESEND_COOLDOWN_SECONDS:'0',PASSWORD_RESET_RESEND_COOLDOWN_SECONDS:'0',NODE_ENV:'test'};
+const env={...process.env,PORT:String(port),DB_PATH:db,ADMIN_USERNAME:'Admin2026',ADMIN_PASSWORD:'AdminPass123',JWT_SECRET:'e2e-secret',EMAIL_PROVIDER:'test',SMS_PROVIDER:'test',VOICE_PROVIDER:'test',BANKID_TEST_MODE:'1',SWISH_TEST_MODE:'1',EMAIL_CODE_RESEND_COOLDOWN_SECONDS:'0',PASSWORD_RESET_RESEND_COOLDOWN_SECONDS:'0',NODE_ENV:'test',DCLEAN_ALLOW_TIME_SIMULATION:'1'};
 delete env.DATABASE_URL; delete env.SUPABASE_DB_PASSWORD;
 const srv=spawn(process.execPath,[path.join(__dirname,'src/index.js')],{env,stdio:['ignore','pipe','pipe']});
 let log=''; srv.stdout.on('data',d=>log+=d); srv.stderr.on('data',d=>log+=d);
@@ -60,17 +60,29 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{confirm_ordinary_price:true}});ok('complete job ordinary confirmed',x.s===200,JSON.stringify(x.j).slice(0,180)); await stepIs(8,'summary');
   }};
  const b1=await book(future); await runJob(b1);
- r=await req(`/api/bookings/${b1.id}/confirm-satisfaction`,{m:'POST',t:cust.token,b:{}});ok('customer confirm',r.s===200,JSON.stringify(r.j).slice(0,160));
- r=await req(`/api/bookings/${b1.id}/review`,{m:'POST',t:cust.token,b:{stars:5,text:'Mycket bra städning!'}});ok('feedback 5 stars',r.s<300,JSON.stringify(r.j).slice(0,160));
- r=await req(`/api/admin/payouts/${b1.id}/pay`,{m:'POST',t:admin,b:{}});ok('payout',r.s===200&&r.j.amount>0,JSON.stringify(r.j).slice(0,160));
+ let live1=(await req(`/api/bookings/${b1.id}/live`,{t:work.token})).j.booking;
+ ok('auto payment no confirmation required',live1.payment_auto?.confirmation_required===false&&live1.payment_auto?.auto_payout_date&&live1.payment_status==='awaiting_confirmation',JSON.stringify(live1.payment_auto));
+ let notifs=(await req('/api/notifications',{t:cust.token})).j; const nlist=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
+ ok('quiet completion notification',nlist.some(n=>String(n.body||'').includes('Du behöver inte göra något. Reklamera inom 48h')),JSON.stringify(nlist.slice(0,3)).slice(0,240));
+ r=await req(`/api/bookings/${b1.id}/tip`,{m:'POST',t:cust.token,b:{amount:50}});ok('tip only after feedback',r.s===409,JSON.stringify(r.j).slice(0,160));
+ r=await req(`/api/bookings/${b1.id}/review`,{m:'POST',t:cust.token,b:{stars:5,text:'Mycket bra städning!'}});ok('optional feedback 5 stars',r.s<300,JSON.stringify(r.j).slice(0,160));
+ r=await req(`/api/bookings/${b1.id}/tip`,{m:'POST',t:cust.token,b:{amount:50}});ok('optional tip after feedback',r.s<300,JSON.stringify(r.j).slice(0,160));
+ const sim49=new Date(Date.now()+49*3600e3).toISOString();
+ r=await req('/api/admin/payments/process-due',{m:'POST',t:admin,b:{simulate_now:sim49}});ok('auto release after 48h no confirm',r.s===200&&r.j.released>=1,JSON.stringify(r.j));
+ live1=(await req(`/api/bookings/${b1.id}/live`,{t:work.token})).j.booking;
+ ok('payment released automatically',live1.payment_status==='released',JSON.stringify({s:live1.payment_status,auto:live1.payment_auto}));
+ r=await req(`/api/admin/payouts/${b1.id}/pay`,{m:'POST',t:admin,b:{}});ok('payout after auto release',r.s===200&&r.j.amount>0,JSON.stringify(r.j).slice(0,160));
  const b2=await book(future2); await runJob(b2);
  r=await req(`/api/bookings/${b2.id}/complaint`,{m:'POST',t:cust.token,form:fd({description:'Badrummet var inte ordentligt städat.'},'photo','k.png','image/png',png)});ok('complaint',r.s<300,JSON.stringify(r.j).slice(0,200));
+ r=await req('/api/admin/payments/process-due',{m:'POST',t:admin,b:{simulate_now:new Date(Date.now()+49*3600e3).toISOString()}});
+ let live2=(await req(`/api/bookings/${b2.id}/live`,{t:work.token})).j.booking;
+ ok('complaint freezes auto release',r.s===200&&live2.payment_status==='disputed',JSON.stringify({released:r.j.released,status:live2.payment_status}));
  const comps=(await req('/api/admin/complaints',{t:admin})).j; const comp=(Array.isArray(comps)?comps:comps.complaints).find(c=>c.booking_id===b2.id);ok('admin sees complaint',!!comp);
  r=await req(`/api/admin/complaints/${comp.id}/refund-preview?refund_pct=40`,{t:admin});const sp=r.j.split||r.j;ok('refund preview split sums',r.s===200&&sp.refund_amount+sp.worker_amount+sp.platform_amount===sp.total_price,JSON.stringify(sp));ok('platform keeps full service fee',sp.platform_amount===b2.commission_amount&&sp.worker_share_amount===b2.worker_amount,JSON.stringify(sp));ok('refund % of worker share',sp.refund_amount===Math.round(b2.worker_amount*0.4)&&sp.worker_amount===b2.worker_amount-sp.refund_amount,JSON.stringify(sp));
  r=await req(`/api/admin/complaints/${comp.id}/decide`,{m:'POST',t:admin,b:{refund_pct:40,note:'Delvis återbetalning'}});ok('complaint refund 40%',r.s===200&&r.j.refund_amount===sp.refund_amount&&r.j.platform_commission_amount===b2.commission_amount,JSON.stringify(r.j).slice(0,220));
  const future3=new Date(Date.now()+864e5*7).toISOString().slice(0,10);
  const b3=await book(future3); await runJob(b3,true);
- r=await req(`/api/bookings/${b3.id}/confirm-satisfaction`,{m:'POST',t:cust.token,b:{}});ok('early job customer confirm',r.s===200,JSON.stringify(r.j).slice(0,160));
+ r=await req(`/api/bookings/${b3.id}/confirm-satisfaction`,{m:'POST',t:cust.token,b:{}});ok('optional Allt bra early release',r.s===200,JSON.stringify(r.j).slice(0,160));
  // admin help + forgot
  r=await req(`/api/admin/users/${cust.user.id}/temporary-password`,{m:'POST',t:admin,b:{}});ok('admin temp password once',r.s===201&&!!r.j.temporary_password);const temp=r.j.temporary_password;
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'e2e.kund@example.se',password:temp}});ok('temp login must change',r.s===200&&r.j.must_change_password===true);
