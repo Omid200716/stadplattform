@@ -838,6 +838,41 @@ const EN = {
   'Position (lat/lng) krävs för att dela liveposition':
     'Position (lat/lng) is required to share live location',
 
+  // BankID, garanti, SOS, rutt, tillgänglighet
+  'Fortsätt med Mobilt BankID': 'Continue with Mobile BankID',
+  'Fortsätt med Mobilt BankID som kund': 'Continue with Mobile BankID as a customer',
+  'Fortsätt med Mobilt BankID som arbetare': 'Continue with Mobile BankID as a worker',
+  'Enklast och säkrast. Du måste vara minst 18 år. Ett konto per person.':
+    'Easiest and safest. You must be at least 18. One account per person.',
+  'eller med e-post': 'or with email',
+  'eller registrera med e-post': 'or register with email',
+  'TESTLÄGE – Mobilt BankID': 'TEST MODE – Mobile BankID',
+  'Namn från BankID (test)': 'Name from BankID (test)',
+  'Födelsedatum från BankID (test)': 'Date of birth from BankID (test)',
+  'Testidentitet': 'Test identity',
+  '(simulerar unik person, valfritt)': '(simulates a unique person, optional)',
+  'Bekräfta test-signering': 'Confirm test signing',
+  'Väntar på BankID…': 'Waiting for BankID…',
+  'Bekräfta din adress på kartan': 'Confirm your address on the map',
+  'Bekräfta adress på kartan': 'Confirm address on the map',
+  'Gör det senare i profilen': 'Do it later in my profile',
+  'Dclean Trygghetsgaranti': 'Dclean Safety Guarantee',
+  'Trygghetsgaranti': 'Safety Guarantee',
+  'SOS – hjälp från admin': 'SOS – help from admin',
+  'SOS-larm aktivt.': 'SOS alert active.',
+  'Vid akut fara ring alltid 112.': 'In an emergency, always call 112.',
+  'Smart ruttplanering per arbetare': 'Smart route planning per worker',
+  'Inga tilldelade uppdrag den valda dagen ännu.': 'No assigned jobs on the selected day yet.',
+  'Hjälp': 'Help',
+  'Hjälp – så fungerar Dclean': 'Help – how Dclean works',
+  'Större text och knappar': 'Larger text and buttons',
+  'Tillgänglighet': 'Accessibility',
+  'Säkerhet': 'Safety',
+  'Du måste vara minst 18 år för att boka städning eller arbeta via Dclean.':
+    'You must be at least 18 to book cleaning or work via Dclean.',
+  'Denna BankID-identitet har redan ett Dclean-konto. Logga in med Mobilt BankID i stället – ett konto per person.':
+    'This BankID identity already has a Dclean account. Log in with Mobile BankID instead – one account per person.',
+
 };
 
 /* Dynamiska texter: namn, belopp, datum, antal. */
