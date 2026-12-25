@@ -616,6 +616,217 @@ function detectContactInfo(text) {
 const CONTACT_WARNING = 'Kontaktuppgifter (telefon/e-post) och länkar får inte delas i texten. ' +
   'All kontakt och betalning sker via Dclean – använd chatten och ring-knappen i appen, privata nummer visas aldrig.';
 
+
+// ---------- Reklamation: återbetalningssplit (refund_pct 0–100) ----------
+// Admin beslutar hur stor del av ARBETSPRISET som återbetalas till kunden
+// (refund_pct). Resten av arbetspriset delas som vanligt: arbetaren får
+// återstoden minus serviceavgiften (commission_pct på återstoden) och
+// plattformen behåller serviceavgiften på återstoden – avgiften är alltså
+// proportionell mot det arbete som faktiskt betalas.
+//
+// Materialtillägget (supplies_fee, städaren tog med egna medel) går
+// oavkortat till arbetaren och återbetalas INTE vid delåterbetalning:
+// materialet har förbrukats. Undantag: refund_pct = 100 (full
+// återbetalning) återbetalar även materialtillägget, så kunden får
+// tillbaka hela det betalda beloppet och arbetare/plattform får 0.
+//
+// Invariant: refund_total + worker_amount + platform_amount
+//          = work_price + supplies_fee = total_price (kundens betalning).
+function complaintRefundSplit(input = {}) {
+  const suppliesFee = Math.max(0, Math.round(Number(
+    input.supplies_fee ?? input.suppliesFee ?? 0) || 0));
+  const workPrice = Math.max(0, Math.round(Number(
+    input.work_price ?? input.labor_price ?? input.laborPrice ??
+    ((Number(input.price ?? input.total_price ?? 0) || 0) - suppliesFee)) || 0));
+  const commissionPct = Math.max(0, Math.min(100,
+    Number(input.commission_pct ?? input.commissionPct ?? 15) || 0));
+  const rawPct = Number(input.refund_pct ?? input.refundPct ?? input.pct ?? 0);
+  const refundPct = Math.max(0, Math.min(100,
+    Math.round((Number.isFinite(rawPct) ? rawPct : 0) * 100) / 100));
+
+  const workRefund = Math.round(workPrice * refundPct / 100);
+  const remainingWork = workPrice - workRefund;
+  const materialRefund = refundPct >= 100 ? suppliesFee : 0;
+  const materialToWorker = suppliesFee - materialRefund;
+  const platformCommission = Math.round(remainingWork * commissionPct / 100);
+  const workerWorkAmount = remainingWork - platformCommission;
+  const workerAmount = workerWorkAmount + materialToWorker;
+  const refundTotal = workRefund + materialRefund;
+
+  return {
+    refund_pct: refundPct,
+    commission_pct: commissionPct,
+    // Ursprungliga belopp (kundens betalning, uppdelad)
+    work_price: workPrice,
+    labor_price: workPrice,
+    supplies_fee: suppliesFee,
+    material_fee: suppliesFee,
+    total_price: workPrice + suppliesFee,
+    customer_paid_total: workPrice + suppliesFee,
+    // Till kunden
+    work_refund_amount: workRefund,
+    material_refund_amount: materialRefund,
+    supplies_refund_amount: materialRefund,
+    refund_amount: refundTotal,
+    refund_total: refundTotal,
+    customer_refund_total: refundTotal,
+    // Kvarvarande arbete och dess delning
+    remaining_work_amount: remainingWork,
+    worker_work_amount: workerWorkAmount,
+    material_to_worker_amount: materialToWorker,
+    supplies_to_worker_amount: materialToWorker,
+    worker_amount: workerAmount,
+    worker_remaining_amount: workerAmount,
+    // Plattformen: serviceavgift proportionell mot återstoden
+    platform_commission_amount: platformCommission,
+    service_fee_amount: platformCommission,
+    service_fee_remaining_amount: platformCommission,
+    platform_amount: platformCommission,
+    material_refunded: materialRefund > 0,
+    rule: 'refund_pct av arbetspriset återbetalas till kunden. Återstoden av ' +
+      'arbetspriset delas: arbetaren får återstoden minus serviceavgiften ' +
+      '(commission_pct på återstoden), plattformen behåller serviceavgiften ' +
+      'på återstoden. Materialtillägget går oavkortat till arbetaren och ' +
+      'återbetalas endast vid refund_pct=100 (full återbetalning).',
+  };
+}
+
+// ---------- Supportassistent (regelbaserad, med kontext) ----------
+// Svarar på vanliga frågor om bokning, betalning, profil, reklamation,
+// SOS och navigation utifrån användarens egna data (kontexten samlas i
+// index.js). Assistenten ändrar aldrig något själv: den förklarar,
+// pekar till rätt plats i appen och rekommenderar eskalering till admin
+// (supportärende) när frågan kräver en människa.
+const SUPPORT_CATEGORIES = ['booking', 'payment', 'profile', 'complaint',
+  'sos', 'navigation', 'account', 'other'];
+function supportAssistantAnswer(input = {}) {
+  const message = String(input.message || '').trim();
+  const text = ' ' + message.toLowerCase() + ' ';
+  const role = input.role || 'customer';
+  const ctx = input.context || {};
+  const has = (...words) => words.some(w => text.includes(w));
+  const escalateRequested = has('människa', 'riktig person', 'admin', 'supportärende',
+    'skapa ärende', 'eskalera', 'human', 'talk to someone', 'real person', 'agent');
+
+  let topic = 'other';
+  if (has('sos', 'nödsituation', 'farlig', 'hotad', 'hotfull', 'rädd', 'emergency',
+      'danger', 'unsafe', 'attackerad', 'våld')) topic = 'sos';
+  else if (has('reklam', 'inte nöjd', 'missnöjd', 'dåligt städat', 'dålig städning',
+      'complaint', 'complain', 'not satisfied', 'poor cleaning', 'trygghetsgaranti',
+      'omstädning', 'återbetalning', 'refund', 'pengarna tillbaka')) topic = 'complaint';
+  else if (has('betal', 'pengar', 'saldo', 'utbetalning', 'swish', 'faktura', 'pris',
+      'kostar', 'dricks', 'payment', 'paid', 'payout', 'balance', 'earnings',
+      'intjänat', 'lön', 'serviceavgift', 'provision')) topic = 'payment';
+  else if (has('profil', 'komplettera', 'cv', 'dokument', 'bankid', 'aktiver',
+      'verifier', 'adress', 'timpris', 'foto', 'profile', 'complete my', 'document',
+      'verify', 'activation')) topic = 'profile';
+  else if (has('lösenord', 'logga in', 'inloggning', 'konto', 'spärrad', 'blockerad',
+      'password', 'login', 'log in', 'account', 'blocked')) topic = 'account';
+  else if (has('bokning', 'boka', 'avboka', 'städa', 'städning', 'tid', 'försenad',
+      'kommer inte in', 'nyckel', 'kodlåda', 'insläpp', 'booking', 'book', 'cancel',
+      'cleaning', 'late', 'reschedule', 'ändra tid', 'extra tid', 'klart tidigare')) topic = 'booking';
+  else if (has('var hittar', 'var finns', 'hur hittar', 'meny', 'naviger', 'flik',
+      'sida', 'where is', 'where do i', 'how do i find', 'menu', 'tab')) topic = 'navigation';
+
+  const actions = [];
+  const act = (key, label, target) => actions.push({ key, label, target });
+  let answer = '';
+  let escalateRecommended = escalateRequested;
+
+  if (topic === 'sos') {
+    answer = 'Vid akut fara: ring alltid 112 först – Dcleans SOS ersätter inte nödnummer. ' +
+      (role === 'worker'
+        ? 'Tryck sedan på SOS-knappen i det pågående uppdraget: jobbet pausas och Dclean admin larmas direkt med din position. Gå till en säker plats om du kan.'
+        : 'Kontakta Dclean admin direkt via supporten här, så hjälper vi dig och städaren. Du kan också skriva i bokningens chatt.');
+    act('sos', role === 'worker' ? 'SOS-knappen i uppdraget' : 'Kontakta admin', 'support');
+    escalateRecommended = true;
+  } else if (topic === 'complaint') {
+    const open = ctx.open_complaint;
+    answer = (open
+      ? `Du har en öppen reklamation (#${open.id}, bokning #${open.booking_id}) som admin granskar. Utbetalningen är fryst tills beslutet är fattat, och du får en notis när det är klart. `
+      : '') +
+      'Trygghetsgarantin: är du inte nöjd reklamerar du i appen inom 48 timmar efter slutfört arbete, ' +
+      'med beskrivning och gärna bild (Mina bokningar → bokningen → Reklamera). Utbetalningen fryses då ' +
+      'och admin beslutar om omstädning, prisavdrag (återbetalning i procent av arbetspriset) eller full utbetalning.';
+    act('complaint', 'Reklamera under Mina bokningar', 'bookings');
+    if (open) escalateRecommended = escalateRecommended || has('hur länge', 'väntat', 'status', 'när');
+  } else if (topic === 'payment') {
+    if (role === 'worker' && ctx.earnings) {
+      const e = ctx.earnings;
+      answer = `Ditt tillgängliga saldo är ${e.balance_available} kr. ` +
+        `${e.balance_awaiting_confirmation} kr väntar på kundbekräftelse (48 timmar efter slutfört jobb), ` +
+        `${e.balance_frozen_dispute} kr är fryst vid reklamation och totalt har du tjänat ${e.total_earned} kr ` +
+        `(${e.total_paid_out} kr utbetalt). Pengarna hålls av Dclean under jobbet och släpps när kunden bekräftar ` +
+        'att hen är nöjd, eller automatiskt efter 48 timmar utan reklamation. Se allt under Konto → Saldo.';
+    } else {
+      answer = 'Betalningen hålls av Dclean under städningen. Efter slutfört arbete har du 48 timmar att ' +
+        'bekräfta att du är nöjd (pengarna släpps direkt till städaren) eller reklamera (utbetalningen fryses). ' +
+        'Säger du inget på 48 timmar släpps betalningen automatiskt. Priset visas uppdelat vid bokning: ' +
+        'arbetspris (timpris × timmar, varav serviceavgift) + eventuellt materialtillägg som går oavkortat till städaren.';
+    }
+    act('balance', role === 'worker' ? 'Konto → Saldo' : 'Mina bokningar', role === 'worker' ? 'balance' : 'bookings');
+  } else if (topic === 'profile') {
+    const pc = ctx.profile_completion;
+    if (pc && !pc.required_complete) {
+      answer = `Din profil är ${pc.percent} % komplett. Saknas: ${pc.missing_labels.join(', ')}. ` +
+        (role === 'worker'
+          ? 'Du syns i katalogen och kan ta uppdrag först när profilen är 100 % komplett och admin godkänt ansökan.'
+          : 'Du kan boka städning först när profilen är 100 % komplett.') +
+        ' Följ checklistan i din panel (Konto → Profil).';
+    } else if (pc) {
+      answer = 'Din profil är komplett. Du kan ändra uppgifter under Konto → Profil' +
+        (role === 'worker' ? ', dokument och galleri under Konto → Dokument & galleri, och timpris/material under Konto → Pris & material.' : ' och adresser under Konto → Adress.');
+    } else {
+      answer = 'Profilen kompletteras i steg 2 efter inloggning – följ checklistan i panelen (Konto → Profil). ' +
+        'Kontot aktiveras med koden via e-post eller SMS, och identitet/ålder (18+) verifieras med Mobilt BankID.';
+    }
+    act('profile', 'Konto → Profil', 'profile');
+  } else if (topic === 'account') {
+    answer = 'Glömt lösenordet? Använd "Glömt lösenord" på inloggningssidan – du får en 6-siffrig kod via e-post ' +
+      'och väljer ett nytt lösenord. Har du fått ett tillfälligt lösenord av admin byter du det vid första ' +
+      'inloggningen (Konto → Säkerhet). Är kontot spärrat eller kommer du ändå inte in, skapa ett supportärende ' +
+      'här så hjälper admin dig.';
+    act('password', 'Glömt lösenord / Konto → Säkerhet', 'account');
+    if (has('spärrad', 'blockerad', 'blocked', 'kommer inte in', 'cannot log')) escalateRecommended = true;
+  } else if (topic === 'booking') {
+    const next = ctx.next_booking;
+    const latest = ctx.latest_booking;
+    const b = next || latest;
+    answer = (b
+      ? `Din ${next ? 'nästa' : 'senaste'} bokning är #${b.id} den ${b.date} kl. ${b.time} (${b.service_name || 'städning'}, status: ${b.status}). `
+      : 'Du har inga bokningar ännu. ') +
+      (role === 'worker'
+        ? 'Lediga och accepterade uppdrag finns under Uppdrag. Markera "Jag är på väg", checka in på plats och starta efter kundens ID-verifiering. Blir du sen: använd förseningsknapparna i uppdraget så kunden får besked direkt.'
+        : 'Du bokar via Hem → Välj städare själv eller Snabbokning (närmaste lediga). Avbokning är gratis fram till 24 timmar före start; senare kostar ett accepterat uppdrag 50 % av arbetspriset. Följ städningen live under Bokningar och chatta/ring städaren i appen – privata nummer visas aldrig.');
+    act('bookings', role === 'worker' ? 'Uppdrag' : 'Bokningar', 'bookings');
+  } else if (topic === 'navigation') {
+    answer = role === 'worker'
+      ? 'Bottenmenyn: Hem, Uppdrag (lediga/pågående jobb), Meddelanden, Kalender (veckoschema och blockerade dagar) och Konto (Profil, Pris & material, Saldo, Recensioner, ID-kort, Dokument & galleri, Säkerhet/BankID).'
+      : role === 'admin'
+        ? 'Adminpanelen har flikar för översikt, ansökningar, användare, bokningar/live-uppdrag, reklamationer, betalningar, support och inställningar.'
+        : 'Bottenmenyn: Hem (boka), Städare (katalog), Bokningar (följ städningen live), Meddelanden och Konto (Profil, Adress, Betalning, Säkerhet/BankID).';
+    act('home', 'Hem', 'home');
+  } else {
+    answer = 'Jag kan hjälpa till med bokningar, betalning/saldo, profilkomplettering, reklamation, ' +
+      'konto/lösenord och var du hittar saker i appen. Beskriv gärna lite mer vad det gäller – ' +
+      'eller skapa ett supportärende så svarar Dclean admin personligen.';
+    escalateRecommended = true;
+  }
+
+  if (escalateRequested && topic !== 'sos') {
+    answer += ' Jag skapar ett supportärende åt dig så att admin kan hjälpa dig personligen.';
+  }
+  return {
+    topic,
+    category: SUPPORT_CATEGORIES.includes(topic) ? topic : 'other',
+    answer,
+    suggested_actions: actions,
+    escalate_requested: escalateRequested,
+    escalate_recommended: escalateRecommended,
+    priority: topic === 'sos' ? 'urgent' : 'normal',
+  };
+}
+
 module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, approxCoord,
   fallbackGeocode, nearestCity, travelEstimate, CITY_COORDS,
   WORKER_LEVELS, workerLevel, RECURRING_DISCOUNTS, RECURRING_LABELS,
@@ -626,4 +837,5 @@ module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, ap
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
   suggestPrice, effectiveRate, badgesFor, analyzeApplication,
-  TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, ageFromDob, isAdultDob, userIsAdult };
+  TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit,
+  SUPPORT_CATEGORIES, supportAssistantAnswer };

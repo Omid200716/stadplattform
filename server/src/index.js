@@ -22,13 +22,17 @@ const { distanceKm, distanceBetween, approxCoord, fallbackGeocode, nearestCity, 
   normalizeSuppliesMode, normalizeSuppliesChoice, suppliesCompatible, suppliesChecklist, suppliesInfo,
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
-  ageFromDob, isAdultDob, userIsAdult } = require('./logic');
+  ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit,
+  SUPPORT_CATEGORIES, supportAssistantAnswer } = require('./logic');
 const { smsProvider, smsTestMode, smsCodeTtlSeconds, smsMaxAttempts,
   smsResendCooldownSeconds, normalizeSwedishMobile, isValidSwedishMobile,
   maskMobile, generateSmsCode, hashSmsCode, smsCodeMatches, sendSmsCode } = require('./sms');
 const { emailProvider, emailTestMode, emailCodeTtlSeconds, emailMaxAttempts,
-  emailResendCooldownSeconds, normalizeEmail, isValidEmail, maskEmail,
-  generateEmailCode, hashEmailCode, emailCodeMatches, sendEmailCode } = require('./email');
+  emailResendCooldownSeconds, passwordResetCodeTtlSeconds,
+  passwordResetMaxAttempts, passwordResetResendCooldownSeconds,
+  normalizeEmail, isValidEmail, maskEmail, generateEmailCode, hashEmailCode,
+  emailCodeMatches, sendEmailCode, hashPasswordResetCode,
+  passwordResetCodeMatches, sendPasswordResetCode } = require('./email');
 const { registerChatRoutes, chatState, voiceProvider, voiceTestMode, voiceConfig } = require('./chat');
 
 seed();
@@ -1009,6 +1013,12 @@ function publicUser(u) {
     swish_masked: maskSwish(u.swish_number),
     has_swish: Boolean(u.swish_number),
     bankid_verified: Boolean(u.bankid_verified),
+    last_login_at: u.last_login_at || '',
+    must_change_password: Boolean(u.must_change_password),
+    account_blocked: Boolean(u.account_blocked),
+    blocked: Boolean(u.account_blocked),
+    account_blocked_at: u.account_blocked_at || '',
+    account_block_reason: u.account_block_reason || '',
     age_verified: Boolean(u.age_verified), age: ageFromDob(u.date_of_birth),
     adult: userIsAdult(u), identity_linked: Boolean(u.identity_hash),
     address_confirmed: Boolean(u.address_confirmed_at),
@@ -1055,6 +1065,10 @@ function auth(req, res, next) {
     const payload = jwt.verify(token, JWT_SECRET);
     const user = db.prepare('SELECT * FROM users WHERE id=? ').get(payload.id);
     if (!user) return res.status(401).json({ error: 'Användaren finns inte'});
+    if (user.account_blocked)
+      return res.status(403).json({ error: 'Kontot är spärrat av Dclean admin. Kontakta Dclean om du tror att det är ett misstag.',
+        code: 'ACCOUNT_BLOCKED', account_blocked: true,
+        account_block_reason: user.account_block_reason || '' });
     req.user = user;
     next();
   } catch { return res.status(401).json({ error: 'Ogiltig eller saknad inloggning'}); }
@@ -1064,6 +1078,38 @@ function requireRole(...roles) {
     if (!roles.includes(req.user.role)) return res.status(403).json({ error: 'Du har inte behörighet för detta'});
     next();
   };
+}
+// ---------- Admin-auditlogg ----------
+// Varje adminåtgärd mot användare/reklamation/support loggas: vem, vad,
+// vilket konto/ärende och detaljer (JSON). Hemligheter (lösenord, koder,
+// hashar, tokens) filtreras alltid bort innan loggning.
+function sanitizeAuditDetails(value) {
+  if (Array.isArray(value)) return value.map(sanitizeAuditDetails);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (/password|passwd|secret|token|code_hash|hash|temporary/i.test(k)) continue;
+      out[k] = sanitizeAuditDetails(v);
+    }
+    return out;
+  }
+  return value;
+}
+function auditAdmin(req, action, { targetType = 'user', targetId = null,
+    targetUserId = null, details = {} } = {}) {
+  try {
+    db.prepare(`INSERT INTO admin_audit_log(admin_id,action,target_type,target_id,target_user_id,details)
+      VALUES(?,?,?,?,?,?)`)
+      .run(req.user?.id || null, action, targetType,
+        targetId === null || targetId === undefined ? null : Number(targetId),
+        targetUserId === null || targetUserId === undefined ? null : Number(targetUserId),
+        JSON.stringify(sanitizeAuditDetails(details || {})));
+  } catch (e) { console.warn('Auditlogg fel:', e.message); }
+}
+function auditEntryPayload(row) {
+  let details = {};
+  try { details = JSON.parse(row.details || '{}'); } catch { details = {}; }
+  return { ...row, details };
 }
 function validCoord(v, max) {
   const n = Number(v);
@@ -1230,7 +1276,7 @@ function requireAdult(actionText) {
 // Godkänd + aktiverad (e-post/SMS/BankID) + 18+ + steg 2 klart + ID ej spärrat = synlig/bokbar.
 function workerReady(w) {
   return Boolean(w && w.role === 'worker'&& w.status === 'approved'&& accountActivated(w) &&
-    w.id_card_status !== 'blocked'&& userIsAdult(w) && profileCompletion(w).required_complete);
+    !w.account_blocked && w.id_card_status !== 'blocked' && userIsAdult(w) && profileCompletion(w).required_complete);
 }
 
 function smsStatusPayload(user) {
@@ -1395,6 +1441,88 @@ async function issueEmailCode(user, { enforceCooldown = true } = {}) {
   }
 }
 
+
+// ---------- Lösenord: glömt, återställ, byt ----------
+// Återställningskod via e-post (hashad i password_resets, giltighetstid
+// och försöksgräns som aktiveringskoderna). Testkod returneras endast
+// i testläge; med riktig e-postleverantör skickas koden bara via mejl.
+function findUserByIdentifier(identifier) {
+  const id = String(identifier || '').trim();
+  if (!id) return null;
+  let user = db.prepare('SELECT * FROM users WHERE email=? OR username=?')
+    .get(id.toLowerCase(), id);
+  if (!user && isValidSwedishMobile(id)) {
+    const normalized = normalizeSwedishMobile(id);
+    const matches = db.prepare("SELECT * FROM users WHERE role IN ('customer','worker')").all()
+      .filter(u => normalizeSwedishMobile(u.phone) === normalized);
+    if (matches.length === 1) user = matches[0];
+  }
+  return user || null;
+}
+async function issuePasswordReset(user, { enforceCooldown = true,
+    requestedBy = 'self', adminId = null } = {}) {
+  const email = normalizeEmail(user.email);
+  if (!isValidEmail(email)) {
+    const err = new Error('Kontot har ingen riktig e-postadress för lösenordskod. Kontakta Dclean admin.');
+    err.status = 400; err.code = 'NO_EMAIL';
+    throw err;
+  }
+  const latest = db.prepare(
+    'SELECT * FROM password_resets WHERE user_id=? ORDER BY id DESC LIMIT 1').get(user.id);
+  const cooldown = passwordResetResendCooldownSeconds();
+  if (enforceCooldown && latest && cooldown > 0) {
+    const createdMs = Date.parse(String(latest.created_at).replace(' ', 'T') + 'Z');
+    const retryAfter = Number.isFinite(createdMs)
+      ? Math.ceil((createdMs + cooldown * 1000 - Date.now()) / 1000) : 0;
+    if (retryAfter > 0) {
+      const err = new Error(`Vänta ${retryAfter} sekunder innan du begär en ny lösenordskod.`);
+      err.status = 429; err.code = 'PASSWORD_RESET_COOLDOWN';
+      err.retry_after_seconds = retryAfter;
+      throw err;
+    }
+  }
+  const code = generateEmailCode();
+  const expiresAt = sqlTime(new Date(Date.now() + passwordResetCodeTtlSeconds() * 1000));
+  db.prepare("UPDATE password_resets SET status='superseded' WHERE user_id=? AND status='pending'")
+    .run(user.id);
+  const info = db.prepare(`INSERT INTO password_resets
+      (user_id,email,code_hash,provider,status,attempts,max_attempts,requested_by,requested_by_admin_id,expires_at)
+    VALUES(?,?,?,?,'pending',0,?,?,?,?)`)
+    .run(user.id, email, hashPasswordResetCode(user.id, email, code), emailProvider(),
+      passwordResetMaxAttempts(), requestedBy, adminId, expiresAt);
+  try {
+    const delivery = await sendPasswordResetCode(email, code, user.name);
+    return {
+      sent: true,
+      provider: delivery.provider,
+      test_mode: delivery.test_mode,
+      email_masked: maskEmail(email),
+      expires_at: expiresAt,
+      code_ttl_seconds: passwordResetCodeTtlSeconds(),
+      max_attempts: passwordResetMaxAttempts(),
+      resend_cooldown_seconds: cooldown,
+      // Endast i testläge: gör det möjligt att testa utan e-postleverantör.
+      ...(delivery.test_mode ? { test_code: code } : {}),
+    };
+  } catch (e) {
+    db.prepare("UPDATE password_resets SET status='failed' WHERE id=?").run(info.lastInsertRowid);
+    e.status = e.status || 502;
+    throw e;
+  }
+}
+function newPasswordError(password) {
+  if (!password || String(password).length < 6)
+    return 'Lösenordet måste vara minst 6 tecken';
+  return null;
+}
+function applyNewPassword(userId, password) {
+  db.prepare(`UPDATE users SET password_hash=?, must_change_password=0,
+      password_changed_at=datetime('now') WHERE id=?`)
+    .run(bcrypt.hashSync(String(password), 10), userId);
+  db.prepare("UPDATE password_resets SET status='superseded' WHERE user_id=? AND status='pending'")
+    .run(userId);
+}
+
 app.post('/api/auth/register', async (req, res) => {
   const b = req.body || {};
   const { name, password, role, phone } = b;
@@ -1511,21 +1639,112 @@ app.post('/api/auth/register', async (req, res) => {
 
 app.post('/api/auth/login', (req, res) => {
   const { email, identifier, password } = req.body || {};
-  const id = String(identifier || email || '').trim();
-  let user = db.prepare('SELECT * FROM users WHERE email=? OR username=? ')
-    .get(id.toLowerCase(), id);
-  if (!user && isValidSwedishMobile(id)) {
-    const normalized = normalizeSwedishMobile(id);
-    const matches = db.prepare("SELECT * FROM users WHERE role IN ('customer', 'worker')").all()
-      .filter(u => normalizeSwedishMobile(u.phone) === normalized);
-    if (matches.length === 1) user = matches[0];
-  }
+  const user = findUserByIdentifier(identifier || email || '');
   if (!user || !bcrypt.compareSync(password || '', user.password_hash))
-    return res.status(401).json({ error: 'Fel mobilnummer/e-post/användarnamn eller lösenord'});
+    return res.status(401).json({ error: 'Fel mobilnummer/e-post/användarnamn eller lösenord' });
+  if (user.account_blocked)
+    return res.status(403).json({ error: 'Kontot är spärrat av Dclean admin. Kontakta Dclean om du tror att det är ett misstag.',
+      code: 'ACCOUNT_BLOCKED', account_blocked: true, blocked: true,
+      account_block_reason: user.account_block_reason || '',
+      must_change_password: Boolean(user.must_change_password) });
+  db.prepare("UPDATE users SET last_login_at=datetime('now') WHERE id=?").run(user.id);
   sendProfileReminder(user); // påminnelse tills steg 2 är klart (max 1/dygn)
-  const fresh = db.prepare('SELECT * FROM users WHERE id=? ').get(user.id);
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
   res.json({ token: signToken(fresh), user: publicUser(fresh),
+    must_change_password: Boolean(fresh.must_change_password),
+    last_login_at: fresh.last_login_at || '',
     profile_completion: profileCompletion(fresh) });
+});
+
+// Glömt lösenord: skickar 6-siffrig kod till kontots e-post. Svaret är
+// generiskt (avslöjar inte om kontot finns); testkod endast i testläge.
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const identifier = req.body?.email || req.body?.identifier || '';
+  const generic = {
+    ok: true,
+    message: 'Om kontot finns har en kod för att återställa lösenordet skickats till kontots e-postadress.',
+    password_reset: { sent: true, provider: emailProvider(), test_mode: emailTestMode(),
+      code_ttl_seconds: passwordResetCodeTtlSeconds(),
+      max_attempts: passwordResetMaxAttempts(),
+      resend_cooldown_seconds: passwordResetResendCooldownSeconds() },
+  };
+  const user = findUserByIdentifier(identifier);
+  if (!user || !isValidEmail(user.email)) return res.json(generic);
+  try {
+    const issued = await issuePasswordReset(user, { requestedBy: 'self' });
+    return res.json({ ...generic, password_reset: issued });
+  } catch (e) {
+    if (e.status === 429) {
+      // Nedkylning: generiskt svar, men klienten får veta när den kan försöka igen.
+      return res.json({ ...generic, password_reset: { ...generic.password_reset,
+        sent: false, retry_after_seconds: e.retry_after_seconds || 0 } });
+    }
+    console.warn('Lösenordskod kunde inte skickas:', e.message);
+    return res.json(generic);
+  }
+});
+
+// Återställ lösenord med e-postkod. Rensar must_change_password.
+app.post('/api/auth/reset-password', (req, res) => {
+  const b = req.body || {};
+  const code = String(b.code || '').replace(/\s/g, '');
+  const password = b.new_password ?? b.newPassword ?? b.password ?? '';
+  const pwError = newPasswordError(password);
+  if (pwError) return res.status(400).json({ error: pwError, code: 'PASSWORD_TOO_SHORT' });
+  if (!/^\d{6}$/.test(code))
+    return res.status(400).json({ error: 'Koden ska bestå av 6 siffror', code: 'RESET_CODE_INVALID_FORMAT' });
+  const user = findUserByIdentifier(b.email || b.identifier || '');
+  const invalid = () => res.status(400).json({
+    error: 'Fel eller utgången kod. Begär en ny kod och försök igen.',
+    code: 'RESET_CODE_INVALID' });
+  if (!user) return invalid();
+  const row = db.prepare(`SELECT * FROM password_resets
+    WHERE user_id=? AND status='pending' ORDER BY id DESC LIMIT 1`).get(user.id);
+  if (!row) return invalid();
+  if (Date.parse(String(row.expires_at).replace(' ', 'T') + 'Z') <= Date.now()) {
+    db.prepare("UPDATE password_resets SET status='expired' WHERE id=?").run(row.id);
+    return res.status(400).json({ error: 'Koden har gått ut. Begär en ny kod.',
+      code: 'RESET_CODE_EXPIRED' });
+  }
+  if (!passwordResetCodeMatches(user.id, row.email, code, row.code_hash)) {
+    const attempts = row.attempts + 1;
+    const locked = attempts >= row.max_attempts;
+    db.prepare('UPDATE password_resets SET attempts=?, status=? WHERE id=?')
+      .run(attempts, locked ? 'locked' : 'pending', row.id);
+    return res.status(400).json({
+      error: locked ? 'För många felaktiga försök. Begär en ny kod.'
+        : `Fel kod. ${row.max_attempts - attempts} försök kvar.`,
+      code: locked ? 'RESET_CODE_LOCKED' : 'RESET_CODE_INCORRECT',
+      attempts_left: Math.max(0, row.max_attempts - attempts) });
+  }
+  db.prepare("UPDATE password_resets SET status='used', used_at=datetime('now') WHERE id=?")
+    .run(row.id);
+  applyNewPassword(user.id, password);
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  notify(user.id, 'Lösenordet har ändrats',
+    'Ditt Dclean-lösenord återställdes med e-postkod. Var det inte du? Kontakta Dclean direkt.');
+  res.json({ ok: true, must_change_password: false,
+    // Spärrat konto får ingen session trots lyckad återställning.
+    token: fresh.account_blocked ? null : signToken(fresh),
+    account_blocked: Boolean(fresh.account_blocked),
+    user: publicUser(fresh), profile_completion: profileCompletion(fresh) });
+});
+
+// Byt lösenord inloggad (t.ex. tillfälligt lösenord från admin).
+// Kräver nuvarande lösenord och rensar must_change_password.
+app.post('/api/auth/change-password', auth, (req, res) => {
+  const b = req.body || {};
+  const current = b.current_password ?? b.currentPassword ?? '';
+  const password = b.new_password ?? b.newPassword ?? b.password ?? '';
+  const pwError = newPasswordError(password);
+  if (pwError) return res.status(400).json({ error: pwError, code: 'PASSWORD_TOO_SHORT' });
+  if (!bcrypt.compareSync(String(current || ''), req.user.password_hash))
+    return res.status(401).json({ error: 'Nuvarande lösenord är fel', code: 'CURRENT_PASSWORD_INCORRECT' });
+  applyNewPassword(req.user.id, password);
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  notify(req.user.id, 'Lösenordet har ändrats', 'Ditt Dclean-lösenord har bytts.');
+  res.json({ ok: true, must_change_password: false, token: signToken(fresh),
+    user: publicUser(fresh), profile_completion: profileCompletion(fresh) });
 });
 
 app.get('/api/me', auth, (req, res) => res.json({ user: publicUser(req.user),
@@ -1887,16 +2106,23 @@ app.post('/api/auth/bankid/complete', async (req, res) => {
     if (session.purpose === 'register')
       return fail(409, { error: 'Denna BankID-identitet har redan ett Dclean-konto. Logga in med Mobilt BankID i stället – ett konto per person.',
         code: 'IDENTITY_ALREADY_REGISTERED', existing_role: existing.role });
+    if (existing.account_blocked)
+      return fail(403, { error: 'Kontot är spärrat av Dclean admin. Kontakta Dclean om du tror att det är ett misstag.',
+        code: 'ACCOUNT_BLOCKED', account_blocked: true,
+        account_block_reason: existing.account_block_reason || '' });
     if (existing.status === 'rejected')
       return fail(403, { error: 'Kontot är avstängt/avslaget. Kontakta Dclean admin.', code: 'ACCOUNT_REJECTED' });
     db.prepare("UPDATE bankid_sessions SET status='completed', identity_hash=?, identity_name=?, date_of_birth=?, user_id=?, completed_at=datetime('now') WHERE id=?")
       .run(hash, idn.name, idn.dob, existing.id, session.id);
+    db.prepare("UPDATE users SET last_login_at=datetime('now') WHERE id=?").run(existing.id);
     db.prepare(`UPDATE users SET bankid_verified=1, age_verified=1,
       date_of_birth=CASE WHEN date_of_birth='' THEN ? ELSE date_of_birth END,
       bankid_verified_at=datetime('now'), age_verified_at=datetime('now') WHERE id=?`)
       .run(idn.dob, existing.id);
     const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(existing.id);
     return res.json({ token: signToken(fresh), user: publicUser(fresh), created: false,
+      must_change_password: Boolean(fresh.must_change_password),
+      last_login_at: fresh.last_login_at || '',
       profile_completion: profileCompletion(fresh) });
   }
   if (session.purpose === 'login' && b.create_if_missing !== true)
@@ -3695,6 +3921,8 @@ app.post('/api/admin/sos/:id/resolve', auth, requireRole('admin'), (req, res) =>
     .run(req.user.id, alert.id);
   recordEvent(alert.booking_id, req.user.id, 'sos_resolved', 'Admin markerade SOS-larmet som löst');
   notify(alert.worker_id, 'SOS-larmet är löst', 'Admin har markerat ditt SOS-larm som löst. Ta hand om dig.');
+  auditAdmin(req, 'support.sos_resolve', { targetType: 'sos_alert', targetId: alert.id,
+    targetUserId: alert.worker_id, details: { booking_id: alert.booking_id } });
   emitLive(alert.booking_id);
   res.json({ ok: true });
 });
@@ -4550,6 +4778,300 @@ app.get('/api/me/live-location/reminder', auth, requireRole('worker'), (req, res
   res.json(liveReminderState(req.user));
 });
 
+
+// ---------- Saldo/intäkter (delas av support, admin-detalj) ----------
+// Samma definitioner som GET /api/worker/income: tillgängligt saldo är
+// släppta betalningar vars utbetalningsdatum passerat (+ släppt dricks),
+// väntande är kundbekräftelse (48h), fryst reklamation och släppt med
+// framtida utbetalningsdatum.
+function earningsSummary(userId) {
+  processDueConfirmations();
+  const rows = db.prepare(`SELECT b.id, b.date, b.price, b.commission_amount,
+      CASE WHEN b.status='cancelled' THEN b.cancellation_worker_amount
+           ELSE COALESCE(p.worker_amount, b.worker_amount) END AS worker_amount,
+      b.status, b.confirmation_deadline, b.dispute_status, b.tip_amount,
+      b.cancellation_fee, b.cancellation_worker_amount,
+      s.name service_name, p.payout_status, p.payout_date, p.refund_amount
+    FROM bookings b JOIN services s ON s.id=b.service_id
+    LEFT JOIN payments p ON p.id=(SELECT MIN(p2.id) FROM payments p2 WHERE p2.booking_id=b.id)
+    WHERE b.worker_id=? AND (b.status IN ('completed','reviewed')
+      OR (b.status='cancelled' AND b.cancellation_worker_amount>0))
+    ORDER BY b.id DESC`).all(userId);
+  const tipRows = db.prepare(`SELECT t.*, p.payout_status, p.payout_date FROM tips t
+    LEFT JOIN payments p ON p.id=t.payment_id WHERE t.worker_id=? ORDER BY t.id DESC`).all(userId);
+  const tipsReleased = tipRows.filter(t => t.payout_status === 'released')
+    .reduce((sum, t) => sum + t.amount, 0);
+  const tipsPaid = tipRows.filter(t => t.payout_status === 'paid')
+    .reduce((sum, t) => sum + t.amount, 0);
+  const tipsTotal = tipRows.reduce((sum, t) => sum + t.amount, 0);
+  const completedJobs = db.prepare(
+    "SELECT COUNT(*) c FROM bookings WHERE worker_id=? AND status IN ('completed','reviewed')")
+    .get(userId).c;
+  const today = new Date().toISOString().slice(0, 10);
+  const sum = (list) => list.reduce((s, r) => s + (Number(r.worker_amount) || 0), 0);
+  const available = rows.filter(r => r.payout_status === 'released' && r.payout_date && r.payout_date <= today);
+  const awaiting = rows.filter(r => r.payout_status === 'awaiting_confirmation');
+  const frozen = rows.filter(r => r.payout_status === 'disputed');
+  const pending = [...awaiting, ...frozen,
+    ...rows.filter(r => r.payout_status === 'released' && (!r.payout_date || r.payout_date > today))];
+  const paid = rows.filter(r => r.payout_status === 'paid');
+  const upcomingJobsAmount = db.prepare(`SELECT COALESCE(SUM(worker_amount),0) c FROM bookings
+    WHERE worker_id=? AND status IN ('accepted','in_progress')`).get(userId).c;
+  return {
+    completed_jobs: completedJobs,
+    balance_available: sum(available) + tipsReleased,
+    balance_pending: sum(pending),
+    balance_awaiting_confirmation: sum(awaiting),
+    balance_frozen_dispute: sum(frozen),
+    total_earned: sum(rows) + tipsTotal,
+    total_paid_out: sum(paid) + tipsPaid,
+    upcoming_jobs_amount: upcomingJobsAmount,
+    tips_total: tipsTotal, tips_released: tipsReleased, tips_paid: tipsPaid,
+    cancellation_compensation_total: rows.filter(r => r.status === 'cancelled')
+      .reduce((s, r) => s + (r.cancellation_worker_amount || 0), 0),
+    upcoming_payouts: pending.map(r => ({ booking_id: r.id, amount: r.worker_amount,
+      payout_date: r.payout_date, status: r.payout_status,
+      confirmation_deadline: r.confirmation_deadline })),
+    bookings: rows,
+  };
+}
+function customerSpendingSummary(userId) {
+  const row = db.prepare(`SELECT COUNT(DISTINCT b.id) bookings_count,
+      COALESCE(SUM(p.amount),0) total_paid,
+      COALESCE(SUM(p.refund_amount),0) total_refunded,
+      COALESCE(SUM(b.tip_amount),0) tips_total
+    FROM bookings b
+    LEFT JOIN payments p ON p.id=(SELECT MIN(p2.id) FROM payments p2 WHERE p2.booking_id=b.id)
+    WHERE b.customer_id=?`).get(userId);
+  return {
+    bookings_count: row.bookings_count || 0,
+    total_paid: row.total_paid || 0,
+    total_refunded: row.total_refunded || 0,
+    net_paid: (row.total_paid || 0) - (row.total_refunded || 0),
+    tips_total: row.tips_total || 0,
+  };
+}
+
+// ---------- Support: assistent + ärenden ----------
+// Regelbaserad assistent (logic.js) svarar med användarens egen kontext
+// om bokning, betalning, profil, reklamation, SOS och navigation.
+// Eskalering (escalate:true eller "prata med en människa") skapar ett
+// supportärende som admin svarar på i adminpanelen.
+const SUPPORT_TICKET_STATUSES = ['open', 'in_progress', 'waiting_user', 'resolved', 'closed'];
+function supportTicketPayload(ticket, { includeUser = false } = {}) {
+  if (!ticket) return null;
+  const messages = db.prepare(`SELECT m.*, u.name sender_name FROM support_messages m
+    LEFT JOIN users u ON u.id=m.sender_id WHERE m.ticket_id=? ORDER BY m.id`).all(ticket.id);
+  const out = { ...ticket, messages,
+    unread_for_admin: messages.filter(m => m.sender_role === 'user' && !m.is_read).length,
+    unread_for_user: messages.filter(m => m.sender_role === 'admin' && !m.is_read).length };
+  if (ticket.booking_id) {
+    const b = db.prepare(`SELECT b.id, b.date, b.time, b.status, b.price,
+        s.name service_name FROM bookings b JOIN services s ON s.id=b.service_id
+      WHERE b.id=?`).get(ticket.booking_id);
+    out.booking = b || null;
+  } else out.booking = null;
+  if (includeUser) {
+    const u = db.prepare('SELECT id, name, email, phone, role, status, worker_code FROM users WHERE id=?')
+      .get(ticket.user_id);
+    out.user = u || null;
+  }
+  return out;
+}
+function createSupportTicket(user, { category = 'other', subject = '', message,
+    bookingId = null, priority = 'normal', source = 'manual',
+    assistantAnswer = '' } = {}) {
+  const cat = SUPPORT_CATEGORIES.includes(category) ? category : 'other';
+  const prio = ['normal', 'high', 'urgent'].includes(priority) ? priority : 'normal';
+  const subj = String(subject || '').trim().slice(0, 160) ||
+    String(message || '').trim().slice(0, 80) || 'Supportärende';
+  const info = db.prepare(`INSERT INTO support_tickets
+      (user_id,booking_id,category,subject,status,priority,source)
+    VALUES(?,?,?,?,'open',?,?)`)
+    .run(user.id, bookingId || null, cat, subj, prio, source);
+  const ticketId = info.lastInsertRowid;
+  db.prepare(`INSERT INTO support_messages(ticket_id,sender_id,sender_role,body)
+    VALUES(?,?,'user',?)`).run(ticketId, user.id, String(message).slice(0, 4000));
+  if (assistantAnswer) {
+    db.prepare(`INSERT INTO support_messages(ticket_id,sender_id,sender_role,body,is_read)
+      VALUES(?,NULL,'assistant',?,1)`).run(ticketId, String(assistantAnswer).slice(0, 4000));
+  }
+  notifyAdmins(prio === 'urgent' ? 'SOS/support: brådskande ärende' : 'Nytt supportärende',
+    `${user.name} (${user.role}) skapade supportärende #${ticketId} (${cat}): ${subj}`);
+  return db.prepare('SELECT * FROM support_tickets WHERE id=?').get(ticketId);
+}
+function supportContextFor(user, bookingId = null) {
+  const mine = user.role === 'worker' ? 'worker_id' : 'customer_id';
+  const nextBooking = db.prepare(`SELECT b.id, b.date, b.time, b.status, s.name service_name
+    FROM bookings b JOIN services s ON s.id=b.service_id
+    WHERE b.${mine}=? AND b.status IN ('pending','accepted','in_progress')
+      AND b.date>=date('now') ORDER BY b.date, b.time LIMIT 1`).get(user.id);
+  const latestBooking = db.prepare(`SELECT b.id, b.date, b.time, b.status, s.name service_name
+    FROM bookings b JOIN services s ON s.id=b.service_id
+    WHERE b.${mine}=? ORDER BY b.id DESC LIMIT 1`).get(user.id);
+  const openComplaint = db.prepare(`SELECT id, booking_id, status, created_at FROM complaints
+    WHERE status='open' AND (customer_id=? OR worker_id=?) ORDER BY id DESC LIMIT 1`)
+    .get(user.id, user.id);
+  return {
+    profile_completion: profileCompletion(user),
+    next_booking: nextBooking || null,
+    latest_booking: latestBooking || null,
+    open_complaint: openComplaint || null,
+    earnings: user.role === 'worker' ? earningsSummary(user.id) : null,
+    booking_id: bookingId || null,
+  };
+}
+app.post('/api/support/assistant', auth, (req, res) => {
+  const message = String(req.body?.message || req.body?.question || '').trim();
+  if (message.length < 2)
+    return res.status(400).json({ error: 'Skriv din fråga till supportassistenten' });
+  let bookingId = null;
+  if (req.body?.booking_id) {
+    const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.body.booking_id);
+    if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+    if (req.user.role !== 'admin' && booking.customer_id !== req.user.id &&
+        booking.worker_id !== req.user.id)
+      return res.status(403).json({ error: 'Detta är inte din bokning' });
+    bookingId = booking.id;
+  }
+  const result = supportAssistantAnswer({ message, role: req.user.role,
+    context: supportContextFor(req.user, bookingId) });
+  const wantsEscalate = req.body?.escalate === true || result.escalate_requested;
+  let ticket = null;
+  if (wantsEscalate) {
+    ticket = createSupportTicket(req.user, {
+      category: result.category,
+      subject: String(req.body?.subject || '').trim() || message.slice(0, 80),
+      message, bookingId, priority: result.priority,
+      source: 'escalation', assistantAnswer: result.answer });
+  }
+  res.status(ticket ? 201 : 200).json({
+    ok: true,
+    answer: result.answer,
+    topic: result.topic,
+    category: result.category,
+    suggested_actions: result.suggested_actions,
+    escalate_recommended: result.escalate_recommended,
+    escalate_requested: result.escalate_requested,
+    priority: result.priority,
+    escalated: Boolean(ticket),
+    ticket: ticket ? supportTicketPayload(ticket) : null,
+  });
+});
+app.post('/api/support/tickets', auth, (req, res) => {
+  const message = String(req.body?.message || '').trim();
+  if (message.length < 5)
+    return res.status(400).json({ error: 'Beskriv ditt ärende (minst 5 tecken)' });
+  let bookingId = null;
+  if (req.body?.booking_id) {
+    const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(req.body.booking_id);
+    if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+    if (req.user.role !== 'admin' && booking.customer_id !== req.user.id &&
+        booking.worker_id !== req.user.id)
+      return res.status(403).json({ error: 'Detta är inte din bokning' });
+    bookingId = booking.id;
+  }
+  const ticket = createSupportTicket(req.user, {
+    category: req.body?.category || 'other', subject: req.body?.subject || '',
+    message, bookingId, priority: req.body?.priority || 'normal', source: 'manual' });
+  res.status(201).json({ ok: true, ticket: supportTicketPayload(ticket) });
+});
+app.get('/api/support/tickets', auth, (req, res) => {
+  const rows = db.prepare('SELECT * FROM support_tickets WHERE user_id=? ORDER BY id DESC')
+    .all(req.user.id);
+  res.json({ tickets: rows.map(t => supportTicketPayload(t)) });
+});
+app.get('/api/support/tickets/:id', auth, (req, res) => {
+  const ticket = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(req.params.id);
+  if (!ticket) return res.status(404).json({ error: 'Supportärendet finns inte' });
+  if (req.user.role !== 'admin' && ticket.user_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte ditt supportärende' });
+  if (ticket.user_id === req.user.id) {
+    db.prepare("UPDATE support_messages SET is_read=1 WHERE ticket_id=? AND sender_role='admin'")
+      .run(ticket.id);
+  }
+  res.json({ ticket: supportTicketPayload(ticket, { includeUser: req.user.role === 'admin' }) });
+});
+app.post('/api/support/tickets/:id/messages', auth, (req, res) => {
+  const ticket = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(req.params.id);
+  if (!ticket) return res.status(404).json({ error: 'Supportärendet finns inte' });
+  if (ticket.user_id !== req.user.id)
+    return res.status(403).json({ error: 'Detta är inte ditt supportärende' });
+  const body = String(req.body?.message || req.body?.body || '').trim();
+  if (body.length < 2) return res.status(400).json({ error: 'Skriv ett meddelande' });
+  db.prepare(`INSERT INTO support_messages(ticket_id,sender_id,sender_role,body)
+    VALUES(?,?,'user',?)`).run(ticket.id, req.user.id, body.slice(0, 4000));
+  db.prepare(`UPDATE support_tickets SET status='open', resolved_at='',
+      updated_at=datetime('now') WHERE id=?`).run(ticket.id);
+  notifyAdmins('Nytt svar i supportärende',
+    `${req.user.name} svarade i supportärende #${ticket.id}: ${body.slice(0, 120)}`);
+  const fresh = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(ticket.id);
+  res.status(201).json({ ok: true, ticket: supportTicketPayload(fresh) });
+});
+// Admin: supportkö, svar och status (alla åtgärder auditloggas).
+app.get('/api/admin/support/tickets', auth, requireRole('admin'), (req, res) => {
+  const status = SUPPORT_TICKET_STATUSES.includes(req.query.status) ? req.query.status : '';
+  const rows = status
+    ? db.prepare('SELECT * FROM support_tickets WHERE status=? ORDER BY CASE priority WHEN \'urgent\' THEN 0 WHEN \'high\' THEN 1 ELSE 2 END, id DESC').all(status)
+    : db.prepare('SELECT * FROM support_tickets ORDER BY CASE status WHEN \'open\' THEN 0 WHEN \'in_progress\' THEN 1 WHEN \'waiting_user\' THEN 2 ELSE 3 END, CASE priority WHEN \'urgent\' THEN 0 WHEN \'high\' THEN 1 ELSE 2 END, id DESC').all();
+  res.json({ tickets: rows.map(t => supportTicketPayload(t, { includeUser: true })),
+    statuses: SUPPORT_TICKET_STATUSES, categories: SUPPORT_CATEGORIES });
+});
+app.get('/api/admin/support/tickets/:id', auth, requireRole('admin'), (req, res) => {
+  const ticket = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(req.params.id);
+  if (!ticket) return res.status(404).json({ error: 'Supportärendet finns inte' });
+  db.prepare("UPDATE support_messages SET is_read=1 WHERE ticket_id=? AND sender_role='user'")
+    .run(ticket.id);
+  res.json({ ticket: supportTicketPayload(ticket, { includeUser: true }) });
+});
+app.post('/api/admin/support/tickets/:id/reply', auth, requireRole('admin'), (req, res) => {
+  const ticket = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(req.params.id);
+  if (!ticket) return res.status(404).json({ error: 'Supportärendet finns inte' });
+  const body = String(req.body?.message || req.body?.body || '').trim();
+  if (body.length < 2) return res.status(400).json({ error: 'Skriv ett svar till användaren' });
+  const status = SUPPORT_TICKET_STATUSES.includes(req.body?.status)
+    ? req.body.status : 'waiting_user';
+  db.prepare(`INSERT INTO support_messages(ticket_id,sender_id,sender_role,body,is_read)
+    VALUES(?,?,'admin',?,0)`).run(ticket.id, req.user.id, body.slice(0, 4000));
+  db.prepare("UPDATE support_messages SET is_read=1 WHERE ticket_id=? AND sender_role='user'")
+    .run(ticket.id);
+  db.prepare(`UPDATE support_tickets SET status=?, assigned_admin_id=?,
+      resolved_at=CASE WHEN ? IN ('resolved','closed') THEN datetime('now') ELSE resolved_at END,
+      updated_at=datetime('now') WHERE id=?`)
+    .run(status, req.user.id, status, ticket.id);
+  auditAdmin(req, 'support.reply', { targetType: 'support_ticket', targetId: ticket.id,
+    targetUserId: ticket.user_id,
+    details: { category: ticket.category, status_from: ticket.status, status_to: status,
+      message_preview: body.slice(0, 200) } });
+  notify(ticket.user_id, 'Svar från Dclean support',
+    `Supportärende #${ticket.id}: ${body.slice(0, 300)}`);
+  const fresh = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(ticket.id);
+  res.status(201).json({ ok: true, ticket: supportTicketPayload(fresh, { includeUser: true }) });
+});
+function adminSupportStatus(req, res) {
+  const ticket = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(req.params.id);
+  if (!ticket) return res.status(404).json({ error: 'Supportärendet finns inte' });
+  const status = req.body?.status;
+  if (!SUPPORT_TICKET_STATUSES.includes(status))
+    return res.status(400).json({ error: `Status måste vara en av: ${SUPPORT_TICKET_STATUSES.join(', ')}` });
+  const priority = ['normal', 'high', 'urgent'].includes(req.body?.priority)
+    ? req.body.priority : ticket.priority;
+  db.prepare(`UPDATE support_tickets SET status=?, priority=?, assigned_admin_id=?,
+      resolved_at=CASE WHEN ? IN ('resolved','closed') THEN datetime('now') ELSE '' END,
+      updated_at=datetime('now') WHERE id=?`)
+    .run(status, priority, req.user.id, status, ticket.id);
+  auditAdmin(req, 'support.status', { targetType: 'support_ticket', targetId: ticket.id,
+    targetUserId: ticket.user_id,
+    details: { category: ticket.category, status_from: ticket.status, status_to: status,
+      priority_from: ticket.priority, priority_to: priority } });
+  notify(ticket.user_id, 'Supportärendet uppdaterades',
+    `Ditt supportärende #${ticket.id} har nu status: ${status}.`);
+  const fresh = db.prepare('SELECT * FROM support_tickets WHERE id=?').get(ticket.id);
+  res.json({ ok: true, ticket: supportTicketPayload(fresh, { includeUser: true }) });
+}
+app.post('/api/admin/support/tickets/:id/status', auth, requireRole('admin'), adminSupportStatus);
+app.put('/api/admin/support/tickets/:id/status', auth, requireRole('admin'), adminSupportStatus);
+
 // ---------- Admin: planering ----------
 function planningWorker(w, booking) {
   const pos = workerPosition(w);
@@ -4766,6 +5288,10 @@ app.post('/api/admin/bookings/:id/assign', auth, requireRole('admin'), (req, res
   if (previousWorkerId && previousWorkerId !== worker.id)
     notify(previousWorkerId, 'Uppdrag omplanerat',
       `Bokningen ${booking.date} kl ${booking.time} har tilldelats en annan städare av admin.`);
+  auditAdmin(req, 'booking.assign', { targetType: 'booking', targetId: booking.id,
+    targetUserId: worker.id,
+    details: { customer_id: booking.customer_id,
+      previous_worker_id: previousWorkerId || null, worker_id: worker.id } });
   emitLive(booking.id);
   res.json({ ok: true,
     booking: decorateBooking(db.prepare(bookingSelect + 'WHERE b.id=?').get(booking.id), req.user) });
@@ -4908,6 +5434,8 @@ app.post('/api/admin/users/:id/request-completion', auth, requireRole('admin'), 
 '\n\nKomplettera i appen och tryck sedan på ”Skicka in igen”.');
   const updated = db.prepare('SELECT * FROM users WHERE id=? ').get(user.id);
   mirrorUser(updated);
+  auditAdmin(req, 'user.request_completion', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id, details: { role: user.role, items, message } });
   res.json({ ok: true, user: publicUser(updated) });
 });
 // Personen ser sin ansökningsstatus + meddelanden från admin.
@@ -4996,6 +5524,10 @@ app.post('/api/admin/bookings/:id/message', auth, requireRole('admin'), (req, re
   db.prepare(`UPDATE booking_messages SET is_read=1 WHERE booking_id=? AND channel= 'admin'AND sender_id=? AND is_read=0`)
     .run(booking.id, recipientId);
   recordEvent(booking.id, req.user.id, 'admin_reply', 'Admin svarade i uppdragets meddelandetråd');
+  auditAdmin(req, 'support.booking_message', { targetType: 'booking', targetId: booking.id,
+    targetUserId: recipientId,
+    details: { recipient_role: toCustomer ? 'customer' : 'worker',
+      message_preview: body.slice(0, 200) } });
   notify(recipientId, 'Svar från Dclean admin', `Bokning #${booking.id}: ${body}`);
   emitLive(booking.id);
   res.status(201).json({ ok: true,
@@ -5009,6 +5541,7 @@ app.post('/api/admin/messages/:id/read', auth, requireRole('admin'), (req, res) 
 app.get('/api/admin/complaints', auth, requireRole('admin'), (req, res) => {
   processDueConfirmations();
   const rows = db.prepare(`SELECT cp.*, b.date, b.time, b.price, b.worker_amount, b.commission_amount,
+      b.commission_pct, b.supplies_fee, b.supplies_choice,
       b.address, b.postal_code, b.city, b.confirmation_deadline,
       c.name customer_name, c.phone customer_phone, c.email customer_email,
       w.name worker_name, w.phone worker_phone, w.email worker_email,
@@ -5023,52 +5556,182 @@ app.get('/api/admin/complaints', auth, requireRole('admin'), (req, res) => {
   res.json(rows.map(r => ({ ...r, photo_url: r.photo ?`/api/complaints/${r.id}/photo`: '',
     booking_photos: bookingPhotosPayload(r.booking_id).photos })));
 });
+// Förhandsvisning av återbetalningssplit vid reklamationsbeslut.
+// refund_pct (0–100) av ARBETSPRISET återbetalas till kunden; återstoden
+// delas arbetare (minus serviceavgift) / plattform (serviceavgift på
+// återstoden). Materialtillägget återbetalas endast vid 100 %.
+// Se complaintRefundSplit i logic.js för exakt regel + fältnamn.
+function complaintSplitFor(complaint, booking, pct) {
+  return complaintRefundSplit({
+    price: booking.price,
+    supplies_fee: booking.supplies_fee || 0,
+    commission_pct: booking.commission_pct,
+    refund_pct: pct,
+  });
+}
+app.get('/api/admin/complaints/:id/refund-preview', auth, requireRole('admin'), (req, res) => {
+  const complaint = db.prepare('SELECT * FROM complaints WHERE id=?').get(req.params.id);
+  if (!complaint) return res.status(404).json({ error: 'Reklamationen finns inte' });
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(complaint.booking_id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const rawPct = req.query.pct ?? req.query.refund_pct ?? req.query.discount_pct;
+  const pct = rawPct === undefined ? 0 : Number(rawPct);
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100)
+    return res.status(400).json({ error: 'pct måste vara ett tal mellan 0 och 100' });
+  const payment = db.prepare('SELECT * FROM payments WHERE booking_id=? ORDER BY id LIMIT 1')
+    .get(booking.id);
+  const split = complaintSplitFor(complaint, booking, pct);
+  res.json({
+    ok: true,
+    complaint_id: complaint.id,
+    booking_id: booking.id,
+    complaint_status: complaint.status,
+    refund_pct: split.refund_pct,
+    split,
+    // Platta fält för enkel klientbindning (samma värden som i split).
+    work_price: split.work_price,
+    supplies_fee: split.supplies_fee,
+    total_price: split.total_price,
+    work_refund_amount: split.work_refund_amount,
+    material_refund_amount: split.material_refund_amount,
+    refund_amount: split.refund_total,
+    refund_total: split.refund_total,
+    remaining_work_amount: split.remaining_work_amount,
+    worker_work_amount: split.worker_work_amount,
+    material_to_worker_amount: split.material_to_worker_amount,
+    worker_amount: split.worker_amount,
+    platform_commission_amount: split.platform_commission_amount,
+    service_fee_amount: split.service_fee_amount,
+    platform_amount: split.platform_amount,
+    commission_pct: split.commission_pct,
+    payment: payment ? { id: payment.id, amount: payment.amount,
+      payout_status: payment.payout_status, status: payment.status,
+      worker_amount: payment.worker_amount,
+      commission_amount: payment.commission_amount,
+      refund_amount: payment.refund_amount } : null,
+  });
+});
 app.post('/api/admin/complaints/:id/decide', auth, requireRole('admin'), (req, res) => {
-  const { resolution, discount_pct, note } = req.body || {};
+  const b = req.body || {};
+  const note = String(b.note || '').slice(0, 1000);
+  // Bakåtkompatibelt: resolution recleaning|discount|full_payout som förut.
+  // Nytt: refund_pct 0–100 (alias discount_pct) styr spliten exakt; utan
+  // resolution härleds den ur refund_pct (0 = full utbetalning).
+  let resolution = b.resolution;
+  const rawPct = b.refund_pct ?? b.refundPct ?? b.discount_pct ?? b.pct;
+  if (!resolution && rawPct !== undefined) {
+    const p = Number(rawPct);
+    resolution = Number.isFinite(p) && p > 0 ? 'discount' : 'full_payout';
+  }
   if (!['recleaning', 'discount', 'full_payout'].includes(resolution))
-    return res.status(400).json({ error: 'Beslutet måste vara omstädning, prisavdrag eller full utbetalning'});
-  const complaint = db.prepare('SELECT * FROM complaints WHERE id=? ').get(req.params.id);
-  if (!complaint) return res.status(404).json({ error: 'Reklamationen finns inte'});
-  if (complaint.status !== 'open') return res.status(409).json({ error: 'Reklamationen är redan avgjord'});
-  const booking = db.prepare('SELECT * FROM bookings WHERE id=? ').get(complaint.booking_id);
-  const payment = db.prepare('SELECT * FROM payments WHERE booking_id=? ').get(booking.id);
+    return res.status(400).json({ error: 'Beslutet måste vara omstädning, prisavdrag eller full utbetalning' });
+  const complaint = db.prepare('SELECT * FROM complaints WHERE id=?').get(req.params.id);
+  if (!complaint) return res.status(404).json({ error: 'Reklamationen finns inte' });
+  if (complaint.status !== 'open') return res.status(409).json({ error: 'Reklamationen är redan avgjord' });
+  const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(complaint.booking_id);
+  if (!booking) return res.status(404).json({ error: 'Bokningen finns inte' });
+  const payment = db.prepare('SELECT * FROM payments WHERE booking_id=? ORDER BY id LIMIT 1')
+    .get(booking.id);
   const now = new Date();
-  let refund = 0, pct = 0;
+  let pct = 0;
+  let split = null;
 
-  if (resolution === 'full_payout') {
-    db.prepare(`UPDATE payments SET status= 'released', payout_status= 'released', released_at=?, payout_date=?
-      WHERE booking_id=?`).run(sqlTime(now), sqlTime(now).slice(0, 10), booking.id);
-  } else if (resolution === 'discount') {
-    pct = Number(discount_pct);
-    if (!(pct > 0 && pct <= 100)) return res.status(400).json({ error: 'Prisavdraget måste vara 1–100 %'});
-    refund = Math.min(payment.worker_amount, Math.round(booking.price * pct / 100));
-    db.prepare(`UPDATE payments SET status= 'partially_refunded', payout_status= 'released',
-      worker_amount=worker_amount-?, refund_amount=?, released_at=?, payout_date=? WHERE booking_id=?`)
-      .run(refund, refund, sqlTime(now), sqlTime(now).slice(0, 10), booking.id);
-  } else { // recleaning: jobbet görs om, pengarna hålls tills nytt slutförande + 48h
-    db.prepare(`UPDATE bookings SET status= 'accepted', completed_at= '', confirmation_deadline= '',
-      customer_confirmed_at= '', live_phase= '', on_the_way_at= '', eta_minutes=NULL,
-      checkin_at= '', started_at= '', paused_at= '', pause_reason= '', pause_note= '',
+  if (resolution === 'recleaning') {
+    // Jobbet görs om, pengarna hålls tills nytt slutförande + 48h.
+    db.prepare(`UPDATE bookings SET status='accepted', completed_at='', confirmation_deadline='',
+      customer_confirmed_at='', live_phase='', on_the_way_at='', eta_minutes=NULL,
+      checkin_at='', started_at='', paused_at='', pause_reason='', pause_note='',
       total_paused_seconds=0, live_location_consent=0, live_lat=NULL, live_lng=NULL
       WHERE id=?`).run(booking.id);
     recordEvent(booking.id, req.user.id, 'recleaning', 'Admin beslutade omstädning – uppdraget görs om');
-    db.prepare(`UPDATE payments SET status= 'held', payout_status= 'held', frozen_at= ''WHERE booking_id=?`)
-      .run(booking.id);
+    db.prepare(`UPDATE payments SET status='held', payout_status='held', frozen_at=''
+      WHERE booking_id=?`).run(booking.id);
+  } else {
+    if (resolution === 'full_payout') {
+      pct = rawPct === undefined ? 0 : Number(rawPct);
+      if (pct !== 0)
+        return res.status(400).json({ error: 'Full utbetalning motsvarar refund_pct=0. Använd prisavdrag (discount) för refund_pct över 0.' });
+    } else { // discount: refund_pct 0–100 (0 = ingen återbetalning)
+      pct = Number(rawPct);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100)
+        return res.status(400).json({ error: 'Prisavdraget (refund_pct) måste vara 0–100 %' });
+    }
+    split = complaintSplitFor(complaint, booking, pct);
+    const paymentStatus = split.refund_total > 0 ? 'partially_refunded' : 'released';
+    // Betalningen: kundåterbetalning + arbetarens återstod (inkl. material
+    // utom vid 100 %) + plattformens serviceavgift på återstoden.
+    // Dricksrader (egna betalningsrader) rörs inte.
+    db.prepare(`UPDATE payments SET status=?, payout_status='released',
+        worker_amount=?, commission_amount=?, refund_amount=?,
+        released_at=?, payout_date=?, frozen_at=''
+      WHERE id=?`)
+      .run(paymentStatus, split.worker_amount, split.platform_commission_amount,
+        split.refund_total, sqlTime(now), sqlTime(now).slice(0, 10), payment?.id);
+    // Bokningens belopp speglar beslutet (priset/totalen ändras inte).
+    db.prepare('UPDATE bookings SET worker_amount=?, commission_amount=? WHERE id=?')
+      .run(split.worker_amount, split.platform_commission_amount, booking.id);
   }
-  db.prepare(`UPDATE bookings SET dispute_status= 'resolved'WHERE id=?`).run(booking.id);
-  db.prepare(`UPDATE complaints SET status= 'resolved', resolution=?, guarantee_outcome=?, discount_pct=?, refund_amount=?,
-    admin_note=?, resolved_at=datetime('now'), resolved_by=? WHERE id=?`)
-    .run(resolution, resolution, pct, refund, note || '', req.user.id, complaint.id);
+  db.prepare("UPDATE bookings SET dispute_status='resolved' WHERE id=?").run(booking.id);
+  db.prepare(`UPDATE complaints SET status='resolved', resolution=?, guarantee_outcome=?,
+      discount_pct=?, refund_pct=?, refund_amount=?, work_refund_amount=?,
+      material_refund_amount=?, remaining_work_amount=?, worker_remaining_amount=?,
+      platform_commission_amount=?, material_to_worker_amount=?,
+      admin_note=?, resolved_at=datetime('now'), resolved_by=? WHERE id=?`)
+    .run(resolution, resolution, pct, pct, split ? split.refund_total : 0,
+      split ? split.work_refund_amount : 0,
+      split ? split.material_refund_amount : 0,
+      split ? split.remaining_work_amount : 0,
+      split ? split.worker_amount : 0,
+      split ? split.platform_commission_amount : 0,
+      split ? split.material_to_worker_amount : 0,
+      note, req.user.id, complaint.id);
+  auditAdmin(req, 'complaint.decide', { targetType: 'complaint', targetId: complaint.id,
+    targetUserId: complaint.customer_id,
+    details: { booking_id: booking.id, worker_id: booking.worker_id,
+      resolution, refund_pct: pct,
+      refund_amount: split ? split.refund_total : 0,
+      work_refund_amount: split ? split.work_refund_amount : 0,
+      material_refund_amount: split ? split.material_refund_amount : 0,
+      worker_amount: split ? split.worker_amount : 0,
+      platform_commission_amount: split ? split.platform_commission_amount : 0,
+      note } });
 
   const texts = {
-    full_payout: ['Reklamationen avgjord', `Admin har beslutat full utbetalning för bokning #${booking.id}.`],
-    discount: ['Reklamationen avgjord', `Admin har beslutat ${pct} % prisavdrag (${refund} kr tillbaka) för bokning #${booking.id}.`],
-    recleaning: ['Omstädning beslutad', `Städaren kommer tillbaka och gör om bokning #${booking.id}. Betalningen släpps efter nytt slutförande och bekräftelse.`],
+    full_payout: ['Reklamationen avgjord',
+      `Admin har beslutat full utbetalning för bokning #${booking.id}. Städaren får ${split?.worker_amount ?? 0} kr.`],
+    discount: ['Reklamationen avgjord',
+      `Admin har beslutat ${pct} % återbetalning av arbetspriset för bokning #${booking.id}: ` +
+      `${split?.refund_total ?? 0} kr tillbaka till kunden` +
+      (split?.material_refund_amount ? ` (varav materialtillägg ${split.material_refund_amount} kr)` : '') +
+      `, städaren får ${split?.worker_amount ?? 0} kr och Dcleans serviceavgift blir ${split?.platform_commission_amount ?? 0} kr.`],
+    recleaning: ['Omstädning beslutad',
+      `Städaren kommer tillbaka och gör om bokning #${booking.id}. Betalningen släpps efter nytt slutförande och bekräftelse.`],
   };
-  notify(booking.customer_id, texts[resolution][0], texts[resolution][1] + (note ? ''+ note : ''));
-  if (booking.worker_id) notify(booking.worker_id, texts[resolution][0], texts[resolution][1] + (note ? ''+ note : ''));
-  res.json({ ok: true, resolution, refund_amount: refund,
-    complaint: db.prepare('SELECT * FROM complaints WHERE id=? ').get(complaint.id) });
+  notify(booking.customer_id, texts[resolution][0], texts[resolution][1] + (note ? ' ' + note : ''));
+  if (booking.worker_id) notify(booking.worker_id, texts[resolution][0], texts[resolution][1] + (note ? ' ' + note : ''));
+  const freshComplaint = db.prepare('SELECT * FROM complaints WHERE id=?').get(complaint.id);
+  const freshPayment = db.prepare('SELECT * FROM payments WHERE booking_id=? ORDER BY id LIMIT 1')
+    .get(booking.id);
+  const freshBooking = db.prepare('SELECT * FROM bookings WHERE id=?').get(booking.id);
+  res.json({ ok: true, resolution, refund_pct: pct,
+    refund_amount: split ? split.refund_total : 0,
+    refund_total: split ? split.refund_total : 0,
+    worker_amount: split ? split.worker_amount : freshBooking.worker_amount,
+    platform_commission_amount: split ? split.platform_commission_amount : freshBooking.commission_amount,
+    split,
+    complaint: freshComplaint,
+    booking: { id: freshBooking.id, status: freshBooking.status,
+      dispute_status: freshBooking.dispute_status, price: freshBooking.price,
+      supplies_fee: freshBooking.supplies_fee || 0,
+      worker_amount: freshBooking.worker_amount,
+      commission_amount: freshBooking.commission_amount,
+      commission_pct: freshBooking.commission_pct },
+    payment: freshPayment ? { id: freshPayment.id, amount: freshPayment.amount,
+      status: freshPayment.status, payout_status: freshPayment.payout_status,
+      worker_amount: freshPayment.worker_amount,
+      commission_amount: freshPayment.commission_amount,
+      refund_amount: freshPayment.refund_amount,
+      released_at: freshPayment.released_at, payout_date: freshPayment.payout_date } : null });
 });
 // Kör auto-släppningen direkt. Tiden kan simuleras endast när
 // DCLEAN_ALLOW_TIME_SIMULATION=1 (test) – aldrig i skarp drift.
@@ -5110,9 +5773,306 @@ app.post('/api/admin/payouts/:bookingId/pay', auth, requireRole('admin'), (req, 
   if (booking?.worker_id) notify(booking.worker_id, 'Utbetalning gjord',
 `${due.total} kr har betalats ut via ${payoutMethod === 'test_swish'? 'Swish': 'banköverföring'} (testläge)`+
     (due.tips ?`, varav ${due.tips} kr dricks.`: '.'));
+  auditAdmin(req, 'payment.payout', { targetType: 'booking',
+    targetId: Number(req.params.bookingId), targetUserId: booking?.worker_id || null,
+    details: { payout_method: payoutMethod, amount: due.total, tip_amount: due.tips,
+      test_mode: true } });
   res.json({ ok: true, payout_method: payoutMethod, test_mode: true,
     amount: due.total, tip_amount: due.tips });
 });
+
+// ---------- Admin: användardetalj, kontoåtgärder, auditlogg ----------
+// Detaljvyn samlar allt admin behöver om ett konto – men aldrig
+// lösenord, hashar eller hemligheter (bank/Swish endast maskerat).
+function stripSecrets(obj) {
+  if (Array.isArray(obj)) return obj.map(stripSecrets);
+  if (obj && typeof obj === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (/password|secret|token|code_hash|identity_hash/i.test(k)) continue;
+      out[k] = stripSecrets(v);
+    }
+    return out;
+  }
+  return obj;
+}
+app.get('/api/admin/users/:id/detail', auth, requireRole('admin'), (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Användaren finns inte' });
+  auditAdmin(req, 'user.detail_view', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id, details: { role: user.role } });
+  const pc = profileCompletion(user);
+  const bookingsAsCustomer = decorateBookings(
+    db.prepare(bookingSelect + 'WHERE b.customer_id=? ORDER BY b.id DESC LIMIT 100')
+      .all(user.id), req.user);
+  const bookingsAsWorker = decorateBookings(
+    db.prepare(bookingSelect + 'WHERE b.worker_id=? ORDER BY b.id DESC LIMIT 100')
+      .all(user.id), req.user);
+  const bookings = [...bookingsAsCustomer, ...bookingsAsWorker]
+    .sort((a, b) => b.id - a.id);
+  const payments = db.prepare(`SELECT p.*, b.date booking_date, b.status booking_status,
+      c.name customer_name, w.name worker_name
+    FROM payments p JOIN bookings b ON b.id=p.booking_id
+    JOIN users c ON c.id=b.customer_id LEFT JOIN users w ON w.id=b.worker_id
+    WHERE b.customer_id=? OR b.worker_id=? ORDER BY p.id DESC LIMIT 100`)
+    .all(user.id, user.id);
+  const earnings = user.role === 'worker' ? earningsSummary(user.id) : null;
+  const spending = user.role === 'customer' ? customerSpendingSummary(user.id) : null;
+  const documents = db.prepare(`SELECT id, user_id, original_name, doc_type, mime, size, created_at
+    FROM documents WHERE user_id=? ORDER BY id DESC`).all(user.id)
+    .map(d => ({ ...d, download_url: `/api/documents/${d.id}/download` }));
+  const complaints = db.prepare(`SELECT cp.*, b.date booking_date, b.price booking_price
+    FROM complaints cp JOIN bookings b ON b.id=cp.booking_id
+    WHERE cp.customer_id=? OR cp.worker_id=? ORDER BY cp.id DESC LIMIT 100`)
+    .all(user.id, user.id)
+    .map(c => { const { photo, ...rest } = c;
+      return { ...rest, photo_url: photo ? `/api/complaints/${c.id}/photo` : '' }; });
+  const reviewsReceived = db.prepare(`SELECT r.*, c.name customer_name FROM reviews r
+    JOIN users c ON c.id=r.customer_id WHERE r.worker_id=? ORDER BY r.id DESC LIMIT 100`)
+    .all(user.id);
+  const reviewsGiven = db.prepare(`SELECT r.*, w.name worker_name FROM reviews r
+    JOIN users w ON w.id=r.worker_id WHERE r.customer_id=? ORDER BY r.id DESC LIMIT 100`)
+    .all(user.id);
+  const addresses = db.prepare('SELECT * FROM addresses WHERE user_id=? ORDER BY is_default DESC, id DESC')
+    .all(user.id);
+  const recurring = db.prepare(`SELECT * FROM recurring_bookings
+    WHERE customer_id=? OR worker_id=? ORDER BY id DESC LIMIT 100`).all(user.id, user.id)
+    .map(r => ({ ...r, entry_instructions: r.entry_instructions || '' }));
+  const supportTickets = db.prepare(
+    'SELECT * FROM support_tickets WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id)
+    .map(t => supportTicketPayload(t));
+  const applicationMessages = db.prepare(
+    'SELECT * FROM application_messages WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id)
+    .map(m => ({ ...m, items: safeJsonList(m.items) }));
+  const contactWarnings = db.prepare(
+    'SELECT * FROM contact_warnings WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id);
+  const identityChecks = user.role === 'worker'
+    ? db.prepare('SELECT * FROM identity_checks WHERE worker_id=? ORDER BY id DESC LIMIT 50')
+        .all(user.id) : [];
+  const gallery = user.role === 'worker'
+    ? db.prepare('SELECT id, caption, created_at, filename FROM worker_gallery WHERE user_id=? ORDER BY id DESC')
+        .all(user.id).map(g => ({ id: g.id, caption: g.caption,
+          created_at: g.created_at, url: '/uploads/gallery/' + g.filename })) : [];
+  const auditLog = db.prepare(`SELECT a.*, u.name admin_name FROM admin_audit_log a
+    LEFT JOIN users u ON u.id=a.admin_id WHERE a.target_user_id=?
+    ORDER BY a.id DESC LIMIT 50`).all(user.id).map(auditEntryPayload);
+  const notifications = db.prepare(`SELECT COUNT(*) total,
+      COALESCE(SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END),0) unread
+    FROM notifications WHERE user_id=?`).get(user.id);
+  const byStatus = {};
+  bookings.forEach(b => { byStatus[b.status] = (byStatus[b.status] || 0) + 1; });
+  const public = publicUser(user);
+  res.json(stripSecrets({
+    user: public,
+    age: ageFromDob(user.date_of_birth),
+    adult: userIsAdult(user),
+    profile_completion: pc,
+    activation: {
+      account_activated: accountActivated(user),
+      email: emailStatusPayload(user),
+      sms: smsStatusPayload(user),
+      bankid_verified: Boolean(user.bankid_verified),
+      age_verified: Boolean(user.age_verified),
+    },
+    account: {
+      status: user.status,
+      account_blocked: Boolean(user.account_blocked),
+      blocked: Boolean(user.account_blocked),
+      account_blocked_at: user.account_blocked_at || '',
+      account_block_reason: user.account_block_reason || '',
+      must_change_password: Boolean(user.must_change_password),
+      last_login_at: user.last_login_at || '',
+      password_changed_at: user.password_changed_at || '',
+      created_at: user.created_at,
+      terms_accepted_at: user.terms_accepted_at || '',
+      terms_version: user.terms_version || '',
+    },
+    level: user.role === 'worker'
+      ? workerLevel({ ...user, completed_jobs: earnings?.completed_jobs || 0 }) : null,
+    calendar_summary: user.role === 'worker' ? workerCalendarSummary(user) : null,
+    analysis: ['customer', 'worker'].includes(user.role) ? analyzeApplication(user) : null,
+    documents,
+    bookings,
+    bookings_as_customer: bookingsAsCustomer,
+    bookings_as_worker: bookingsAsWorker,
+    payments,
+    earnings,
+    balance: earnings ? {
+      available: earnings.balance_available,
+      pending: earnings.balance_pending,
+      awaiting_confirmation: earnings.balance_awaiting_confirmation,
+      frozen_dispute: earnings.balance_frozen_dispute,
+      total_earned: earnings.total_earned,
+      total_paid_out: earnings.total_paid_out,
+      upcoming_jobs_amount: earnings.upcoming_jobs_amount,
+    } : null,
+    spending,
+    complaints,
+    reviews: { received: reviewsReceived, given: reviewsGiven },
+    addresses,
+    recurring_bookings: recurring,
+    support_tickets: supportTickets,
+    application_messages: applicationMessages,
+    contact_warnings: contactWarnings,
+    identity_checks: identityChecks,
+    gallery,
+    notifications: { total: notifications.total || 0, unread: notifications.unread || 0 },
+    stats: {
+      bookings_total: bookings.length,
+      bookings_as_customer: bookingsAsCustomer.length,
+      bookings_as_worker: bookingsAsWorker.length,
+      bookings_by_status: byStatus,
+      completed_jobs: earnings?.completed_jobs || 0,
+      complaints_open: complaints.filter(c => c.status === 'open').length,
+      complaints_total: complaints.length,
+      documents_total: documents.length,
+      support_tickets_open: supportTickets.filter(t =>
+        ['open', 'in_progress', 'waiting_user'].includes(t.status)).length,
+      contact_warnings_total: contactWarnings.length,
+    },
+    audit_log: auditLog,
+  }));
+});
+function adminAccountTarget(req, res) {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!user) { res.status(404).json({ error: 'Användaren finns inte' }); return null; }
+  if (user.role === 'admin') {
+    res.status(403).json({ error: 'Admin-konton hanteras inte via denna endpoint' });
+    return null;
+  }
+  return user;
+}
+// Admin skickar lösenordsåterställningskod till användarens e-post.
+app.post('/api/admin/users/:id/send-password-reset', auth, requireRole('admin'), async (req, res) => {
+  const user = adminAccountTarget(req, res);
+  if (!user) return;
+  try {
+    const issued = await issuePasswordReset(user,
+      { requestedBy: 'admin', adminId: req.user.id });
+    auditAdmin(req, 'user.send_password_reset', { targetType: 'user', targetId: user.id,
+      targetUserId: user.id,
+      details: { role: user.role, email_masked: issued.email_masked,
+        provider: issued.provider, test_mode: issued.test_mode } });
+    notify(user.id, 'Återställ ditt lösenord',
+      'Dclean admin har skickat en kod till din e-post för att återställa lösenordet.');
+    res.status(201).json({ ok: true, password_reset: issued,
+      user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message,
+      code: e.code || 'PASSWORD_RESET_SEND_FAILED',
+      retry_after_seconds: e.retry_after_seconds || 0 });
+  }
+});
+// Admin genererar tillfälligt lösenord: visas EN gång i svaret, lagras
+// endast som hash, användaren måste byta vid nästa inloggning.
+app.post('/api/admin/users/:id/temporary-password', auth, requireRole('admin'), (req, res) => {
+  const user = adminAccountTarget(req, res);
+  if (!user) return;
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const pick = (n) => Array.from({ length: n },
+    () => alphabet[crypto.randomInt(0, alphabet.length)]).join('');
+  const temporaryPassword = `Dc-${pick(4)}-${pick(4)}-${pick(4)}`;
+  db.prepare(`UPDATE users SET password_hash=?, must_change_password=1,
+      password_changed_at=datetime('now') WHERE id=?`)
+    .run(bcrypt.hashSync(temporaryPassword, 10), user.id);
+  db.prepare("UPDATE password_resets SET status='superseded' WHERE user_id=? AND status='pending'")
+    .run(user.id);
+  auditAdmin(req, 'user.temporary_password', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id, details: { role: user.role, must_change_password: true } });
+  notify(user.id, 'Tillfälligt lösenord',
+    'Dclean admin har satt ett tillfälligt lösenord för ditt konto. Du får det av admin och måste byta det vid nästa inloggning.');
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  res.status(201).json({ ok: true,
+    temporary_password: temporaryPassword,
+    must_change_password: true,
+    note: 'Visas endast en gång – ge det till användaren på ett säkert sätt. Användaren måste byta lösenord vid nästa inloggning.',
+    user: publicUser(fresh) });
+});
+// Admin skickar om aktiveringskod (e-post eller SMS).
+app.post('/api/admin/users/:id/resend-activation', auth, requireRole('admin'), async (req, res) => {
+  const user = adminAccountTarget(req, res);
+  if (!user) return;
+  if (accountActivated(user)) {
+    return res.json({ ok: true, already_activated: true,
+      activation: { email: emailStatusPayload(user), sms: smsStatusPayload(user) },
+      user: publicUser(user) });
+  }
+  const channel = ['email', 'sms'].includes(req.body?.channel) ? req.body.channel
+    : (isValidEmail(user.email) ? 'email' : 'sms');
+  try {
+    const verification = channel === 'email'
+      ? await issueEmailCode(user) : await issueSmsCode(user);
+    auditAdmin(req, 'user.resend_activation', { targetType: 'user', targetId: user.id,
+      targetUserId: user.id,
+      details: { role: user.role, channel, provider: verification.provider,
+        test_mode: verification.test_mode } });
+    notify(user.id, 'Aktiveringskod skickad',
+      channel === 'email'
+        ? 'En ny aktiveringskod har skickats till din e-post.'
+        : 'En ny aktiveringskod har skickats via SMS till din mobil.');
+    res.status(201).json({ ok: true, already_activated: false, channel,
+      activation: verification,
+      ...(channel === 'email' ? { email_verification: verification }
+        : { sms_verification: verification }),
+      user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message,
+      code: e.status === 429 ? 'ACTIVATION_RESEND_COOLDOWN' : 'ACTIVATION_SEND_FAILED',
+      retry_after_seconds: e.retry_after_seconds || 0, channel });
+  }
+});
+// Admin spärrar/avspärrar kontot (separat från ansökningsstatus).
+// Spärrad användare kan inte logga in och befintliga tokens slutar gälla.
+app.post('/api/admin/users/:id/block', auth, requireRole('admin'), (req, res) => {
+  const user = adminAccountTarget(req, res);
+  if (!user) return;
+  const reason = String(req.body?.reason || '').trim().slice(0, 500);
+  db.prepare(`UPDATE users SET account_blocked=1, account_blocked_at=datetime('now'),
+      account_block_reason=?, available=0 WHERE id=?`).run(reason, user.id);
+  auditAdmin(req, 'user.block', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id,
+    details: { role: user.role, reason, was_blocked: Boolean(user.account_blocked) } });
+  notify(user.id, 'Ditt konto har spärrats',
+    'Dclean admin har spärrat ditt konto.' + (reason ? ` Anledning: ${reason}` : '') +
+    ' Kontakta Dclean om du tror att det är ett misstag.');
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  mirrorUser(fresh);
+  res.json({ ok: true, account_blocked: true, blocked: true, user: publicUser(fresh) });
+});
+app.post('/api/admin/users/:id/unblock', auth, requireRole('admin'), (req, res) => {
+  const user = adminAccountTarget(req, res);
+  if (!user) return;
+  db.prepare(`UPDATE users SET account_blocked=0, account_blocked_at='',
+      account_block_reason='' WHERE id=?`).run(user.id);
+  auditAdmin(req, 'user.unblock', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id,
+    details: { role: user.role, was_blocked: Boolean(user.account_blocked),
+      previous_reason: user.account_block_reason || '' } });
+  notify(user.id, 'Ditt konto är aktivt igen',
+    'Dclean admin har tagit bort spärren på ditt konto. Du kan logga in igen.');
+  const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  mirrorUser(fresh);
+  res.json({ ok: true, account_blocked: false, blocked: false, user: publicUser(fresh) });
+});
+// Auditlogg för admin: filter på användare, åtgärd och admin.
+app.get('/api/admin/audit-log', auth, requireRole('admin'), (req, res) => {
+  const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 100));
+  const clauses = [];
+  const args = [];
+  if (req.query.target_user_id) { clauses.push('a.target_user_id=?'); args.push(Number(req.query.target_user_id)); }
+  if (req.query.admin_id) { clauses.push('a.admin_id=?'); args.push(Number(req.query.admin_id)); }
+  if (req.query.action) { clauses.push('a.action=?'); args.push(String(req.query.action)); }
+  if (req.query.target_type) { clauses.push('a.target_type=?'); args.push(String(req.query.target_type)); }
+  const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
+  const total = db.prepare(`SELECT COUNT(*) c FROM admin_audit_log a ${where}`).get(...args).c;
+  const rows = db.prepare(`SELECT a.*, u.name admin_name, t.name target_user_name
+    FROM admin_audit_log a
+    LEFT JOIN users u ON u.id=a.admin_id
+    LEFT JOIN users t ON t.id=a.target_user_id
+    ${where} ORDER BY a.id DESC LIMIT ?`).all(...args, limit);
+  res.json({ entries: rows.map(auditEntryPayload), total, limit });
+});
+
 app.get('/api/admin/users', auth, requireRole('admin'), (req, res) => {
   const role = ['customer', 'worker', 'admin'].includes(req.query.role) ? req.query.role : '';
   const status = ['approved', 'pending', 'rejected'].includes(req.query.status) ? req.query.status : '';
@@ -5216,15 +6176,22 @@ app.post('/api/admin/users', auth, requireRole('admin'), async (req, res) => {
   }
   db.prepare(`UPDATE users SET terms_accepted_at=datetime('now'), terms_version=?,
       email_verified=1, email_verified_at=datetime('now'), email_verified_address=?,
-      phone_verified=1, phone_verified_at=datetime('now'), phone_verified_number=?
+      phone_verified=1, phone_verified_at=datetime('now'), phone_verified_number=?,
+      must_change_password=1
     WHERE id=?`).run(TERMS_VERSION, email, phone, userId);
   await geocodeAndStoreUser(userId, { address: text('address', 240),
     postal_code: postalCode, city: text('city', 100) });
   const created = db.prepare('SELECT * FROM users WHERE id=? ').get(userId);
   mirrorUser(created);
   notify(created.id, 'Välkommen till Dclean!',
-'Admin har skapat ditt konto. Logga in med din e-post eller mobil och det tillfälliga lösenordet du fått, och komplettera sedan din profil.');
-  res.status(201).json({ user: { ...publicUser(created), profile_completion: profileCompletion(created) } });
+'Admin har skapat ditt konto. Logga in med din e-post eller mobil och det tillfälliga lösenordet du fått, byt lösenord och komplettera sedan din profil.');
+  auditAdmin(req, 'user.create', { targetType: 'user', targetId: created.id,
+    targetUserId: created.id,
+    details: { role: created.role, status: created.status, name: created.name,
+      email: created.email, phone: created.phone, must_change_password: true } });
+  res.status(201).json({ must_change_password: true,
+    user: { ...publicUser(created), profile_completion: profileCompletion(created),
+      must_change_password: true } });
 });
 
 // Admin tar bort kund/arbetare helt. Utan boknings-/betalningshistorik
@@ -5292,6 +6259,22 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
     db.prepare("UPDATE booking_time_requests SET note= ''WHERE requested_by=?").run(user.id);
   }
 
+  // Supportärenden/lösenordskoder: skrubba text vid anonymisering,
+  // radera helt annars. Auditdetaljer om personen skrubbas alltid så
+  // raderingen inte lämnar kvar e-post/telefon i loggen.
+  if (anonymize) {
+    db.prepare(`UPDATE support_messages SET body='Borttaget meddelande'
+      WHERE ticket_id IN (SELECT id FROM support_tickets WHERE user_id=?)`).run(user.id);
+    db.prepare(`UPDATE support_tickets SET subject='Borttaget ärende', status='closed'
+      WHERE user_id=?`).run(user.id);
+  } else {
+    db.prepare(`DELETE FROM support_messages
+      WHERE ticket_id IN (SELECT id FROM support_tickets WHERE user_id=?)`).run(user.id);
+    db.prepare('DELETE FROM support_messages WHERE sender_id=?').run(user.id);
+    db.prepare('DELETE FROM support_tickets WHERE user_id=?').run(user.id);
+  }
+  db.prepare("UPDATE admin_audit_log SET details='{}' WHERE target_user_id=?").run(user.id);
+
   // Relaterade personliga rader som alltid kan tas bort.
   const deletes = [
     ['DELETE FROM notifications WHERE user_id=? ', [user.id]],
@@ -5306,6 +6289,7 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
     ['DELETE FROM contact_warnings WHERE user_id=? ', [user.id]],
     ['DELETE FROM identity_checks WHERE worker_id=? OR checked_by=? ', [user.id, user.id]],
     ['DELETE FROM worker_availability_exceptions WHERE worker_id=? ', [user.id]],
+    ['DELETE FROM password_resets WHERE user_id=? ', [user.id]],
   ];
   deletes.forEach(([sql, args]) => db.prepare(sql).run(...args));
   db.prepare('UPDATE booking_events SET actor_id=NULL WHERE actor_id=? ').run(user.id);
@@ -5322,6 +6306,9 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
     db.prepare('DELETE FROM booking_photos WHERE worker_id=? ').run(user.id);
     db.prepare('DELETE FROM booking_time_requests WHERE requested_by=? ').run(user.id);
     db.prepare('DELETE FROM users WHERE id=? ').run(user.id);
+    auditAdmin(req, 'user.delete', { targetType: 'user', targetId: user.id,
+      targetUserId: user.id,
+      details: { role: user.role, mode: 'deleted', history_count: historyCount } });
     return res.json({ ok: true, mode: 'deleted'});
   }
 
@@ -5338,12 +6325,18 @@ app.delete('/api/admin/users/:id', auth, requireRole('admin'), (req, res) => {
       id_card_status= 'blocked', id_card_blocked_at=datetime('now'),
       id_card_block_reason= 'Kontot borttaget av admin', id_card_secret=?,
       onboarding_exempt=0, profile_completed_at= '', profile_reminder_last_at= '',
-      supplies_mode= 'customer', supplies_fee=0, supplies_note= '', weekly_schedule= ''
+      supplies_mode= 'customer', supplies_fee=0, supplies_note= '', weekly_schedule= '',
+      account_blocked=1, account_blocked_at=datetime('now'),
+      account_block_reason='Kontot borttaget av admin', must_change_password=0,
+      last_login_at='', password_changed_at=''
     WHERE id=?`)
     .run(deletedEmail, bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10),
       crypto.randomBytes(24).toString('hex'), user.id);
   const scrubbed = db.prepare('SELECT * FROM users WHERE id=? ').get(user.id);
   mirrorUser(scrubbed);
+  auditAdmin(req, 'user.delete', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id,
+    details: { role: user.role, mode: 'anonymized', history_count: historyCount } });
   res.json({ ok: true, mode: 'anonymized'});
 });
 
@@ -5444,6 +6437,18 @@ app.put('/api/admin/users/:id', auth, requireRole('admin'), async (req, res) => 
     (emailChanged || phoneChanged
       ? 'Eftersom e-post eller mobilnummer ändrades kan du behöva aktivera kontot med en ny kod.'
       : ''));
+  const auditChanges = {};
+  ['name', 'email', 'phone', 'address', 'postal_code', 'city', 'area', 'bio',
+   'admin_note', 'headline', 'experience_years', 'languages', 'skills',
+   'hourly_rate', 'available', 'supplies_mode', 'supplies_fee', 'supplies_note']
+    .forEach(k => {
+      if (String(before[k] ?? '') !== String(updated[k] ?? ''))
+        auditChanges[k] = { from: before[k] ?? '', to: updated[k] ?? '' };
+    });
+  auditAdmin(req, 'user.update', { targetType: 'user', targetId: updated.id,
+    targetUserId: updated.id,
+    details: { role: updated.role, changed_fields: Object.keys(auditChanges),
+      changes: auditChanges, email_changed: emailChanged, phone_changed: phoneChanged } });
   res.json({ user: { ...publicUser(updated), profile_completion: profileCompletion(updated) } });
 });
 app.put('/api/admin/users/:id/status', auth, requireRole('admin'), (req, res) => {
@@ -5477,6 +6482,9 @@ app.put('/api/admin/users/:id/status', auth, requireRole('admin'), (req, res) =>
         ? 'Motivering från admin: '+ note +'Du kan komplettera profilen och skicka in ansökan igen i appen.'
         : 'Din status har ändrats av admin.') +
     (status === 'approved'&& note ? 'Meddelande från admin: '+ note : ''));
+  auditAdmin(req, 'user.status_update', { targetType: 'user', targetId: before.id,
+    targetUserId: before.id,
+    details: { role: before.role, status_from: before.status, status_to: status, note } });
   res.json({ user: publicUser(user) });
 });
 // Admin spärrar/aktiverar ett arbetar-ID. Spärrad arbetare syns inte i
@@ -5495,6 +6503,8 @@ app.post('/api/admin/users/:id/id-card/block', auth, requireRole('admin'), (req,
   mirrorUser(updated);
   notify(user.id, 'Ditt Dclean-ID har spärrats',
 `Admin har spärrat ditt ID-kort (${updated.worker_code}). Anledning: ${reason} Kontakta Dclean om du tror att det är ett misstag.`);
+  auditAdmin(req, 'user.id_card_block', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id, details: { worker_code: updated.worker_code, reason } });
   res.json({ ok: true, user: publicUser(updated) });
 });
 app.post('/api/admin/users/:id/id-card/unblock', auth, requireRole('admin'), (req, res) => {
@@ -5507,6 +6517,8 @@ app.post('/api/admin/users/:id/id-card/unblock', auth, requireRole('admin'), (re
   mirrorUser(updated);
   notify(user.id, 'Ditt Dclean-ID är aktivt igen',
 `Ditt ID-kort (${updated.worker_code}) har aktiverats av admin.`);
+  auditAdmin(req, 'user.id_card_unblock', { targetType: 'user', targetId: user.id,
+    targetUserId: user.id, details: { worker_code: updated.worker_code } });
   res.json({ ok: true, user: publicUser(updated) });
 });
 app.get('/api/admin/identity-checks', auth, requireRole('admin'), (req, res) => {

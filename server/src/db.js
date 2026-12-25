@@ -739,4 +739,93 @@ db.exec(`CREATE TABLE IF NOT EXISTS booking_reminders (
 )`);
 addColumn('complaints', 'guarantee_outcome', "TEXT DEFAULT ''");
 
+
+// ---------- Konto: inloggning, lösenord, spärr, support, audit ----------
+// status (pending/approved/rejected) är ansökningsstatus och rörs inte:
+// en kontospärr är separat (account_blocked) så ett godkänt konto kan
+// spärras/avspärras utan att ansökningshistoriken förstörs.
+// must_change_password sätts när admin ger ett tillfälligt lösenord och
+// rensas när användaren själv byter lösenord (change/reset-password).
+addColumn('users', 'last_login_at', "TEXT DEFAULT ''");
+addColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'password_changed_at', "TEXT DEFAULT ''");
+addColumn('users', 'account_blocked', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'account_blocked_at', "TEXT DEFAULT ''");
+addColumn('users', 'account_block_reason', "TEXT DEFAULT ''");
+// Lösenordsåterställning via e-postkod. Koden lagras endast som
+// HMAC-hash (se email.js), med giltighetstid och försöksgräns –
+// samma mönster som email_verifications/sms_verifications.
+db.exec(`CREATE TABLE IF NOT EXISTS password_resets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  email TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'test',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending','used','expired','locked','superseded','failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  requested_by TEXT NOT NULL DEFAULT 'self' CHECK(requested_by IN ('self','admin')),
+  requested_by_admin_id INTEGER REFERENCES users(id),
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  used_at TEXT DEFAULT ''
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id, id DESC)');
+// Admin-auditlogg: vem gjorde vad mot vilket konto/ärende. details är
+// JSON utan hemligheter (lösenord/koder/hashes loggas aldrig).
+// target_user_id har medvetet ingen FK så loggen överlever att kontot
+// tas bort/anonymiseras (detaljer skrubbas då i delete-endpointen).
+db.exec(`CREATE TABLE IF NOT EXISTS admin_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  admin_id INTEGER REFERENCES users(id),
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL DEFAULT 'user',
+  target_id INTEGER,
+  target_user_id INTEGER,
+  details TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_admin_audit_target ON admin_audit_log(target_user_id, id DESC)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_admin_audit_admin ON admin_audit_log(admin_id, id DESC)');
+// Support: regelbaserad assistent i appen + ärenden (tickets) som
+// eskaleras till admin. Meddelanden från användare, assistent och admin.
+db.exec(`CREATE TABLE IF NOT EXISTS support_tickets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  booking_id INTEGER REFERENCES bookings(id),
+  category TEXT NOT NULL DEFAULT 'other',
+  subject TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK(status IN ('open','in_progress','waiting_user','resolved','closed')),
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('normal','high','urgent')),
+  source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual','assistant','escalation')),
+  assigned_admin_id INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT DEFAULT ''
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_support_tickets_user ON support_tickets(user_id, id DESC)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status, id DESC)');
+db.exec(`CREATE TABLE IF NOT EXISTS support_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id INTEGER NOT NULL REFERENCES support_tickets(id),
+  sender_id INTEGER REFERENCES users(id),
+  sender_role TEXT NOT NULL CHECK(sender_role IN ('user','admin','assistant')),
+  body TEXT NOT NULL,
+  is_read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_support_messages_ticket ON support_messages(ticket_id, id)');
+// Reklamationssplit vid beslut (refund_pct av arbetspriset, se logic.js
+// complaintRefundSplit): sparas på reklamationen så beslutet kan visas
+// exakt i efterhand. discount_pct/refund_amount behålls för kompatibilitet.
+addColumn('complaints', 'refund_pct', 'REAL NOT NULL DEFAULT 0');
+addColumn('complaints', 'work_refund_amount', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('complaints', 'material_refund_amount', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('complaints', 'remaining_work_amount', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('complaints', 'worker_remaining_amount', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('complaints', 'platform_commission_amount', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('complaints', 'material_to_worker_amount', 'INTEGER NOT NULL DEFAULT 0');
+
 module.exports = { db, getSetting, setSetting, assignWorkerCode, usingPostgres };

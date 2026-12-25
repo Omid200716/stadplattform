@@ -1,4 +1,5 @@
-// E-postaktivering för kund- och arbetarkonton – alternativ till SMS-kod.
+// E-postkoder för kund- och arbetarkonton: kontoaktivering (alternativ
+// till SMS-kod) och lösenordsåterställning (glömt lösenord).
 //
 // Standard är TESTLÄGE (EMAIL_PROVIDER=test eller tom): inget riktigt
 // e-postmeddelande skickas. Koden returneras till frontend som testkod och
@@ -38,6 +39,22 @@ function emailResendCooldownSeconds() {
   return Math.max(0, Math.min(3600, n));
 }
 
+// Lösenordsåterställning kan ställas in separat; annars gäller samma
+// värden som för aktiveringskoden.
+function passwordResetCodeTtlSeconds() {
+  return positiveInt(process.env.PASSWORD_RESET_CODE_TTL_SECONDS,
+    emailCodeTtlSeconds(), 60, 7200);
+}
+function passwordResetMaxAttempts() {
+  return positiveInt(process.env.PASSWORD_RESET_CODE_MAX_ATTEMPTS,
+    emailMaxAttempts(), 1, 10);
+}
+function passwordResetResendCooldownSeconds() {
+  const n = Number.parseInt(process.env.PASSWORD_RESET_RESEND_COOLDOWN_SECONDS, 10);
+  if (!Number.isFinite(n)) return emailResendCooldownSeconds();
+  return Math.max(0, Math.min(3600, n));
+}
+
 function normalizeEmail(value) {
   return String(value || '').trim().toLowerCase();
 }
@@ -56,18 +73,29 @@ function maskEmail(value) {
 function generateEmailCode() {
   return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 }
-function hashEmailCode(userId, email, code) {
-  const secret = process.env.EMAIL_CODE_SECRET || process.env.SMS_CODE_SECRET ||
+function codeSecret() {
+  return process.env.EMAIL_CODE_SECRET || process.env.SMS_CODE_SECRET ||
     process.env.JWT_SECRET || 'dev-secret-byt-mig-i-produktion';
-  return crypto.createHmac('sha256', secret)
-    .update(`email:${userId}:${normalizeEmail(email)}:${String(code || '')}`)
+}
+// purpose skiljer kodtyperna åt i hashen: en aktiveringskod kan aldrig
+// användas som lösenordskod (eller tvärtom), även om siffrorna råkar
+// vara desamma. Aktivering behåller det gamla 'email:'-prefixet så
+// redan utfärdade koder fortsätter fungera efter uppgraderingen.
+function hashEmailCode(userId, email, code, purpose = 'activation') {
+  const prefix = purpose === 'password_reset' ? 'password-reset' : 'email';
+  return crypto.createHmac('sha256', codeSecret())
+    .update(`${prefix}:${userId}:${normalizeEmail(email)}:${String(code || '')}`)
     .digest('hex');
 }
-function emailCodeMatches(userId, email, code, expectedHash) {
-  const actual = Buffer.from(hashEmailCode(userId, email, code), 'hex');
+function emailCodeMatches(userId, email, code, expectedHash, purpose = 'activation') {
+  const actual = Buffer.from(hashEmailCode(userId, email, code, purpose), 'hex');
   const expected = Buffer.from(String(expectedHash || ''), 'hex');
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
+const hashPasswordResetCode = (userId, email, code) =>
+  hashEmailCode(userId, email, code, 'password_reset');
+const passwordResetCodeMatches = (userId, email, code, expectedHash) =>
+  emailCodeMatches(userId, email, code, expectedHash, 'password_reset');
 
 // "Dclean <hej@dclean.se>" -> { name, email }; ren adress accepteras också.
 function parseFrom(value) {
@@ -93,24 +121,35 @@ async function postJson(url, payload, headers) {
   return data;
 }
 
-async function sendEmailCode(email, code, name = '') {
+// Skickar en 6-siffrig kod. options.purpose: 'activation' (standard) eller
+// 'password_reset'; options.ttlSeconds styr giltighetstiden i texten.
+async function sendEmailCode(email, code, name = '', options = {}) {
   const provider = emailProvider();
   const to = normalizeEmail(email);
   if (!isValidEmail(to)) throw new Error('Ogiltig e-postadress');
-  const minutes = Math.max(1, Math.round(emailCodeTtlSeconds() / 60));
-  const subject = `Din Dclean-kod: ${code}`;
+  const isReset = options.purpose === 'password_reset';
+  const ttlSeconds = Number(options.ttlSeconds) > 0 ? Number(options.ttlSeconds)
+    : (isReset ? passwordResetCodeTtlSeconds() : emailCodeTtlSeconds());
+  const minutes = Math.max(1, Math.round(ttlSeconds / 60));
+  const codeLabel = isReset ? 'kod för att återställa lösenordet' : 'aktiveringskod';
+  const actionText = isReset
+    ? 'Skriv in koden i appen och välj ett nytt lösenord.'
+    : 'Skriv in koden i appen för att aktivera ditt konto.';
+  const ignoreText = isReset
+    ? 'Om du inte begärde ett nytt lösenord kan du ignorera det här mejlet – ditt lösenord ändras inte.'
+    : 'Om du inte skapade ett konto hos Dclean kan du ignorera det här mejlet.';
+  const subject = isReset ? `Återställ ditt Dclean-lösenord: ${code}` : `Din Dclean-kod: ${code}`;
   const text = `Hej${name ? ' ' + name : ''}!\n\n` +
-    `Din aktiveringskod för Dclean är ${code}. Koden gäller i ${minutes} minuter.\n\n` +
-    'Skriv in koden i appen för att aktivera ditt konto. Dela den inte med någon.\n' +
-    'Om du inte skapade ett konto hos Dclean kan du ignorera det här mejlet.\n\n/Dclean';
+    `Din ${codeLabel} för Dclean är ${code}. Koden gäller i ${minutes} minuter.\n\n` +
+    `${actionText} Dela den inte med någon.\n${ignoreText}\n\n/Dclean`;
   const html = `<p>Hej${name ? ' ' + name : ''}!</p>` +
-    `<p>Din aktiveringskod för <strong>Dclean</strong> är:</p>` +
+    `<p>Din ${codeLabel} för <strong>Dclean</strong> är:</p>` +
     `<p style="font-size:28px;letter-spacing:4px"><strong>${code}</strong></p>` +
-    `<p>Koden gäller i ${minutes} minuter. Skriv in den i appen för att aktivera ditt konto. Dela den inte med någon.</p>` +
-    '<p>Om du inte skapade ett konto hos Dclean kan du ignorera det här mejlet.</p><p>/Dclean</p>';
+    `<p>Koden gäller i ${minutes} minuter. ${actionText} Dela den inte med någon.</p>` +
+    `<p>${ignoreText}</p><p>/Dclean</p>`;
 
   if (provider === 'test') {
-    console.log(`[E-POST TEST] Kod ${code} till ${maskEmail(to)} (inget riktigt mejl skickades)`);
+    console.log(`[E-POST TEST] ${isReset ? 'Lösenordskod' : 'Kod'} ${code} till ${maskEmail(to)} (inget riktigt mejl skickades)`);
     return { provider: 'test', test_mode: true, status: 'simulated' };
   }
 
@@ -140,8 +179,16 @@ async function sendEmailCode(email, code, name = '') {
   throw new Error(`Okänd EMAIL_PROVIDER "${provider}". Använd test, resend eller brevo.`);
 }
 
+async function sendPasswordResetCode(email, code, name = '') {
+  return sendEmailCode(email, code, name,
+    { purpose: 'password_reset', ttlSeconds: passwordResetCodeTtlSeconds() });
+}
+
 module.exports = {
   emailProvider, emailTestMode, emailCodeTtlSeconds, emailMaxAttempts,
-  emailResendCooldownSeconds, normalizeEmail, isValidEmail, maskEmail,
+  emailResendCooldownSeconds, passwordResetCodeTtlSeconds,
+  passwordResetMaxAttempts, passwordResetResendCooldownSeconds,
+  normalizeEmail, isValidEmail, maskEmail,
   generateEmailCode, hashEmailCode, emailCodeMatches, sendEmailCode,
+  hashPasswordResetCode, passwordResetCodeMatches, sendPasswordResetCode,
 };
