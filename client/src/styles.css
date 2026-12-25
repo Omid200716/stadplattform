@@ -997,3 +997,82 @@ img, svg, video { max-width:100%; }
   .refund-custom input{flex:1}
   .mobile-bottom-nav button{font-size:10.5px;padding-left:1px;padding-right:1px}
 }
+
+
+/* Booking wizard: one short screen at a time */
+.booking-wizard{max-width:760px;margin:0 auto;padding-bottom:96px}
+.wizard-progress{background:#fff;border:1px solid var(--border-soft);border-radius:var(--radius);padding:14px 16px;margin-bottom:12px}
+.wizard-progress-top{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.wizard-progress-bar{height:8px;background:var(--teal-soft);border-radius:99px;overflow:hidden;margin:10px 0}
+.wizard-progress-bar span{display:block;height:100%;background:var(--teal-dark);border-radius:99px;transition:width .25s ease}
+.wizard-step-dots{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
+.wizard-step-dots button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12px;font-weight:700;padding:7px 2px;border-radius:8px;min-width:0}
+.wizard-step-dots button.active{background:var(--teal-soft);color:var(--teal-dark)}
+.wizard-step-dots button.done{color:var(--teal-dark)}
+.wizard-step-dots button:disabled{opacity:.55}
+.wizard-worker-banner{display:flex;align-items:center;gap:11px;background:var(--teal-soft);border:1px solid var(--border-soft);border-radius:var(--radius);padding:11px 14px;margin-bottom:12px}
+.wizard-worker-banner small{display:block;color:var(--muted);font-size:12px}
+.wizard-worker-banner strong{display:block}
+.wizard-worker-price{margin-left:auto;font-weight:800;color:var(--teal-dark);white-space:nowrap}
+.wizard-card{margin:0}
+.wizard-card h3{font-size:22px;margin-bottom:8px}
+.wizard-choice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
+.wizard-service{display:flex;flex-direction:column;gap:5px;min-height:118px}
+.wizard-choice-list{display:grid;gap:11px;margin-top:10px}
+.wizard-choice-list.two{grid-template-columns:1fr 1fr}
+.wizard-hours{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px}
+.wizard-hours button{border:2px solid var(--border);background:#fff;border-radius:99px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
+.wizard-hours button.active{border-color:var(--teal-dark);background:var(--teal-soft);color:var(--teal-dark)}
+.wizard-details{margin-top:14px}
+.wizard-details summary{cursor:pointer;font-weight:800}
+.wizard-details ul{margin:10px 0 0;padding-left:20px}
+.wizard-locked-worker{display:flex;align-items:center;gap:14px;background:var(--teal-soft);border-radius:var(--radius);padding:16px;margin:14px 0}
+.wizard-locked-worker .badge{margin-left:auto}
+.wizard-worker-tools{display:grid;grid-template-columns:1fr auto auto;gap:9px;align-items:center;margin:16px 0}
+.wizard-workers{margin-top:14px}
+.wizard-summary{display:grid;gap:0;margin:14px 0;border:1px solid var(--border-soft);border-radius:var(--radius);overflow:hidden}
+.wizard-summary div{display:flex;justify-content:space-between;gap:18px;padding:12px 14px;background:#fff}
+.wizard-summary div+div{border-top:1px solid var(--border-soft)}
+.wizard-summary span{color:var(--muted)}
+.wizard-summary strong{text-align:right;overflow-wrap:anywhere}
+.wizard-nav{position:sticky;bottom:calc(14px + env(safe-area-inset-bottom));z-index:65;display:grid;grid-template-columns:minmax(120px,.8fr) 1.4fr;gap:10px;background:rgba(255,255,255,.96);border:1px solid var(--border-soft);border-radius:18px;padding:10px;margin-top:14px;box-shadow:var(--shadow-lg);backdrop-filter:blur(10px)}
+.wizard-nav .btn{min-height:56px;font-size:16px;justify-content:center}
+.booking-success{max-width:620px;margin:0 auto;text-align:center}
+.booking-success-icon{display:inline-flex;align-items:center;justify-content:center;width:72px;height:72px;border-radius:50%;background:var(--teal-soft);color:var(--teal-dark);margin-bottom:12px}
+.booking-success .btn{margin-top:10px}
+@media(max-width:760px){
+ .booking-wizard{padding-bottom:104px}
+ .wizard-nav{bottom:calc(84px + env(safe-area-inset-bottom))}
+ .wizard-choice-grid{grid-template-columns:1fr 1fr}
+ .wizard-worker-tools{grid-template-columns:1fr 1fr}
+ .wizard-worker-tools select{grid-column:1/-1}
+ .wizard-step-dots button{font-size:10.5px;padding-left:0;padding-right:0}
+ .wizard-summary div{align-items:flex-start}
+}
+@media(max-width:420px){
+ .wizard-choice-grid{gap:9px}
+ .wizard-service{min-height:104px;padding:14px}
+ .wizard-choice-list.two{grid-template-columns:1fr 1fr}
+ .wizard-worker-banner{padding:10px 12px}
+ .wizard-worker-price{font-size:14px}
+}
+
+/* Flyttbar AI-knapp ovanför bottenmenyn (drar med finger/mus, snappar till kant) */
+.ai-fab{
+  position:fixed; right:12px; bottom:calc(24px + env(safe-area-inset-bottom)); z-index:920;
+  width:64px; height:64px; border:0; border-radius:50%; cursor:grab;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:0;
+  background:var(--teal-dark); color:#fff; font:inherit; font-size:12px; font-weight:800; line-height:1.05;
+  box-shadow:0 10px 28px rgba(15,118,110,.38), 0 2px 8px rgba(15,23,42,.18);
+  touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+  -webkit-tap-highlight-color:transparent;
+  transition:left .22s ease, top .22s ease, transform .15s ease, box-shadow .15s ease;
+}
+.ai-fab:active{cursor:grabbing}
+.ai-fab.dragging{transition:none; transform:scale(1.07); box-shadow:0 16px 36px rgba(15,118,110,.45), 0 4px 12px rgba(15,23,42,.22)}
+.ai-fab:focus-visible{outline:3px solid var(--teal); outline-offset:3px}
+@media (max-width:760px){
+  /* Standardplats: tydligt ovanför mobilens bottenmeny, täcker inga menyval */
+  .ai-fab{right:12px; bottom:calc(88px + env(safe-area-inset-bottom))}
+}
+@media (prefers-reduced-motion:reduce){ .ai-fab{transition:none} }
