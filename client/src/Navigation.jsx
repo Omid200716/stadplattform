@@ -272,10 +272,11 @@ export default function NavigationModal({ booking, user, onClose, showToast, rel
               </button>
             )}
             {nav?.external_url && (
-              <a className="btn ghost" href={nav.external_url} target="_blank" rel="noreferrer">
-                Öppna i Google Maps (valfritt)
+              <a className="btn nav-google-primary" href={nav.external_url} target="_blank" rel="noreferrer">
+                <Icon name="pin" size={19} /> Öppna i Google Maps
               </a>
             )}
+            <span className="muted small-text">Google Maps öppnar vägbeskrivning direkt. Kartan ovan är Dcleans inbyggda karta.</span>
           </div>
         </section>
       </div>

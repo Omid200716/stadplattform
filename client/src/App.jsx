@@ -125,6 +125,166 @@ function Avatar({ name, size = '', photoUrl = '' }) {
   return <div className={'avatar ' + size} style={{ background: avatarColor(name) }} aria-hidden="true">{initials(name)}</div>;
 }
 
+
+/* ---------- app-sidor: en sak per sida, tydlig tillbaka-knapp ---------- */
+function PageHeader({ title, subtitle = '', onBack = null, action = null }) {
+  return (
+    <div className="page-head">
+      {onBack && (
+        <button type="button" className="page-back" onClick={onBack} aria-label="Tillbaka">
+          <Icon name="arrowLeft" size={20} /><span>Tillbaka</span>
+        </button>
+      )}
+      <div className="page-head-text">
+        <h2 className="page-title">{title}</h2>
+        {subtitle && <p className="muted">{subtitle}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function MenuList({ items }) {
+  return (
+    <div className="menu-list">
+      {items.filter(Boolean).map(item => (
+        <button key={item.key || item.label} type="button" className={'menu-row' + (item.danger ? ' danger' : '')}
+          onClick={item.onClick}>
+          <span className="menu-row-icon"><Icon name={item.icon || 'chevronRight'} size={21} /></span>
+          <span className="menu-row-text">
+            <strong>{item.label}</strong>
+            {item.hint && <small>{item.hint}</small>}
+          </span>
+          {item.badge > 0 && <span className="menu-badge">{item.badge}</span>}
+          <Icon name="chevronRight" size={20} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const googleDirectionsUrl = (b) => {
+  const destination = (b?.lat != null && b?.lng != null)
+    ? `${b.lat},${b.lng}`
+    : [b?.address, b?.postal_code, b?.city].filter(Boolean).join(', ');
+  if (!destination) return '';
+  return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';
+};
+const canSeeExactAddress = (b, user) => Boolean(b?.address) && (
+  user?.role === 'admin'
+  || (user?.role === 'customer' && b.customer_id === user.id)
+  || (user?.role === 'worker' && b.worker_id === user.id
+      && ['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status))
+);
+const canChatBooking = (b, user) => Boolean(b?.worker_id)
+  && ['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status)
+  && (user?.role === 'admin' || b.customer_id === user.id || b.worker_id === user.id);
+
+function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
+  const other = user?.role === 'worker' ? b.customer_name : b.worker_name;
+  return (
+    <button type="button" className="booking-summary" onClick={() => onOpen?.(b)}>
+      <span className="booking-summary-main">
+        <span className="booking-summary-top">
+          <strong>{b.service_name || 'Städning'}</strong>
+          <span className={'badge ' + b.status}>{STATUS_LABEL[b.status] || b.status}</span>
+          {b.chat_unread > 0 && <span className="menu-badge">{b.chat_unread}</span>}
+        </span>
+        <span className="muted">{fmtDate(b.date)} · kl {b.time} · {b.hours} tim</span>
+        <span className="muted">
+          {other ? (user?.role === 'worker' ? `Kund: ${other}` : `Städare: ${other}`) : 'Ingen städare ännu'}
+          {b.city ? ` · ${b.city}` : ''}
+        </span>
+      </span>
+      <span className="booking-summary-side">
+        <strong>{kr(b.price)}</strong>
+        <span>{actionLabel} <Icon name="chevronRight" size={17} /></span>
+      </span>
+    </button>
+  );
+}
+
+function BookingActionBar({ b, user, onChat, onCall, onNavigate }) {
+  const showChat = canChatBooking(b, user) && user?.role !== 'admin';
+  const showAddress = canSeeExactAddress(b, user);
+  const googleUrl = showAddress ? googleDirectionsUrl(b) : '';
+  if (!showChat && !showAddress) return null;
+  return (
+    <div className="booking-action-bar" aria-label="Snabbval för bokningen">
+      {showChat && (
+        <button type="button" className="btn" onClick={() => onChat?.(b)}>
+          <Icon name="message" size={19} /> Skriv meddelande
+        </button>
+      )}
+      {showChat && (
+        <button type="button" className="btn soft" onClick={() => onCall?.(b)}>
+          <Icon name="phone" size={19} /> Ring i appen
+        </button>
+      )}
+      {showAddress && googleUrl && (
+        <a className="btn" href={googleUrl} target="_blank" rel="noreferrer">
+          <Icon name="pin" size={19} /> Öppna i Google Maps
+        </a>
+      )}
+      {showAddress && onNavigate && user?.role !== 'customer' && (
+        <button type="button" className="btn ghost" onClick={() => onNavigate(b)}>
+          <Icon name="pin" size={19} /> Karta i Dclean
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ConversationList({ bookings, user, onOpenChat }) {
+  const conversations = (bookings || []).filter(b => canChatBooking(b, user));
+  if (!conversations.length) {
+    return <Empty icon="message" title="Inga meddelanden ännu"
+      text="När en bokning är accepterad kan du skriva och ringa här i appen. Privata nummer visas aldrig." />;
+  }
+  return (
+    <div className="conversation-list">
+      {conversations.map(b => {
+        const other = user?.role === 'worker' ? b.customer_name : b.worker_name;
+        return (
+          <button key={b.id} type="button" className="conversation-row" onClick={() => onOpenChat(b)}>
+            <Avatar name={other || 'Dclean'} size="sm"
+              photoUrl={user?.role === 'customer' ? b.worker_photo_url : ''} />
+            <span className="conversation-text">
+              <strong>{other || 'Motparten'}</strong>
+              <small>{b.service_name || 'Städning'} · {fmtDate(b.date)} kl {b.time}</small>
+            </span>
+            {b.chat_unread > 0 && <span className="menu-badge">{b.chat_unread}</span>}
+            <Icon name="chevronRight" size={20} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function SettingsPage({ lang, changeLang, largeText, setLargeText, onHelp, onLogout }) {
+  return (
+    <div className="card app-page-card">
+      <h3>Språk</h3>
+      <div className="segmented" role="group" aria-label="Språk / Language">
+        <button type="button" className={lang === 'sv' ? 'active' : ''} onClick={() => changeLang('sv')}>Svenska</button>
+        <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => changeLang('en')}>English</button>
+      </div>
+      <h3 style={{ marginTop: 24 }}>Text och knappar</h3>
+      <label className="switch settings-switch">
+        <input type="checkbox" checked={largeText} onChange={e => setLargeText(e.target.checked)} />
+        Större text och knappar
+      </label>
+      <button type="button" className="btn soft block" style={{ marginTop: 18 }} onClick={onHelp}>
+        <Icon name="info" size={18} /> Hjälp – så fungerar Dclean
+      </button>
+      <button type="button" className="btn ghost block" style={{ marginTop: 12 }} onClick={onLogout}>
+        <Icon name="logout" size={18} /> Logga ut
+      </button>
+    </div>
+  );
+}
+
 function RatingLine({ w }) {
   if (!w?.rating_count) return <span className="rating-line"><Icon name="star" size={15} /> Ny städare</span>;
   return (
@@ -610,8 +770,8 @@ function ProfileCompletion({ user, setUser, onGoProfile }) {
         ))}
       </ul>
       <button type="button" className="btn" style={{ marginTop: 10 }} onClick={() => {
-        if (onGoProfile) onGoProfile();
-        scrollToSection((pc.missing || []).includes('bankid') ? 'bankid-verify' : 'profile-form');
+        if (onGoProfile) onGoProfile(pc.missing || []);
+        setTimeout(() => scrollToSection((pc.missing || []).includes('bankid') ? 'bankid-verify' : 'profile-form'), 80);
       }}>
         Komplettera nu <Icon name="arrowRight" size={14} />
       </button>
@@ -1055,6 +1215,7 @@ export default function App() {
   const [profileWorkerId, setProfileWorkerId] = useState(null);
   const [bookingPreset, setBookingPreset] = useState(null); // {workerId, workerName}
   const [adminTab, setAdminTab] = useState('planning');
+  const [panelPage, setPanelPage] = useState('home');
   const [lang, setLangState] = useState(getLang());
   const [largeText, setLargeText] = useState(() => localStorage.getItem('dclean-a11y') === 'large');
   const [showHelp, setShowHelp] = useState(false);
@@ -1091,7 +1252,7 @@ export default function App() {
   useEffect(() => {
     if (user?.role === 'admin' && view !== 'admin') setView('admin');
   }, [user?.role, view]);
-  const logout = () => { setToken(null); setUser(null); setView('home'); setNotifications([]); setBookingPreset(null); };
+  const logout = () => { setToken(null); setUser(null); setView('home'); setPanelPage('home'); setNotifications([]); setBookingPreset(null); };
   const unread = notifications.filter(n => !n.is_read).length;
   const openNotif = async () => {
     setShowNotif(s => !s);
@@ -1106,9 +1267,14 @@ export default function App() {
     setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }), 60);
   };
   const goView = (next) => { setView(next); window.scrollTo({ top: 0 }); };
+  const goPanel = (page) => {
+    setPanelPage(page);
+    setView(panelView());
+    window.scrollTo({ top: 0 });
+  };
   const bottomItems = !user ? [
     { key: 'home', icon: 'home', label: 'Hem', active: view === 'home', onClick: () => goView('home') },
-    { key: 'workers', icon: 'users', label: 'Städare', active: false, onClick: () => goHomeSection('stadare') },
+    { key: 'workers', icon: 'users', label: 'Städare', active: view === 'worker-profile', onClick: () => goHomeSection('stadare') },
     { key: 'jobba', icon: 'briefcase', label: 'Jobba', active: view === 'register-worker', onClick: () => goView('register-worker') },
     { key: 'login', icon: 'login', label: 'Logga in', active: view === 'login', onClick: () => goView('login') },
     { key: 'register', icon: 'plus', label: 'Boka', active: view === 'register-customer', onClick: () => goView('register-customer') },
@@ -1118,27 +1284,32 @@ export default function App() {
     { key: 'bookings', icon: 'calendar', label: 'Bokningar', active: adminTab === 'bookings', onClick: () => { setAdminTab('bookings'); goView('admin'); } },
     { key: 'workers', icon: 'briefcase', label: 'Arbetare', active: adminTab === 'workers', onClick: () => { setAdminTab('workers'); goView('admin'); } },
     { key: 'notiser', icon: 'bell', label: 'Notiser', active: showNotif, badge: unread, onClick: openNotif },
+  ] : user.role === 'customer' ? [
+    { key: 'home', icon: 'home', label: 'Hem', active: view === 'customer' && panelPage === 'home', onClick: () => goPanel('home') },
+    { key: 'workers', icon: 'users', label: 'Städare', active: view === 'home' || view === 'worker-profile', onClick: () => goHomeSection('stadare') },
+    { key: 'bookings', icon: 'calendar', label: 'Bokningar', active: view === 'customer' && ['mine', 'detail', 'book', 'recurring'].includes(panelPage), onClick: () => goPanel('mine') },
+    { key: 'messages', icon: 'message', label: 'Meddelanden', active: view === 'customer' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
+    { key: 'konto', icon: 'user', label: 'Konto', active: view === 'customer' && ['account', 'profile', 'address', 'addresses', 'payment', 'security', 'settings', 'favorites'].includes(panelPage), onClick: () => goPanel('account') },
   ] : [
-    { key: 'home', icon: 'home', label: 'Hem', active: view === 'home', onClick: () => goView('home') },
-    { key: 'workers', icon: 'users', label: 'Städare', active: view === 'worker-profile', onClick: () => goHomeSection('stadare') },
-    user.role === 'worker'
-      ? { key: 'panel', icon: 'briefcase', label: 'Uppdrag', active: view === 'worker', onClick: () => goView('worker') }
-      : { key: 'panel', icon: 'calendar', label: 'Bokningar', active: view === 'customer', onClick: () => goView('customer') },
-    { key: 'notiser', icon: 'bell', label: 'Notiser', active: showNotif, badge: unread, onClick: openNotif },
-    { key: 'konto', icon: 'user', label: 'Konto', active: false, onClick: () => goView(panelView()) },
+    { key: 'home', icon: 'home', label: 'Hem', active: view === 'worker' && panelPage === 'home', onClick: () => goPanel('home') },
+    { key: 'jobs', icon: 'briefcase', label: 'Uppdrag', active: view === 'worker' && ['mine', 'available', 'detail'].includes(panelPage), onClick: () => goPanel('mine') },
+    { key: 'messages', icon: 'message', label: 'Meddelanden', active: view === 'worker' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
+    { key: 'calendar', icon: 'calendar', label: 'Kalender', active: view === 'worker' && panelPage === 'calendar', onClick: () => goPanel('calendar') },
+    { key: 'konto', icon: 'user', label: 'Konto', active: view === 'worker' && ['account', 'profile', 'price', 'income', 'reviews', 'idcard', 'docs', 'address', 'payment', 'security', 'settings'].includes(panelPage), onClick: () => goPanel('account') },
   ];
   const openWorker = (id) => { setProfileWorkerId(id); setView('worker-profile'); window.scrollTo({ top: 0 }); };
 
   const bookWorker = (w) => {
     if (user && user.role !== 'customer') { showToast('Bara kundkonton kan boka städning.'); return; }
     setBookingPreset({ workerId: w.id, workerName: w.name });
-    if (user) { setView('customer'); window.scrollTo({ top: 0 }); }
+    if (user) { setPanelPage('book'); setView('customer'); window.scrollTo({ top: 0 }); }
     else { showToast(`Logga in eller skapa kundkonto för att boka ${w.name}`); setView('register-customer'); }
   };
 
   const onAuthed = (u) => {
     setUser(u);
     if (u.role === 'admin') setAdminTab('planning');
+    setPanelPage(u.role === 'customer' && bookingPreset ? 'book' : 'home');
     setView(u.role === 'customer' && bookingPreset ? 'customer' : panelView(u));
     window.scrollTo({ top: 0 });
   };
@@ -1170,7 +1341,7 @@ export default function App() {
             </>)}
             {user ? (
               <>
-                <button className="nav-link" onClick={() => setView(panelView())}>
+                <button className="nav-link" onClick={() => user.role === 'admin' ? setView('admin') : goPanel('home')}>
                   {user.role === 'admin' ? 'Planering' : user.role === 'worker' ? 'Arbetarpanel' : 'Mina bokningar'}
                 </button>
                 <span style={{ position: 'relative' }}>
@@ -1227,9 +1398,15 @@ export default function App() {
           {view === 'register-worker' && <Auth mode="register" registerRole="worker" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
           {view === 'customer' && user?.role === 'customer' && (
             <CustomerPanel user={user} setUser={setUser} showToast={showToast}
+              page={panelPage} setPage={setPanelPage}
+              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout }}
               preset={bookingPreset} clearPreset={() => setBookingPreset(null)} onOpenWorker={openWorker} />
           )}
-          {view === 'worker' && user?.role === 'worker' && <WorkerPanel user={user} setUser={setUser} showToast={showToast} />}
+          {view === 'worker' && user?.role === 'worker' && (
+            <WorkerPanel user={user} setUser={setUser} showToast={showToast}
+              page={panelPage} setPage={setPanelPage}
+              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout }} />
+          )}
           {view === 'admin' && user?.role === 'admin' && <AdminPanel showToast={showToast} tab={adminTab} setTab={setAdminTab} />}
         </ViewErrorBoundary>
       </main>
@@ -1705,7 +1882,7 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
           <p className="muted" style={{ margin: '8px 0 16px' }}>
             Serviceavgiften ingår i priset. Betalningen hålls säkert och släpps till {w.name.split(' ')[0]} först när arbetet är slutfört.
           </p>
-          <button className="btn coral block" onClick={() => onBookWorker(w)}> Boka {w.name.split(' ')[0]} direkt</button>
+          <button className="btn block booking-submit" onClick={() => onBookWorker(w)}> Boka {w.name.split(' ')[0]} direkt</button>
           {(!user || user.role === 'customer') && (
             <button className="btn ghost block" style={{ marginTop: 10 }} onClick={fav}>
               <Icon name="heart" size={16} filled={!!w.is_favorite} /> {w.is_favorite ? 'Sparad som favorit' : 'Spara som favorit'}
@@ -2332,7 +2509,7 @@ function LiveMap({ b }) {
 
 /* Live-vy för ett uppdrag: steg, ETA/karta, progress, paus, admin-kontakt.
    Uppdateras via Socket.IO + periodisk hämtning. */
-function LiveTracker({ b: initial, user, reload, showToast }) {
+function LiveTracker({ b: initial, user, reload, showToast, onOpenChat = null, onCall = null }) {
   const [data, setData] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const [shareLoc, setShareLoc] = useState(true);
@@ -2513,10 +2690,16 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
       {phase === 'on_the_way' && <LiveMap b={b} />}
       {(isWorker || isAdmin) && ['accepted', 'in_progress'].includes(b.status) && (
         <div style={{ marginTop: 12 }}>
-          <button type="button" className="btn" onClick={() => setShowNavigation(true)}>
-            <Icon name="pin" size={17} /> Hitta adressen / Navigera
-          </button>
-          <span className="muted small-text" style={{ marginLeft: 10 }}>Karta och rutt direkt i Dclean – ingen ny sida behövs.</span>
+          <div className="address-actions">
+            {canSeeExactAddress(b, user) && googleDirectionsUrl(b) && (
+              <a className="btn" href={googleDirectionsUrl(b)} target="_blank" rel="noreferrer">
+                <Icon name="pin" size={18} /> Öppna i Google Maps
+              </a>
+            )}
+            <button type="button" className="btn ghost" onClick={() => setShowNavigation(true)}>
+              <Icon name="pin" size={18} /> Karta i Dclean
+            </button>
+          </div>
         </div>
       )}
       {b.sos?.active && (
@@ -2665,7 +2848,7 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
            <strong>Städaren kommer inte in!</strong>
           {b.no_access.note && <> {b.no_access.note}</>}
           <br /> Timer: <strong>{noAccessLeft}</strong> kvar av {b.no_access.wait_minutes} minuter.
-          Lös det via chatt eller samtal i appen nedan – privata nummer byts aldrig.
+          Lös det via chatt eller samtal i appen – privata nummer byts aldrig.
           <br /><span className="muted">
             Efter timern kan uppdraget avbrytas: avgift {kr(b.no_access.fee_if_cancel)}
             ({b.no_access.fee_pct} % av arbetspriset), städaren får {kr(b.no_access.worker_compensation_if_cancel)},
@@ -2735,7 +2918,7 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
             </div>
           )}
           <p className="muted small-text" style={{ marginTop: 8 }}>
-            Allt sker i appen – chatta eller ring med knapparna nedan. Privata nummer byts aldrig.
+            Allt sker i appen – använd Meddelanden eller ringknappen på bokningen. Privata nummer byts aldrig.
           </p>
         </div>
       )}
@@ -2872,8 +3055,15 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
         </ul>
       )}
 
-      {(isWorker || isCustomer) && b.worker_id && (
-        <BookingChat b={b} user={user} showToast={showToast} />
+      {(isWorker || isCustomer) && b.worker_id && onOpenChat && (
+        <div className="communication-actions">
+          <button type="button" className="btn" onClick={() => onOpenChat(b)}>
+            <Icon name="message" size={19} /> Skriv meddelande
+          </button>
+          <button type="button" className="btn soft" onClick={() => (onCall || onOpenChat)(b)}>
+            <Icon name="phone" size={19} /> Ring i appen
+          </button>
+        </div>
       )}
       {isAdmin && (b.dispute_status === 'open' || b.open_complaints > 0) && (
         <BookingChat b={b} user={user} showToast={showToast} />
@@ -3229,11 +3419,16 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
           )}
           {payStatus && <p style={{ marginTop: 6 }}><span className={'badge ' + payStatus}>Betalning: {paymentStatusLabel(payStatus)}</span></p>}
           {canNavigate && (
-            <p style={{ marginTop: 12 }}>
-              <button type="button" className="btn" onClick={() => setShowNavigation(true)}>
-                <Icon name="pin" size={17} /> Hitta adressen / Navigera
+            <div className="address-actions">
+              {canSeeExactAddress(b, user) && googleDirectionsUrl(b) && (
+                <a className="btn" href={googleDirectionsUrl(b)} target="_blank" rel="noreferrer">
+                  <Icon name="pin" size={18} /> Öppna i Google Maps
+                </a>
+              )}
+              <button type="button" className="btn ghost" onClick={() => setShowNavigation(true)}>
+                <Icon name="pin" size={18} /> Karta i Dclean
               </button>
-            </p>
+            </div>
           )}
         </div>
         {children && <div className="actions">{children}</div>}
@@ -3248,7 +3443,7 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
 
 /* ============================ Profilformulär (delat) ============================ */
 
-function ProfileForm({ user, setUser, showToast }) {
+function ProfileForm({ user, setUser, showToast, section = 'all' }) {
   const [form, setForm] = useState({
     name: user.name || '', phone: user.phone || '', email: user.has_email ? user.email : '', address: user.address || '',
     city: user.city || '', postal_code: user.postal_code || '', area: user.area || '',
@@ -3264,6 +3459,9 @@ function ProfileForm({ user, setUser, showToast }) {
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
   const isWorker = user.role === 'worker';
+  const show = (...names) => section === 'all' || names.includes(section);
+  const sectionTitle = { profile: 'Profil', address: 'Adress', payment: 'Betalning',
+    security: 'Säkerhet / BankID', price: 'Pris & material' }[section] || 'Min profil';
 
   const save = async (e) => {
     e.preventDefault(); setBusy(true);
@@ -3307,28 +3505,32 @@ function ProfileForm({ user, setUser, showToast }) {
   };
 
   return (
-    <div className="card" id="profile-form" style={{ maxWidth: 640, scrollMarginTop: 90 }}>
-      <div className="worker-head">
+    <div className="card app-page-card" id="profile-form">
+      {show('profile') && (<div className="worker-head">
         <Avatar name={user.name} size="lg" photoUrl={user.photo_url} />
         <div>
-          <h3>Min profil</h3>
+          <h3>{sectionTitle}</h3>
           <p className="muted">{user.email}</p>
           <label className="btn soft small" style={{ marginTop: 8, cursor: 'pointer' }}>
              Byt profilbild
             <input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={uploadPhoto} style={{ display: 'none' }} />
           </label>
         </div>
-      </div>
+      </div>)}
       <form onSubmit={save}>
         <div className="form-grid">
+          {show('profile') && (<>
           <div><label>Namn</label><input value={form.name} onChange={set('name')} required /></div>
           <div><label>Mobilnummer <span className="opt">(krävs i profilen)</span></label><input value={form.phone} onChange={set('phone')} /></div>
           <div className="full"><label>E-post <span className="opt">(aktivering &amp; inloggning – ny adress kräver ny e-postkod)</span></label>
             <input type="email" value={form.email} onChange={set('email')} placeholder="namn@exempel.se" /></div>
+          </>)}
+          {show('address') && (<>
           <div className="full"><label>Adress <span className="opt">(obligatoriskt i steg 2)</span></label><input value={form.address} onChange={set('address')} /></div>
           <div><label>Postnummer</label><input value={form.postal_code} onChange={set('postal_code')} placeholder="211 45" /></div>
           <div><label>Stad</label><input value={form.city} onChange={set('city')} /></div>
-          {isWorker && (
+          </>)}
+          {isWorker && show('profile') && (
             <>
               <div className="full"><label>Rubrik på profilen <span className="opt">(visas under ditt namn)</span></label>
                 <input value={form.headline} onChange={set('headline')} maxLength={120}
@@ -3337,12 +3539,14 @@ function ProfileForm({ user, setUser, showToast }) {
               <div><label>Erfarenhet (år)</label><input type="number" min="0" max="60" value={form.experience_years} onChange={set('experience_years')} /></div>
               <div><label>Språk</label><input value={form.languages} onChange={set('languages')} placeholder="Svenska, Engelska" /></div>
               <div><label>Färdigheter</label><input value={form.skills} onChange={set('skills')} placeholder="Hemstäd, Fönsterputs" /></div>
-              <div><label>Mitt timpris (kr) <span className="opt">(220–650, obligatoriskt)</span></label><input type="number" min="0" value={form.hourly_rate} onChange={set('hourly_rate')} placeholder="Tomt = prisförslag" /></div>
             </>
           )}
+          {isWorker && show('price') && (
+            <div><label>Mitt timpris (kr) <span className="opt">(220–650, obligatoriskt)</span></label><input type="number" min="0" value={form.hourly_rate} onChange={set('hourly_rate')} placeholder="Tomt = prisförslag" /></div>
+          )}
         </div>
-        {isWorker && <><label>Om mig <span className="opt">(minst 30 tecken, obligatoriskt)</span></label><textarea rows="3" value={form.bio} onChange={set('bio')} /></>}
-        {isWorker && (
+        {isWorker && show('profile') && <><label>Om mig <span className="opt">(minst 30 tecken, obligatoriskt)</span></label><textarea rows="3" value={form.bio} onChange={set('bio')} /></>}
+        {isWorker && show('price') && (
           <div className="info-box" style={{ marginTop: 16 }}>
             <strong> Material &amp; utrustning</strong>
             <p className="muted" style={{ margin: '6px 0 0' }}>
@@ -3370,6 +3574,7 @@ function ProfileForm({ user, setUser, showToast }) {
               placeholder="T.ex. Tar med rengöringsmedel, trasor och mopp. Dammsugare använder jag gärna kundens." />
           </div>
         )}
+        {show('address') && (<>
         <div className="info-box" style={{ marginTop: 16 }}>
            <strong>{isWorker ? 'Ditt arbetsområde på kartan' : 'Din position'}</strong>{' '}
           <SavedPlace location={user.saved_location} city={user.city} postalCode={user.postal_code} />
@@ -3395,9 +3600,13 @@ function ProfileForm({ user, setUser, showToast }) {
         <div style={{ marginTop: 16 }}>
           <LiveLocationCard user={user} setUser={setUser} showToast={showToast} />
         </div>
+        </>)}
+        {show('security') && (<>
         <h3 style={{ marginTop: 26 }}> Mobil &amp; identitet</h3>
         <SmsVerify user={user} setUser={setUser} showToast={showToast} />
         <BankIdVerify user={user} setUser={setUser} showToast={showToast} />
+        </>)}
+        {show('payment') && (<>
         <h3 style={{ marginTop: 26 }}> Bank &amp; Swish <span className="opt">({isWorker ? 'bankkonto eller Swish krävs för utbetalning' : 'Swish krävs för betalning'})</span></h3>
         <p className="muted">
           {isWorker ? 'Hit betalas din ersättning ut efter slutfört arbete.' : 'Används vid återbetalning.'}
@@ -3417,7 +3626,10 @@ function ProfileForm({ user, setUser, showToast }) {
         </div>
         {user.swish_masked && <p className="muted">Nuvarande Swish: <strong>{user.swish_masked}</strong></p>}
         <div className="warn-box">Utbetalningar körs i <strong>testläge</strong> tills Dclean kopplat riktigt bank-/betaltjänstavtal – inga riktiga överföringar görs ännu.</div>
-        <button className="btn" style={{ marginTop: 18 }} disabled={busy}>{busy ? 'Sparar…' : 'Spara profil'}</button>
+        </>)}
+        {section !== 'security' && (
+          <button className="btn block sticky-save" disabled={busy}>{busy ? 'Sparar…' : 'Spara'}</button>
+        )}
       </form>
     </div>
   );
@@ -3425,8 +3637,13 @@ function ProfileForm({ user, setUser, showToast }) {
 
 /* ============================ Kundpanel ============================ */
 
-function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWorker }) {
-  const [tab, setTab] = useState('book');
+function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWorker,
+  page = 'home', setPage, settings }) {
+  const tab = page;
+  const setTab = (next) => { setPage?.(next); window.scrollTo({ top: 0 }); };
+  const [selectedBookingId, setSelectedBookingId] = useState(null);
+  const [chatBookingId, setChatBookingId] = useState(null);
+  const [chatAutoCall, setChatAutoCall] = useState(false);
   const [services, setServices] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [config, setConfig] = useState({ stripeEnabled: false, commissionPct: 15 });
@@ -3672,27 +3889,91 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
     setWorkers(ws => ws.map(w => (w.id === id ? { ...w, is_favorite: now } : w)));
   };
 
-  const tabs = [
-    ['book', 'Boka'], ['mine', `Mina bokningar (${bookings.length})`],
-    ['recurring', `Återkommande (${recurring.filter(r => r.status === 'active').length})`],
-    ['favorites', `Favoriter (${favorites.length})`], ['addresses', 'Adresser'], ['profile', 'Profil'],
-  ];
+  const selectedBooking = bookings.find(b => b.id === selectedBookingId) || null;
+  const chatBooking = bookings.find(b => b.id === chatBookingId) || selectedBooking;
+  const openBooking = (b) => { setSelectedBookingId(b.id); setTab('detail'); };
+  const openChat = (b, autoCall = false) => {
+    setSelectedBookingId(b.id); setChatBookingId(b.id); setChatAutoCall(autoCall); setTab('chat');
+  };
+  const nextBooking = bookings.find(b => ['pending', 'accepted', 'in_progress'].includes(b.status));
+  const unreadChats = bookings.reduce((sum, b) => sum + (Number(b.chat_unread) || 0), 0);
+  const goCompletion = (missing = []) => setTab(
+    missing.includes('bankid') ? 'security'
+      : missing.includes('address') ? 'address'
+      : missing.some(x => ['payment', 'swish', 'bank'].includes(x)) ? 'payment' : 'profile');
+
 
   return (
-    <>
-      <h2 className="page-title">Hej {user.name.split(' ')[0]}! </h2>
-      <p className="muted">Boka städning, följ dina bokningar och hantera favoriter och adresser.</p>
-      {!user.account_activated && (
-        <div style={{ maxWidth: 760 }}>
-          <SmsVerify user={user} setUser={setUser} showToast={showToast} />
-        </div>
-      )}
-      <ProfileCompletion user={user} setUser={setUser} onGoProfile={() => setTab('profile')} />
-      <div className="tabs">
-        {tabs.map(([id, label]) => (
-          <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
-        ))}
-      </div>
+    <div className="app-page">
+      {tab === 'home' && (<>
+        <PageHeader title={`Hej ${user.name.split(' ')[0]}!`}
+          subtitle="Vad vill du göra idag?" />
+        {!user.account_activated && <SmsVerify user={user} setUser={setUser} showToast={showToast} />}
+        <ProfileCompletion user={user} setUser={setUser} onGoProfile={goCompletion} />
+        <button type="button" className="btn block big-cta" onClick={() => setTab('book')}>
+          <Icon name="plus" size={21} /> Boka städning
+        </button>
+        {nextBooking && (<>
+          <h3 className="page-section-title">Nästa bokning</h3>
+          <BookingSummaryCard b={nextBooking} user={user} onOpen={openBooking} />
+        </>)}
+        <MenuList items={[
+          { key: 'bookings', icon: 'calendar', label: 'Mina bokningar', hint: `${bookings.length} bokningar`, onClick: () => setTab('mine') },
+          { key: 'messages', icon: 'message', label: 'Meddelanden', hint: 'Skriv eller ring i appen', badge: unreadChats, onClick: () => setTab('messages') },
+          { key: 'favorites', icon: 'heart', label: 'Favoriter', hint: `${favorites.length} sparade städare`, onClick: () => setTab('favorites') },
+          { key: 'recurring', icon: 'refresh', label: 'Återkommande', hint: 'Pausa, hoppa över eller avsluta', onClick: () => setTab('recurring') },
+          { key: 'account', icon: 'user', label: 'Konto', hint: 'Profil, adress, betalning och säkerhet', onClick: () => setTab('account') },
+        ]} />
+      </>)}
+
+      {tab === 'account' && (<>
+        <PageHeader title="Konto" subtitle={user.name} onBack={() => setTab('home')} />
+        {!user.account_activated && <SmsVerify user={user} setUser={setUser} showToast={showToast} />}
+        <ProfileCompletion user={user} setUser={setUser} onGoProfile={goCompletion} />
+        <MenuList items={[
+          { key: 'profile', icon: 'user', label: 'Profil', hint: 'Namn, mobil och e-post', onClick: () => setTab('profile') },
+          { key: 'address', icon: 'pin', label: 'Adress', hint: 'Hemadress och sparad plats', onClick: () => setTab('address') },
+          { key: 'addresses', icon: 'home', label: 'Sparade adresser', hint: `${addresses.length} adresser`, onClick: () => setTab('addresses') },
+          { key: 'payment', icon: 'wallet', label: 'Betalning', hint: 'Bank och Swish', onClick: () => setTab('payment') },
+          { key: 'security', icon: 'shield', label: 'Säkerhet / BankID', hint: 'Mobil, e-post och identitet', onClick: () => setTab('security') },
+          { key: 'favorites', icon: 'heart', label: 'Favoriter', onClick: () => setTab('favorites') },
+          { key: 'recurring', icon: 'refresh', label: 'Återkommande bokningar', onClick: () => setTab('recurring') },
+          { key: 'settings', icon: 'settings', label: 'Inställningar', hint: 'Språk, textstorlek och hjälp', onClick: () => setTab('settings') },
+        ]} />
+      </>)}
+
+      {tab === 'messages' && (<>
+        <PageHeader title="Meddelanden" subtitle="Skriv eller ring direkt i appen." onBack={() => setTab('home')} />
+        <ConversationList bookings={bookings} user={user} onOpenChat={(b) => openChat(b)} />
+      </>)}
+
+      {tab === 'chat' && (<>
+        <PageHeader title={chatBooking?.worker_name || 'Meddelanden'}
+          subtitle={chatBooking ? `${chatBooking.service_name || 'Städning'} · ${fmtDate(chatBooking.date)} kl ${chatBooking.time}` : ''}
+          onBack={() => setTab(selectedBookingId ? 'detail' : 'messages')} />
+        {chatBooking
+          ? <BookingChat b={chatBooking} user={user} showToast={showToast} fullScreen autoCall={chatAutoCall} />
+          : <Empty icon="message" title="Välj en konversation" text="Öppna Meddelanden och välj en bokning." />}
+      </>)}
+
+      {['profile', 'address', 'payment', 'security'].includes(tab) && (<>
+        <PageHeader title={{ profile: 'Profil', address: 'Adress', payment: 'Betalning', security: 'Säkerhet / BankID' }[tab]}
+          onBack={() => setTab('account')} />
+        <ProfileForm user={user} setUser={setUser} showToast={showToast} section={tab} />
+      </>)}
+
+      {tab === 'settings' && (<>
+        <PageHeader title="Inställningar" onBack={() => setTab('account')} />
+        {settings && <SettingsPage {...settings} />}
+      </>)}
+
+      {tab === 'book' && <PageHeader title="Boka städning" subtitle="Välj städare själv eller snabboka." onBack={() => setTab('home')} />}
+      {tab === 'mine' && <PageHeader title="Mina bokningar" subtitle="Tryck på en bokning för detaljer, meddelanden och samtal." onBack={() => setTab('home')}
+        action={<button type="button" className="btn small" onClick={() => setTab('book')}><Icon name="plus" size={17} /> Ny</button>} />}
+      {tab === 'detail' && <PageHeader title="Bokning" subtitle={selectedBooking ? `${fmtDate(selectedBooking.date)} kl ${selectedBooking.time}` : ''} onBack={() => setTab('mine')} />}
+      {tab === 'recurring' && <PageHeader title="Återkommande" onBack={() => setTab('account')} />}
+      {tab === 'favorites' && <PageHeader title="Favoriter" onBack={() => setTab('account')} />}
+      {tab === 'addresses' && <PageHeader title="Sparade adresser" onBack={() => setTab('account')} />}
 
       {tab === 'book' && (
         <form onSubmit={book}>
@@ -4015,8 +4296,15 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
       )}
 
       {tab === 'mine' && (bookings.length === 0
-        ? <Empty icon="calendar" title="Inga bokningar ännu" text="Din första städning är bara några klick bort." />
-        : bookings.map(b => (
+        ? <><Empty icon="calendar" title="Inga bokningar ännu" text="Din första städning är bara några klick bort." />
+            <button type="button" className="btn block big-cta" onClick={() => setTab('book')}>Boka städning</button></>
+        : <div className="booking-list">{bookings.map(b => (
+            <BookingSummaryCard key={b.id} b={b} user={user} onOpen={openBooking} />
+          ))}</div>)}
+
+      {tab === 'detail' && (!selectedBooking
+        ? <Empty icon="calendar" title="Bokningen hittades inte" text="Gå tillbaka till Mina bokningar." />
+        : [selectedBooking].map(b => (
           <div key={b.id}>
             <BookingCard b={b} showCustomer={false} user={user} reload={loadBookings} showToast={showToast}>
               {['pending', 'accepted'].includes(b.status) &&
@@ -4034,7 +4322,9 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
               {['completed', 'reviewed'].includes(b.status) && b.status !== 'reviewed' &&
                 <button className="btn small" onClick={() => setReviewFor(b.id)}> Betygsätt städaren</button>}
             </BookingCard>
-            <LiveTracker b={b} user={user} reload={loadBookings} showToast={showToast} />
+            <BookingActionBar b={b} user={user} onChat={(x) => openChat(x)} onCall={(x) => openChat(x, true)} />
+            <LiveTracker b={b} user={user} reload={loadBookings} showToast={showToast}
+              onOpenChat={(x) => openChat(x)} onCall={(x) => openChat(x, true)} />
             {b.worker_id && <BookingPhotos b={b} user={user} showToast={showToast} reload={loadBookings} />}
             {b.status === 'accepted' && b.worker_id && !b.identity_verified_at &&
               entryOf(b).mode === 'home' &&
@@ -4074,7 +4364,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           </div>
         )))}
 
-      {complaintFor && (
+      {tab === 'detail' && complaintFor && (
         <div className="card list-card">
           <h3> Reklamera städningen (bokning #{complaintFor})</h3>
           <p className="muted">Beskriv vad som inte blev bra. Utbetalningen till städaren fryses tills admin granskat och beslutat: omstädning, prisavdrag eller full utbetalning.</p>
@@ -4158,8 +4448,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
         ))}
 
       {tab === 'addresses' && <AddressBook addresses={addresses} reload={loadAddresses} showToast={showToast} />}
-      {tab === 'profile' && <ProfileForm user={user} setUser={setUser} showToast={showToast} />}
-    </>
+    </div>
   );
 }
 
@@ -4289,8 +4578,12 @@ function DocumentUpload({ docs, reload, showToast }) {
   );
 }
 
-function WorkerPanel({ user, setUser, showToast }) {
-  const [tab, setTab] = useState('available');
+function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, settings }) {
+  const tab = page;
+  const setTab = (next) => { setPage?.(next); window.scrollTo({ top: 0 }); };
+  const [selectedBookingId, setSelectedBookingId] = useState(null);
+  const [chatBookingId, setChatBookingId] = useState(null);
+  const [chatAutoCall, setChatAutoCall] = useState(false);
   const [available, setAvailableJobs] = useState([]);
   const [mine, setMine] = useState([]);
   const [income, setIncome] = useState(null);
@@ -4320,36 +4613,109 @@ function WorkerPanel({ user, setUser, showToast }) {
     catch (err) { showToast( err.message); load(); }
   };
 
-  /* ---- Pending / nekad: status, vad som saknas, dokument + profil ---- */
+  const allBookings = [...mine, ...available.filter(b => !mine.some(x => x.id === b.id))];
+  const selectedBooking = allBookings.find(b => b.id === selectedBookingId) || null;
+  const chatBooking = allBookings.find(b => b.id === chatBookingId) || selectedBooking;
+  const openBooking = (b) => { setSelectedBookingId(b.id); setTab('detail'); };
+  const openChat = (b, autoCall = false) => {
+    setSelectedBookingId(b.id); setChatBookingId(b.id); setChatAutoCall(autoCall); setTab('chat');
+  };
+  const unreadChats = mine.reduce((sum, b) => sum + (Number(b.chat_unread) || 0), 0);
+  const goCompletion = (missing = []) => setTab(
+    missing.includes('bankid') ? 'security'
+      : missing.includes('address') ? 'address'
+      : missing.some(x => ['payment', 'swish', 'bank'].includes(x)) ? 'payment'
+      : missing.some(x => ['price', 'supplies'].includes(x)) ? 'price'
+      : missing.some(x => ['cv', 'document', 'documents'].includes(x)) ? 'docs' : 'profile');
+  const accountMenu = (
+    <MenuList items={[
+      { key: 'profile', icon: 'user', label: 'Profil', hint: 'Bild, rubrik, erfarenhet och färdigheter', onClick: () => setTab('profile') },
+      { key: 'price', icon: 'wallet', label: 'Pris & material', hint: 'Timpris och materialval', onClick: () => setTab('price') },
+      { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
+      ...(user.status === 'approved' ? [
+        { key: 'income', icon: 'wallet', label: 'Saldo & utbetalningar', onClick: () => setTab('income') },
+        { key: 'reviews', icon: 'star', label: 'Recensioner', onClick: () => setTab('reviews') },
+      ] : []),
+      { key: 'idcard', icon: 'id', label: 'Mitt ID-kort', hint: 'Visa för kunden vid dörren', onClick: () => setTab('idcard') },
+      { key: 'docs', icon: 'file', label: 'Dokument & galleri', hint: 'CV, ID och jobbbilder', onClick: () => setTab('docs') },
+      { key: 'address', icon: 'pin', label: 'Adress & live-plats', onClick: () => setTab('address') },
+      { key: 'payment', icon: 'wallet', label: 'Betalning', hint: 'Bank och Swish för utbetalning', onClick: () => setTab('payment') },
+      { key: 'security', icon: 'shield', label: 'Säkerhet / BankID', onClick: () => setTab('security') },
+      { key: 'settings', icon: 'settings', label: 'Inställningar', hint: 'Språk, textstorlek och hjälp', onClick: () => setTab('settings') },
+    ]} />
+  );
+  const accountPages = (<>
+    {tab === 'account' && (<>
+      <PageHeader title="Konto" subtitle={user.name} onBack={() => setTab('home')} />
+      {accountMenu}
+    </>)}
+    {['profile', 'address', 'payment', 'security'].includes(tab) && (<>
+      <PageHeader title={{ profile: 'Profil', address: 'Adress & live-plats', payment: 'Betalning', security: 'Säkerhet / BankID' }[tab]}
+        onBack={() => setTab('account')} />
+      <ProfileForm user={user} setUser={setUser} showToast={showToast} section={tab} />
+    </>)}
+    {tab === 'price' && (<>
+      <PageHeader title="Pris & material" onBack={() => setTab('account')} />
+      <PriceSettings user={user} setUser={setUser} showToast={showToast} />
+      <div style={{ marginTop: 16 }}>
+        <ProfileForm user={user} setUser={setUser} showToast={showToast} section="price" />
+      </div>
+    </>)}
+    {tab === 'settings' && (<>
+      <PageHeader title="Inställningar" onBack={() => setTab('account')} />
+      {settings && <SettingsPage {...settings} />}
+    </>)}
+    {tab === 'docs' && (<>
+      <PageHeader title="Dokument & galleri" onBack={() => setTab('account')} />
+      <DocumentUpload docs={docs} reload={loadDocs} showToast={showToast} />
+      <GalleryManager showToast={showToast} />
+    </>)}
+    {tab === 'idcard' && (<>
+      <PageHeader title="Mitt ID-kort" onBack={() => setTab('account')} />
+      <WorkerIdCard user={user} showToast={showToast} />
+    </>)}
+  </>);
+
+  /* ---- Pending / nekad: egna sidor, ingen lång scroll ---- */
   if (user.status !== 'approved') {
     return (
-      <>
-        <h2 className="page-title">Hej {user.name.split(' ')[0]}! </h2>
-        <div className="card" style={{ marginTop: 16, maxWidth: 760 }}>
-          <h3>{user.status === 'pending' ? ' Din ansökan granskas av admin' : 'Din ansökan nekades'}</h3>
-          <p className="muted" style={{ marginTop: 8 }}>
-            {user.status === 'pending'
-              ? 'Komplettera profilen (steg 2) och ladda upp dokument under tiden. Du syns i katalogen och kan ta uppdrag först när profilen är 100 % komplett och admin godkänt ansökan.'
-              : 'Kontakta admin om du tror att detta är ett misstag. Du kan fortfarande komplettera profilen och ladda upp dokument nedan.'}
-          </p>
-        </div>
-        <ProfileCompletion user={user} setUser={setUser} />
-        <div style={{ marginTop: 18, maxWidth: 760 }}><WorkerIdCard user={user} showToast={showToast} /></div>
-        <ApplicationStatus user={user} setUser={setUser} showToast={showToast} />
-        {!user.account_activated && (
-          <div style={{ maxWidth: 760 }}>
-            <SmsVerify user={user} setUser={setUser} showToast={showToast} />
+      <div className="app-page">
+        {tab === 'home' && (<>
+          <PageHeader title={`Hej ${user.name.split(' ')[0]}!`} subtitle="Din ansökan" />
+          <div className="card app-page-card">
+            <h3>{user.status === 'pending' ? 'Din ansökan granskas av admin' : 'Din ansökan nekades'}</h3>
+            <p className="muted" style={{ marginTop: 8 }}>
+              {user.status === 'pending'
+                ? 'Komplettera profilen och ladda upp dokument under tiden. Du kan ta uppdrag först när profilen är 100 % komplett och admin godkänt ansökan.'
+                : 'Kontakta admin om du tror att detta är ett misstag. Du kan fortfarande komplettera profilen och ladda upp dokument.'}
+            </p>
           </div>
-        )}
-        <div style={{ marginTop: 18, maxWidth: 900 }}>
+          {!user.account_activated && <SmsVerify user={user} setUser={setUser} showToast={showToast} />}
+          <ProfileCompletion user={user} setUser={setUser} onGoProfile={goCompletion} />
+          <ApplicationStatus user={user} setUser={setUser} showToast={showToast} />
+          <MenuList items={[
+            { key: 'profile', icon: 'user', label: 'Komplettera profil', onClick: () => setTab('profile') },
+            { key: 'docs', icon: 'file', label: 'Dokument & galleri', onClick: () => setTab('docs') },
+            { key: 'calendar', icon: 'calendar', label: 'Kalender', onClick: () => setTab('calendar') },
+            { key: 'account', icon: 'settings', label: 'Konto', onClick: () => setTab('account') },
+          ]} />
+        </>)}
+        {tab === 'calendar' && (<>
+          <PageHeader title="Kalender" subtitle="Välj arbetsdagar och blockera dagar." onBack={() => setTab('home')} />
           <WorkerCalendarPanel user={user} showToast={showToast} />
-        </div>
-        <div style={{ marginTop: 18 }}>
-          <DocumentUpload docs={docs} reload={loadDocs} showToast={showToast} />
-          <GalleryManager showToast={showToast} />
-          <ProfileForm user={user} setUser={setUser} showToast={showToast} />
-        </div>
-      </>
+        </>)}
+        {tab === 'messages' && (<>
+          <PageHeader title="Meddelanden" onBack={() => setTab('home')} />
+          <Empty icon="message" title="Inga meddelanden ännu"
+            text="När du är godkänd och har accepterat ett uppdrag kan du skriva och ringa kunden här i appen." />
+        </>)}
+        {['mine', 'available', 'detail', 'chat'].includes(tab) && (<>
+          <PageHeader title="Uppdrag" onBack={() => setTab('home')} />
+          <Empty icon="briefcase" title="Väntar på godkännande"
+            text="Du kan se och acceptera uppdrag när admin har godkänt din ansökan och profilen är komplett." />
+        </>)}
+        {accountPages}
+      </div>
     );
   }
 
@@ -4360,99 +4726,118 @@ function WorkerPanel({ user, setUser, showToast }) {
   const incomeBookings = income?.bookings || [];
   const reviews = income?.reviews || [];
 
-  const tabs = [
-    ['available', `Lediga uppdrag (${available.length})`],
-    ['mine', `Mina uppdrag (${mine.length})`],
-    ['calendar', 'Kalender'],
-    ['income', 'Saldo & utbetalningar'],
-    ['price', 'Mitt pris'],
-    ['reviews', `Recensioner (${reviews.length})`],
-    ['idcard', 'Mitt ID-kort'],
-    ['docs', 'Dokument, galleri & profil'],
-  ];
 
+  const nextJob = mine.find(b => ['accepted', 'in_progress'].includes(b.status));
   return (
-    <>
-      <h2 className="page-title">Hej {user.name.split(' ')[0]}! </h2>
-      <p className="muted">
-        <RatingLine w={user} />
-        {workerRate(user) && <> · Ditt timpris: <strong>{kr(workerRate(user))}/tim</strong></>}
-        {placeText(user) && <> · {placeText(user)}</>}
-        {user.bankid_verified && <> · <span className="badge approved"> BankID-verifierad</span></>}
-        {user.account_activated
-          ? <> · <span className="badge approved">{user.email_verified ? 'E-post aktiverad' : 'SMS-verifierad'}</span>
-              {!user.phone_verified && <> <span className="badge pending"> SMS kan verifieras senare</span></>}</>
-          : <> · <span className="badge pending"> Ej aktiverad</span></>}
-      </p>
-      {!user.account_activated && (
-        <div style={{ maxWidth: 760 }}>
-          <SmsVerify user={user} setUser={setUser} showToast={showToast} />
-        </div>
-      )}
-      <ProfileCompletion user={user} setUser={setUser} onGoProfile={() => setTab('docs')} />
-
-      {income?.level && (
-        <div className={'level-card level-' + income.level.key}>
-          <div className="level-card-icon"><Icon name="award" size={30} /></div>
-          <div style={{ flex: 1, minWidth: 220 }}>
-            <strong>Din nivå: {income.level.name}</strong>
-            <p className="muted">
-              {income.level.completed_jobs} slutförda jobb · {income.level.rating_count} recensioner
-              {income.level.rating_avg ? ` · betyg ${Number(income.level.rating_avg).toFixed(1).replace('.', ',')} av 5` : ''}
-              {income.level.next_level
-                ? <> · Nästa nivå {cleanUiText(income.level.next_level.label || income.level.next_level.name)}: {income.level.next_level.text}</>
-                : ' · Högsta nivån – du visas först i katalogen!'}
-            </p>
-            <p className="muted small-text"><Icon name="award" size={13} /> Brons · <Icon name="award" size={13} /> Silver: 20+ jobb, betyg 4,5+, 10+ recensioner · <Icon name="award" size={13} /> Guld: 50+ jobb, betyg 4,7+, 25+ recensioner (visas först)</p>
-          </div>
-        </div>
-      )}
-
-      <div className="stats">
-        <div className="stat highlight"><div className="num">{kr(balanceAvailable)}</div><div className="muted">Tillgängligt saldo</div></div>
-        <div className="stat"><div className="num">{kr(balancePending)}</div><div className="muted">Väntande (hålls tills klart)</div></div>
-        <div className="stat"><div className="num">{kr(totalEarned)}</div><div className="muted">Totalt intjänat</div></div>
-        <div className="stat"><div className="num">{upcoming.length}</div><div className="muted">Kommande utbetalningar</div></div>
-      </div>
-
-      <div style={{ margin: '14px 0' }}>
+    <div className="app-page">
+      {tab === 'home' && (<>
+        <PageHeader title={`Hej ${user.name.split(' ')[0]}!`} subtitle="Dina uppdrag och din dag." />
+        <p className="muted worker-home-meta">
+          <RatingLine w={user} />
+          {workerRate(user) && <> · {kr(workerRate(user))}/tim</>}
+          {placeText(user) && <> · {placeText(user)}</>}
+          {user.bankid_verified && <> · <span className="badge approved">BankID-verifierad</span></>}
+        </p>
+        {!user.account_activated && <SmsVerify user={user} setUser={setUser} showToast={showToast} />}
+        <ProfileCompletion user={user} setUser={setUser} onGoProfile={goCompletion} />
+        <label className="switch availability-switch">
+          <input type="checkbox" checked={isAvailable} onChange={toggle} />
+          {isAvailable ? 'Tillgänglig för nya uppdrag' : 'Pausad – inga nya uppdrag'}
+        </label>
         <LiveLocationCard user={user} setUser={setUser} showToast={showToast} compact />
-      </div>
-      <label className="switch">
-        <input type="checkbox" checked={isAvailable} onChange={toggle} />
-        {isAvailable ? 'Tillgänglig för nya uppdrag' : 'Pausad – inga nya uppdrag'}
-      </label>
+        {nextJob && (<>
+          <h3 className="page-section-title">Nästa uppdrag</h3>
+          <BookingSummaryCard b={nextJob} user={user} onOpen={openBooking} />
+          <BookingActionBar b={nextJob} user={user} onChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
+        </>)}
+        <MenuList items={[
+          { key: 'available', icon: 'briefcase', label: 'Lediga uppdrag', hint: `${available.length} att acceptera`, onClick: () => setTab('available') },
+          { key: 'mine', icon: 'calendar', label: 'Mina uppdrag', hint: `${mine.length} uppdrag`, onClick: () => setTab('mine') },
+          { key: 'messages', icon: 'message', label: 'Meddelanden', hint: 'Skriv eller ring kunden i appen', badge: unreadChats, onClick: () => setTab('messages') },
+          { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
+          { key: 'income', icon: 'wallet', label: 'Saldo', hint: `${kr(balanceAvailable)} tillgängligt`, onClick: () => setTab('income') },
+          { key: 'account', icon: 'user', label: 'Konto', hint: 'Profil, pris, ID och inställningar', onClick: () => setTab('account') },
+        ]} />
+        {income?.level && (
+          <div className={'level-card level-' + income.level.key}>
+            <div className="level-card-icon"><Icon name="award" size={30} /></div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <strong>Din nivå: {income.level.name}</strong>
+              <p className="muted">{income.level.completed_jobs} slutförda jobb · {income.level.rating_count} recensioner
+                {income.level.next_level ? <> · Nästa: {cleanUiText(income.level.next_level.label || income.level.next_level.name)}</> : ' · Högsta nivån'}</p>
+            </div>
+          </div>
+        )}
+      </>)}
 
-      <div className="tabs">
-        {tabs.map(([id, label]) => (
-          <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
-        ))}
-      </div>
+      {accountPages}
+
+      {tab === 'messages' && (<>
+        <PageHeader title="Meddelanden" subtitle="Skriv eller ring kunden direkt i appen." onBack={() => setTab('home')} />
+        <ConversationList bookings={mine} user={user} onOpenChat={(b) => openChat(b)} />
+      </>)}
+
+      {tab === 'chat' && (<>
+        <PageHeader title={chatBooking?.customer_name || 'Meddelanden'}
+          subtitle={chatBooking ? `${chatBooking.service_name || 'Städning'} · ${fmtDate(chatBooking.date)} kl ${chatBooking.time}` : ''}
+          onBack={() => setTab(selectedBookingId ? 'detail' : 'messages')} />
+        {chatBooking
+          ? <BookingChat b={chatBooking} user={user} showToast={showToast} fullScreen autoCall={chatAutoCall} />
+          : <Empty icon="message" title="Välj en konversation" text="Öppna Meddelanden och välj ett uppdrag." />}
+      </>)}
+
+      {tab === 'available' && <PageHeader title="Lediga uppdrag" subtitle="Tryck på ett uppdrag för detaljer. Exakt adress visas först när du accepterat." onBack={() => setTab('home')} />}
+      {tab === 'mine' && <PageHeader title="Mina uppdrag" subtitle="Tryck på ett uppdrag för adress, meddelanden och samtal." onBack={() => setTab('home')}
+        action={<button type="button" className="btn small" onClick={() => setTab('available')}>Lediga ({available.length})</button>} />}
+      {tab === 'detail' && <PageHeader title="Uppdrag" subtitle={selectedBooking ? `${fmtDate(selectedBooking.date)} kl ${selectedBooking.time}` : ''} onBack={() => setTab(selectedBooking?.worker_id === user.id ? 'mine' : 'available')} />}
+      {tab === 'calendar' && <PageHeader title="Kalender" subtitle="Välj arbetsdagar och blockera dagar." onBack={() => setTab('home')} />}
+      {tab === 'income' && <PageHeader title="Saldo & utbetalningar" onBack={() => setTab('account')} />}
+      {tab === 'reviews' && <PageHeader title="Recensioner" onBack={() => setTab('account')} />}
 
       {tab === 'calendar' && <WorkerCalendarPanel user={{ ...user, available: isAvailable }} showToast={showToast} />}
 
       {tab === 'available' && (available.length === 0
         ? <Empty icon="briefcase" title="Inga lediga uppdrag just nu" text="Nya uppdrag dyker upp här direkt och du får en notifikation. Se till att du är markerad som tillgänglig!" />
-        : available.map(b => (
-          <BookingCard key={b.id} b={b} user={user} reload={load} showToast={showToast}>
-            <button className="btn" onClick={() => act(b.id, 'accept', 'Uppdraget är ditt!')}>
-              Acceptera – du får {kr(b.worker_amount)}
-            </button>
-          </BookingCard>
-        )))}
+        : <div className="booking-list">{available.map(b => (
+            <BookingSummaryCard key={b.id} b={b} user={user} onOpen={openBooking} actionLabel="Visa" />
+          ))}</div>)}
 
       {tab === 'mine' && (mine.length === 0
-        ? <Empty icon="calendar" title="Inga uppdrag ännu" text="Acceptera ett ledigt uppdrag eller vänta på att en kund väljer dig." />
-        : mine.map(b => (
-          <div key={b.id}>
-            <BookingCard b={b} user={user} reload={load} showToast={showToast} />
-            <LiveTracker b={b} user={user} reload={load} showToast={showToast} />
-            <BookingPhotos b={b} user={user} showToast={showToast} reload={load} />
+        ? <><Empty icon="calendar" title="Inga uppdrag ännu" text="Acceptera ett ledigt uppdrag eller vänta på att en kund väljer dig." />
+            <button type="button" className="btn block big-cta" onClick={() => setTab('available')}>Se lediga uppdrag</button></>
+        : <div className="booking-list">{mine.map(b => (
+            <BookingSummaryCard key={b.id} b={b} user={user} onOpen={openBooking} />
+          ))}</div>)}
+
+      {tab === 'detail' && (!selectedBooking
+        ? <Empty icon="briefcase" title="Uppdraget hittades inte" text="Gå tillbaka till Uppdrag." />
+        : (
+          <div>
+            <BookingCard b={selectedBooking} user={user} reload={load} showToast={showToast}>
+              {selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id && (
+                <button className="btn" onClick={() => act(selectedBooking.id, 'accept', 'Uppdraget är ditt!')}>
+                  Acceptera – du får {kr(selectedBooking.worker_amount)}
+                </button>
+              )}
+            </BookingCard>
+            <BookingActionBar b={selectedBooking} user={user}
+              onChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
+            {selectedBooking.worker_id === user.id && (<>
+              <LiveTracker b={selectedBooking} user={user} reload={load} showToast={showToast}
+                onOpenChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
+              <BookingPhotos b={selectedBooking} user={user} showToast={showToast} reload={load} />
+            </>)}
           </div>
-        )))}
+        ))}
 
       {tab === 'income' && (
         <>
+          <div className="stats">
+            <div className="stat highlight"><div className="num">{kr(balanceAvailable)}</div><div className="muted">Tillgängligt saldo</div></div>
+            <div className="stat"><div className="num">{kr(balancePending)}</div><div className="muted">Väntande</div></div>
+            <div className="stat"><div className="num">{kr(totalEarned)}</div><div className="muted">Totalt intjänat</div></div>
+            <div className="stat"><div className="num">{upcoming.length}</div><div className="muted">Kommande utbetalningar</div></div>
+          </div>
           <div className="info-box">
              <strong>Så funkar utbetalning:</strong> kundens betalning hålls av plattformen under uppdraget.
             När du markerat arbetet klart har kunden 48 timmar att bekräfta nöjdhet eller reklamera.
@@ -4464,7 +4849,7 @@ function WorkerPanel({ user, setUser, showToast }) {
             {income?.bank_masked && <> Utbetalningskonto: <strong>{income.bank_masked}</strong>.</>}
             {income?.swish_masked && <> Swish: <strong>{income.swish_masked}</strong>.</>}
             {!income?.bank_masked && !income?.swish_masked
-              && <> Du har varken bankkonto eller Swish sparat – lägg till under Dokument &amp; profil.</>}
+              && <> Du har varken bankkonto eller Swish sparat – lägg till under Konto → Betalning.</>}
             {' '}(Testläge – inga riktiga överföringar ännu.)
           </div>
           <h3 style={{ fontSize: 20, marginTop: 8 }}>Kommande utbetalningar</h3>
@@ -4500,8 +4885,6 @@ function WorkerPanel({ user, setUser, showToast }) {
         </>
       )}
 
-      {tab === 'idcard' && <WorkerIdCard user={user} showToast={showToast} />}
-      {tab === 'price' && <PriceSettings user={user} setUser={setUser} showToast={showToast} />}
 
       {tab === 'reviews' && (reviews.length === 0
         ? <Empty icon="star" title="Inga recensioner ännu" text="Efter ditt första slutförda uppdrag kan kunden betygsätta dig." />
@@ -4517,14 +4900,7 @@ function WorkerPanel({ user, setUser, showToast }) {
           </div>
         )))}
 
-      {tab === 'docs' && (
-        <>
-          <DocumentUpload docs={docs} reload={loadDocs} showToast={showToast} />
-          <GalleryManager showToast={showToast} />
-          <ProfileForm user={user} setUser={setUser} showToast={showToast} />
-        </>
-      )}
-    </>
+    </div>
   );
 }
 

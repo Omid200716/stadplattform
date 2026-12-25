@@ -53,7 +53,7 @@ function ChatImage({ url }) {
     : <span className="muted small-text"> Bild…</span>;
 }
 
-export default function BookingChat({ b, user, showToast }) {
+export default function BookingChat({ b, user, showToast, fullScreen = false, autoCall = false }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [text, setText] = useState('');
@@ -63,6 +63,7 @@ export default function BookingChat({ b, user, showToast }) {
   const [muted, setMuted] = useState(false);
   const [connState, setConnState] = useState(''); // ''|connecting|connected|failed
   const fileRef = useRef(null);
+  const autoCallDoneRef = useRef(false);
   const scrollRef = useRef(null);
   const socketRef = useRef(null);
   const pcRef = useRef(null);
@@ -214,12 +215,13 @@ export default function BookingChat({ b, user, showToast }) {
     return () => clearInterval(t);
   }, [call?.id, call?.status]); // eslint-disable-line
 
-  const send = async () => {
-    if (!text.trim() && !image) return;
+  const send = async (overrideText = '') => {
+    const message = String(overrideText || text).trim();
+    if (!message && !image) return;
     setBusy(true);
     try {
       const fd = new FormData();
-      if (text.trim()) fd.append('message', text.trim());
+      if (message) fd.append('message', message);
       if (image) fd.append('image', image);
       await apiUpload(`/api/bookings/${b.id}/chat`, fd);
       setText(''); setImage(null);
@@ -271,6 +273,12 @@ export default function BookingChat({ b, user, showToast }) {
     setBusy(false);
   };
 
+  useEffect(() => {
+    if (!autoCall || autoCallDoneRef.current || !data || isAdmin || !chat.open || call) return;
+    autoCallDoneRef.current = true;
+    startCall();
+  }, [autoCall, data, chat.open, call?.id]); // eslint-disable-line
+
   // Svara: skapa peer, besvara buffrad offer om den kommit, markera svarat.
   const answerCall = async () => {
     if (!call) return;
@@ -321,7 +329,7 @@ export default function BookingChat({ b, user, showToast }) {
   if (error && !data) {
     // Admin utan tvist / bokning utan motpart: visa bara förklaringen.
     return (
-      <div className="booking-chat">
+      <div className={"booking-chat" + (fullScreen ? " chat-fullscreen" : "")}>
         <strong><Icon name="message" size={17} /> Chatt med {otherName}</strong>
         <p className="muted small-text">{error}</p>
       </div>
@@ -334,15 +342,15 @@ export default function BookingChat({ b, user, showToast }) {
   const callSeconds = answeredAt ? (nowTick - answeredAt) / 1000 : 0;
 
   return (
-    <div className="booking-chat">
+    <div className={"booking-chat" + (fullScreen ? " chat-fullscreen" : "")}>
       <div className="chat-head">
         <strong><Icon name="message" size={17} /> Chatt med {otherName}
           {data?.other?.worker_code ? ` (${data.other.worker_code})` : ''}
           {b.chat_unread > 0 && <span className="badge disputed"> {b.chat_unread} olästa</span>}
         </strong>
         {!isAdmin && chat.open && !call && (
-          <button className="btn small" disabled={busy} onClick={startCall}>
-            <Icon name="phone" size={16} /> Ring {otherName.split(' ')[0]} i appen
+          <button className="btn chat-call-btn" disabled={busy} onClick={startCall}>
+            <Icon name="phone" size={20} /> Ring i appen
           </button>
         )}
       </div>
@@ -415,16 +423,26 @@ export default function BookingChat({ b, user, showToast }) {
       </div>
 
       {!isAdmin && chat.open && (
+        <div className="quick-messages" aria-label="Snabbmeddelanden">
+          {(user?.role === 'worker'
+            ? ['Hej! Jag är på väg.', 'Jag är framme nu.', 'Jag blir lite sen.', 'Tack!']
+            : ['Hej!', 'Välkommen!', 'Jag är hemma.', 'Tack så mycket!']
+          ).map(q => (
+            <button key={q} type="button" disabled={busy} onClick={() => send(q)}>{q}</button>
+          ))}
+        </div>
+      )}
+      {!isAdmin && chat.open && (
         <div className="chat-compose">
           <input value={text} onChange={e => setText(e.target.value)} maxLength={1000}
-            placeholder="Skriv meddelande… (inga telefonnummer/e-post/länkar)"
+            placeholder="Skriv meddelande…" aria-label="Skriv meddelande"
             onKeyDown={e => { if (e.key === 'Enter') send(); }} />
-          <label className="btn ghost small chat-attach">
+          <label className="btn ghost chat-attach" aria-label="Skicka bild">
             <Icon name="camera" size={18} />{image ? <Icon name="check" size={14} /> : null}
             <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" hidden
               onChange={e => setImage(e.target.files?.[0] || null)} />
           </label>
-          <button className="btn small" disabled={busy || (!text.trim() && !image)} onClick={send}>
+          <button className="btn chat-send" disabled={busy || (!text.trim() && !image)} onClick={() => send()}>
             Skicka
           </button>
           {image && <span className="muted small-text"> {image.name}</span>}
