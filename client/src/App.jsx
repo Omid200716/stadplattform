@@ -5322,7 +5322,7 @@ function ComplaintCard({ c, onDecide }) {
       {c.admin_note && <p className="muted" style={{ marginTop: 8 }}>Adminanteckning: {c.admin_note}</p>}
       {c.status === 'open' && (
         <>
-          <label style={{ marginTop: 16 }}>Återbetalning till kunden (%)</label>
+          <label style={{ marginTop: 16 }}>Återbetalning till kunden (% av arbetarens del)</label>
           <div className="refund-presets" role="group" aria-label="Återbetalning i procent">
             {[10, 25, 50, 75, 100].map(pct => (
               <button key={pct} type="button" aria-pressed={pctNumber === pct}
@@ -5349,11 +5349,14 @@ function ComplaintCard({ c, onDecide }) {
             {previewReady && (
               <div className="price-box refund-split">
                 <div className="price-row"><span>Bokningens pris</span><span>{krExact(pvTotal)}</span></div>
+                {pv.worker_share_amount !== undefined && (
+                  <div className="price-row"><span>Arbetarens del (procenten räknas på denna)</span><span>{krExact(pv.worker_share_amount)}</span></div>
+                )}
                 <div className="price-row"><span>Tillbaka till kunden ({pctNumber} %)</span>
                   <strong>{pvRefund !== undefined ? krExact(pvRefund) : '–'}</strong></div>
                 <div className="price-row"><span>Till städaren</span>
                   <strong>{pvWorker !== undefined ? krExact(pvWorker) : '–'}</strong></div>
-                <div className="price-row"><span>Serviceavgift till Dclean</span>
+                <div className="price-row"><span>Serviceavgift till Dclean (behålls alltid helt)</span>
                   <span>{pvCommission !== undefined ? krExact(pvCommission) : '–'}</span></div>
                 {pv.remaining_amount !== undefined && (
                   <div className="price-row"><span>Kvar efter återbetalning</span><span>{krExact(pv.remaining_amount)}</span></div>
