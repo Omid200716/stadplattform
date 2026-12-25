@@ -1030,9 +1030,8 @@ function processRecurringAndReminders(now = new Date()) {
           (plan.legs?.[0]?.leave_by_time ? `, åk senast ${plan.legs[0].leave_by_time}` : '') + '.' : '';
         const body = `${b.service_name} ${b.date} kl ${b.time} (${b.hours} tim) hos ${b.customer_name}, ${addressText}.` +
           travelText +
-          ` Du får ${bd.worker_total_gross} kr före skatt (kunden betalar ${bd.customer_paid} kr, ` +
-          `serviceavgift -${bd.service_fee} kr, beräknad skatt -${bd.estimated_tax} kr, ` +
-          `beräknat kvar ${bd.estimated_net} kr). Material: ${sup.label}` +
+          ` Du får ${bd.estimated_net} kr efter skatt (kunden betalar ${bd.customer_paid} kr, ` +
+          `serviceavgift -${bd.service_fee} kr, skatt (32 %) -${bd.estimated_tax} kr). Material: ${sup.label}` +
           `${sup.fee ? ` (materialtillägg ${sup.fee} kr ingår oavkortat)` : ''}. ` +
           `Kundens checklista ${sup.checklist_done_count}/${sup.checklist_total}. ` +
           'Använd "Öppna i Google Maps" eller "Karta i Dclean" i uppdraget.';
@@ -1729,12 +1728,12 @@ async function queueOfferEmail(worker, booking, serviceName, distanceKmValue, ex
     `Datum och tid: ${booking.date} kl ${booking.time}, ${booking.hours} tim`,
     distanceKmValue !== null && distanceKmValue !== undefined
       ? `Avstånd: ca ${String(distanceKmValue).replace('.', ',')} km` : null,
-    `Du får före skatt: ${booking.worker_amount} kr efter slutfört arbete`,
+    `Du får efter skatt: ${offerPayBreakdown(booking).estimated_net} kr efter slutfört arbete`,
     (() => { const bd = offerPayBreakdown(booking); return [
       `Kunden betalar: ${bd.customer_paid} kr`,
       `Dclean serviceavgift: -${bd.service_fee} kr`,
-      `Beräknad skatt (${bd.estimated_tax_pct} %, endast uppskattning, dras inte av Dclean): -${bd.estimated_tax} kr`,
-      `Beräknat kvar efter skatt: ${bd.estimated_net} kr`,
+      `Skatt (${bd.estimated_tax_pct} %): -${bd.estimated_tax} kr`,
+      `Du får efter skatt: ${bd.estimated_net} kr`,
     ].join('\n'); })(),
     `Material: ${SUPPLIES_CHOICES[normalizeSuppliesChoice(booking.supplies_choice)]}`,
     ...(travelPlan?.legs || []).map(l =>
@@ -4099,10 +4098,11 @@ function incomeGoalPayload(worker, monthParam = '') {
   const rows = db.prepare(`SELECT status, worker_amount FROM bookings
     WHERE worker_id=? AND substr(date,1,7)=?
       AND status IN ('accepted','in_progress','completed','reviewed')`).all(worker.id, month);
+  const net = (r) => Math.round((Number(r.worker_amount) || 0) * 0.68); // efter 32 % skatt
   const done = rows.filter(r => ['completed', 'reviewed'].includes(r.status))
-    .reduce((s2, r) => s2 + (Number(r.worker_amount) || 0), 0);
+    .reduce((s2, r) => s2 + net(r), 0);
   const booked = rows.filter(r => ['accepted', 'in_progress'].includes(r.status))
-    .reduce((s2, r) => s2 + (Number(r.worker_amount) || 0), 0);
+    .reduce((s2, r) => s2 + net(r), 0);
   const goal = Number(worker.monthly_income_goal) || 0;
   const total = done + booked;
   const avg = rows.length ? Math.round(total / rows.length) : 0;
@@ -5929,7 +5929,7 @@ app.get('/api/worker/payslips', auth, requireRole('worker'), (req, res) => {
   const summary = workerPayrollSummary(req.user.id, workerTaxPct(req));
   res.json({ payslips: summary.payslips, next_payday: summary.next_payday,
     current_period: summary.current_period, cutoff_day: PAYROLL_CUTOFF_DAY,
-    tax_is_estimate: true, tax_deducted: false });
+    tax_is_estimate: false, tax_deducted: true });
 });
 app.get('/api/worker/payslips/:period', auth, requireRole('worker'), (req, res) => {
   if (!isPayrollPeriod(req.params.period))
@@ -5938,7 +5938,7 @@ app.get('/api/worker/payslips/:period', auth, requireRole('worker'), (req, res) 
   const slip = syncPayslip(req.user, req.params.period, workerTaxPct(req));
   res.json({ payslip: slip, worker: { id: req.user.id, name: req.user.name,
     worker_code: req.user.worker_code || '' },
-    tax_is_estimate: true, tax_deducted: false });
+    tax_is_estimate: false, tax_deducted: true });
 });
 // Lönekalender: brytdatum/lönedag för ett datum eller en period.
 app.get('/api/payroll/calendar', auth, (req, res) => {
@@ -6147,7 +6147,7 @@ app.get('/api/me/live-location/reminder', auth, requireRole('worker'), (req, res
 
 function workerTaxPct(req) {
   const q = req?.query?.tax_pct;
-  return estimatedTaxPct(q !== undefined ? q : (process.env.WORKER_ESTIMATED_TAX_PCT ?? 30));
+  return estimatedTaxPct(q !== undefined ? q : (32));
 }
 // ---------- Månadslön den 27:e (brytdatum 20:e) ----------
 // Släppta betalningar samlas i saldo. Släppt t.o.m. 20:e betalas
@@ -6310,7 +6310,7 @@ function syncPayslip(worker, period, taxPct = 30, now = new Date()) {
       pay_date: win.pay_date, cutoff_date: win.cutoff_date,
       period_start: win.start_date, pay_date_adjusted: win.pay_date_adjusted,
       status: 'pending', totals, entries,
-      estimated_tax_pct: pct, tax_is_estimate: true, tax_deducted: false };
+      estimated_tax_pct: pct, tax_is_estimate: false, tax_deducted: true };
   }
   const status = payslipStatusFor(entries, totals, period, now, slip);
   const values = [win.pay_date, win.cutoff_date, status, totals.jobs, totals.customer_paid,
@@ -6336,9 +6336,8 @@ function syncPayslip(worker, period, taxPct = 30, now = new Date()) {
   if (totals.jobs > 0 && today > win.cutoff_date && !slip.notified_at && slip.status !== 'paid') {
     db.prepare(`UPDATE payslips SET notified_at=? WHERE id=?`).run(sqlTime(now), slip.id);
     notify(worker.id, 'Lönespecifikation klar',
-`Din lönespecifikation för ${period} är klar: ${totals.worker_total_gross} kr före skatt ` +
-`(${totals.estimated_net} kr beräknat kvar efter skatt) betalas ut ${win.pay_date}. ` +
-'Se alla uppdrag under Saldo & inkomster → Lönespecifikationer.');
+`Din lönespecifikation för ${period} är klar: ${totals.estimated_net} kr efter skatt betalas ut ${win.pay_date}. ` +
+'Se alla uppdrag under Saldo → Lönespecifikationer.');
     queueWorkerEmail(worker, 'payslip_ready',
       `Lönespecifikation ${period} – lön ${win.pay_date}`,
       [`Hej ${worker.name}!`, '',
@@ -6349,24 +6348,25 @@ function syncPayslip(worker, period, taxPct = 30, now = new Date()) {
         totals.material_amount ? `Materialtillägg: ${totals.material_amount} kr` : null,
         totals.tip_amount ? `Dricks: ${totals.tip_amount} kr` : null,
         totals.refund_amount ? `Återbetalt till kund: -${totals.refund_amount} kr` : null,
-        `Du får före skatt: ${totals.worker_total_gross} kr`,
-        `Beräknad skatt (${pct} %, endast uppskattning, dras inte av Dclean): -${totals.estimated_tax} kr`,
-        `Beräknat kvar efter skatt: ${totals.estimated_net} kr`,
+        `Brutto: ${totals.worker_total_gross} kr`,
+        `Skatt (${pct} %): -${totals.estimated_tax} kr`,
+        `Du får efter skatt: ${totals.estimated_net} kr`,
         `Lönedag: ${win.pay_date} (den 27:e, eller vardagen före om den 27:e är helg/bankhelgdag)`,
-        '', 'Öppna Dclean → Saldo & inkomster → Lönespecifikationer för alla detaljer.',
+        '', 'Öppna Dclean → Saldo → Lönespecifikationer för alla detaljer.',
         '', '/Dclean'].filter(l => l !== null).join('\n')).catch(() => {});
     slip = db.prepare('SELECT * FROM payslips WHERE id=?').get(slip.id);
   }
   return { ...slip, period_start: win.start_date,
     pay_date_adjusted: win.pay_date_adjusted, totals, entries,
-    tax_is_estimate: true, tax_deducted: false };
+    tax_is_estimate: false, tax_deducted: true };
 }
 function markPayrollPaid(workerId, period, now = new Date(), adminId = null) {
   const worker = db.prepare('SELECT * FROM users WHERE id=?').get(workerId);
   if (!worker || !isPayrollPeriod(period)) return null;
-  const before = syncPayslip(worker, period, estimatedTaxPct(process.env.WORKER_ESTIMATED_TAX_PCT ?? 30), now);
+  const before = syncPayslip(worker, period, estimatedTaxPct(32), now);
   const pending = (before?.entries || []).filter(e => e.status === 'pending');
   const amount = pending.reduce((a, e) => a + e.breakdown.worker_total_gross, 0);
+  const netAmount = pending.reduce((a, e) => a + e.breakdown.estimated_net, 0);
   const paymentIds = pending.flatMap(e => e.payment_ids);
   for (const paymentId of paymentIds) {
     db.prepare(`UPDATE payments SET payout_status='paid', status='paid',
@@ -6376,32 +6376,32 @@ function markPayrollPaid(workerId, period, now = new Date(), adminId = null) {
       .run(sqlTime(now), period, sqlTime(now), paymentId);
     db.prepare(`UPDATE tips SET status='paid' WHERE payment_id=?`).run(paymentId);
   }
-  const after = syncPayslip(worker, period, estimatedTaxPct(process.env.WORKER_ESTIMATED_TAX_PCT ?? 30), now);
+  const after = syncPayslip(worker, period, estimatedTaxPct(32), now);
   if (after?.id) {
     db.prepare(`UPDATE payslips SET status='paid', paid_at=?, paid_by_admin_id=?,
         updated_at=datetime('now') WHERE id=?`).run(sqlTime(now), adminId, after.id);
   }
   if (amount > 0) {
     notify(worker.id, 'Lön utbetald',
-`${amount} kr före skatt för löneperiod ${period} har betalats ut (testläge). ` +
-'Lönespecifikationen finns under Saldo & inkomster → Lönespecifikationer.');
-    queueWorkerEmail(worker, 'payroll_paid', `Lön utbetald ${period} – ${amount} kr`,
+`${netAmount} kr efter skatt för löneperiod ${period} har betalats ut (testläge). ` +
+'Lönespecifikationen finns under Saldo → Lönespecifikationer.');
+    queueWorkerEmail(worker, 'payroll_paid', `Lön utbetald ${period} – ${netAmount} kr`,
       [`Hej ${worker.name}!`, '',
-        `${amount} kr före skatt för löneperiod ${period} har betalats ut (testläge).`,
+        `${netAmount} kr efter skatt för löneperiod ${period} har betalats ut (testläge).`,
         `Lönedag: ${payrollPayDate(period)}.`,
-        'Lönespecifikationen med alla uppdrag, serviceavgift och beräknad skatt finns i Dclean under Saldo & inkomster → Lönespecifikationer.',
+        'Lönespecifikationen med alla uppdrag, serviceavgift och skatt finns i Dclean under Saldo → Lönespecifikationer.',
         '', '/Dclean'].join('\n')).catch(() => {});
   }
   return { worker_id: workerId, period, pay_date: payrollPayDate(period),
     amount, jobs: pending.length, payslip: syncPayslip(worker, period,
-      estimatedTaxPct(process.env.WORKER_ESTIMATED_TAX_PCT ?? 30), now) };
+      estimatedTaxPct(32), now) };
 }
 // Scheduler/lazy: skapa lönespecar och notifiera efter brytdatum.
 // Markerar INTE betalt automatiskt – admin kör lönen (process-due).
 function processPayrollDue(now = new Date(), { markPaid = false, adminId = null } = {}) {
   processDueConfirmations(now);
   const today = sqlTime(now).slice(0, 10);
-  const entries = payrollEntries({ taxPct: estimatedTaxPct(process.env.WORKER_ESTIMATED_TAX_PCT ?? 30) })
+  const entries = payrollEntries({ taxPct: estimatedTaxPct(32) })
     .filter(e => e.status === 'pending');
   const byWorkerPeriod = new Map();
   for (const e of entries) {
@@ -6413,7 +6413,7 @@ function processPayrollDue(now = new Date(), { markPaid = false, adminId = null 
     const worker = db.prepare('SELECT * FROM users WHERE id=?').get(e.worker_id);
     if (!worker) continue;
     if (today > e.cutoff_date) synced.push(syncPayslip(worker, e.period,
-      estimatedTaxPct(process.env.WORKER_ESTIMATED_TAX_PCT ?? 30), now));
+      estimatedTaxPct(32), now));
     if (e.pay_date <= today) {
       due.push({ worker_id: e.worker_id, worker_name: e.worker_name,
         period: e.period, pay_date: e.pay_date });
@@ -6459,8 +6459,8 @@ function workerPayrollSummary(workerId, taxPct = 30, now = new Date()) {
     next_period_jobs: nextEntries.filter(e => ['pending', 'paid'].includes(e.status)),
     awaiting_jobs: allEntries.filter(e => ['awaiting_confirmation', 'disputed'].includes(e.status)),
     payslips,
-    tax_is_estimate: true, tax_deducted: false,
-    tax_note: 'Skatten är en uppskattning och dras inte av Dclean förrän företagsmodellen är klar.',
+    tax_is_estimate: false, tax_deducted: true,
+    tax_note: 'Skatt 32 % dras automatiskt.',
   };
 }
 function adminPayrollPayload(period, taxPct = 30, now = new Date()) {
@@ -6490,7 +6490,7 @@ function adminPayrollPayload(period, taxPct = 30, now = new Date()) {
     pay_date: win.pay_date, nominal_pay_date: win.nominal_pay_date,
     pay_date_adjusted: win.pay_date_adjusted,
     due: win.pay_date <= sqlTime(now).slice(0, 10),
-    estimated_tax_pct: pct, tax_is_estimate: true, tax_deducted: false,
+    estimated_tax_pct: pct, tax_is_estimate: false, tax_deducted: true,
     totals: allTotals, workers,
   };
 }
@@ -6498,7 +6498,7 @@ function adminPayrollPayload(period, taxPct = 30, now = new Date()) {
 // Månadslön den 27:e: tillgängligt saldo är släppt lön vars lönedag
 // passerat men ännu inte körts av admin. Väntande är 48h-fönster,
 // fryst reklamation och släppt saldo till kommande lönedag.
-function earningsSummary(userId, taxPct = estimatedTaxPct(process.env.WORKER_ESTIMATED_TAX_PCT ?? 30)) {
+function earningsSummary(userId, taxPct = estimatedTaxPct(32)) {
   processDueConfirmations();
   processPayrollDue();
   const pct = estimatedTaxPct(taxPct);
@@ -6603,8 +6603,8 @@ function earningsSummary(userId, taxPct = estimatedTaxPct(process.env.WORKER_EST
       .reduce((s2, r) => s2 + (r.cancellation_worker_amount || 0), 0),
     estimated_tax_pct: pct, estimated_tax_total: totalTax,
     estimated_net_total: totalGross - totalTax,
-    tax_is_estimate: true, tax_deducted: false,
-    tax_note: 'Skatten är en uppskattning för din egen planering och dras inte av Dclean förrän företagsmodellen är klar.',
+    tax_is_estimate: false, tax_deducted: true,
+    tax_note: 'Skatt 32 % dras automatiskt.',
     upcoming_payouts: pending.map(r => {
       const h = history.find(x => x.id === r.id);
       return { booking_id: r.id, amount: r.worker_amount, payout_date: h?.pay_date || r.payout_date,
@@ -7606,7 +7606,7 @@ app.get('/api/admin/payroll/:period/export.csv', auth, requireRole('admin'), (re
   const lines = [[
     'Löneperiod', 'Lönedag', 'Arbetare', 'Dclean-ID', 'E-post', 'Uppdrag',
     'Kunder betalade', 'Arbetspris', 'Material', 'Serviceavgift', 'Återbetalt',
-    'Dricks', 'Brutto före skatt', 'Beräknad skatt (uppskattning, dras inte)',
+    'Dricks', 'Brutto före skatt', 'Skatt 32 %',
     'Beräknat kvar efter skatt', 'Status', 'Bankkonto', 'Swish',
   ].join(';')];
   for (const w of payload.workers) {

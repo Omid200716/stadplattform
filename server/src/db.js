@@ -967,7 +967,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS payslips (
   tip_amount INTEGER NOT NULL DEFAULT 0,
   worker_gross INTEGER NOT NULL DEFAULT 0,
   worker_total_gross INTEGER NOT NULL DEFAULT 0,
-  estimated_tax_pct REAL NOT NULL DEFAULT 30,
+  estimated_tax_pct REAL NOT NULL DEFAULT 32,
   estimated_tax INTEGER NOT NULL DEFAULT 0,
   estimated_net INTEGER NOT NULL DEFAULT 0,
   notified_at TEXT DEFAULT '',

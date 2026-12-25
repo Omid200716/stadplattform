@@ -300,14 +300,10 @@ function visibilityScore(w = {}, context = {}) {
 }
 
 // ---------- Betalningsuppdelning för arbetarens saldo ----------
-// Skatten är bara en uppskattning för egen planering (konfigurerbar %).
-// Den dras ALDRIG av Dclean i appen; arbetaren ansvarar själv för skatt
-// enligt sin företagsform (F-skatt/anställning avgör riktig hantering).
-function estimatedTaxPct(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.max(0, Math.min(60, n)) : 30;
-}
-function paymentBreakdown(row = {}, taxPct = 30) {
+// Skatt 32 % dras automatiskt i alla beräkningar.
+const WORKER_TAX_PCT = 32;
+function estimatedTaxPct() { return WORKER_TAX_PCT; }
+function paymentBreakdown(row = {}, taxPct = WORKER_TAX_PCT) {
   const pct = estimatedTaxPct(taxPct);
   const customerPaid = Math.max(0, Math.round(Number(row.customer_paid ?? row.payment_amount ?? row.price) || 0));
   const serviceFee = Math.max(0, Math.round(Number(row.commission_amount) || 0));
@@ -326,7 +322,7 @@ function paymentBreakdown(row = {}, taxPct = 30) {
     worker_gross: workerGross, worker_total_gross: workerTotalGross,
     estimated_tax_pct: pct, estimated_tax: tax,
     estimated_net: workerTotalGross - tax,
-    tax_is_estimate: true, tax_deducted: false,
+    tax_is_estimate: false, tax_deducted: true,
     // Kontrollsummor: arbetspris + material = kundens betalning, och
     // avgift + arbetarens brutto + återbetalning = kundens betalning
     // (dricksen är separat och går oavkortat till arbetaren).
@@ -760,14 +756,14 @@ const DELAY_OPTIONS = [10, 20, 30];     // snabbknappar "Jag blir X min sen"
 const EXTRA_TIME_OPTIONS = [30, 60, 90, 120];
 const EARLY_FINISH_MIN_BILLED_MINUTES = 60; // minst 1 timme debiteras vid klart tidigare
 
-const TERMS_VERSION = '2026-12-26.3';
+const TERMS_VERSION = '2026-12-26.4';
 const TERMS_TEXT = [
   'Registrering sker i två steg. Steg 1: namn, mobilnummer, e-post, aktiveringskod via e-post eller SMS, lösenord och godkända villkor. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare om kontot aktiverades via e-post. Steg 2 efter inloggning: komplettera profilen enligt checklistan i appen (arbetare: profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID; kund: adress, betalning/Swish och Mobilt BankID). Arbetaren syns inte i katalogen och kan inte ta uppdrag, och kunden kan inte boka, förrän de obligatoriska punkterna är klara. Dclean skickar påminnelser tills profilen är komplett.',
   'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader från första bokningen mellan kund och arbetare.',
   'Det är inte tillåtet att kringgå plattformen genom att avtala eller betala direkt utanför Dclean, eller att dela kontaktuppgifter i syfte att göra det.',
   'Vid brott mot villkoren kan Dclean stänga av kontot och kräva in den serviceavgift som skulle ha betalats för de kringgångna bokningarna.',
   'Betalningen godkänns och reserveras av kunden vid bokning och hålls av Dclean under arbetet. Kunden behöver inte bekräfta efter städningen: betalningen släpps automatiskt till arbetarens saldo 48 timmar efter slutfört arbete om kunden inte reklamerat. Kunden kan valfritt trycka Allt bra för att släppa betalningen tidigare. Feedback och dricks är alltid valfria och påverkar aldrig utbetalningen.',
-  'Månadslön: släppta uppdrag samlas i arbetarens saldo och betalas ut en gång i månaden den 27:e, precis som en vanlig lön. Brytdatum är den 20:e: uppdrag som släppts till saldot senast den 20:e betalas den 27:e samma månad, uppdrag som släppts efter den 20:e betalas den 27:e nästa månad. Är den 27:e en lördag, söndag eller bankhelgdag betalas lönen närmaste vardag före. Arbetaren ser löneperiod, nästa lönedag och lönespecifikation med varje uppdrag, serviceavgift, material, dricks, eventuellt prisavdrag och beräknad skatt i appen. Skatten som visas är en uppskattning för arbetarens egen planering och dras inte av Dclean förrän företags- och anställningsmodellen är klar.',
+  'Månadslön: släppta uppdrag samlas i arbetarens saldo och betalas ut en gång i månaden den 27:e, precis som en vanlig lön. Brytdatum är den 20:e: uppdrag som släppts till saldot senast den 20:e betalas den 27:e samma månad, uppdrag som släppts efter den 20:e betalas den 27:e nästa månad. Är den 27:e en lördag, söndag eller bankhelgdag betalas lönen närmaste vardag före. Arbetaren ser löneperiod, nästa lönedag och lönespecifikation med varje uppdrag, serviceavgift, material, dricks, eventuellt prisavdrag och skatt i appen. Skatt på 32 % dras automatiskt i beräkningarna och belopp i appen visas efter skatt.',
   'Varje arbetare har ett personligt Dclean-ID och digitalt ID-kort. Endast den arbetare som accepterat uppdraget får utföra det – att skicka en ersättare eller låna ut sitt konto/ID är förbjudet utan Dcleans skriftliga godkännande i förväg. Kunden kontrollerar ID-kortet (foto, namn, Dclean-ID och engångskod) vid dörren innan arbetet startar.',
   'Om en annan person än den bokade arbetaren dyker upp ska kunden inte släppa in personen, utan kontakta Dclean. Brott mot ersättarförbudet leder till avstängning av kontot och spärr av arbetar-ID:t.',
   'Under uppdraget följer kunden stegen live i appen (på väg, på plats, pågår, pausad, klar). Arbetaren kan frivilligt dela sin ungefärliga position under på-väg-fasen; delningen stoppas vid ankomst. Vid hinder på plats pausar arbetaren uppdraget med angiven anledning och kan kontakta admin direkt från uppdraget.',
@@ -784,7 +780,7 @@ const TERMS_TEXT = [
   'Klart tidigare och extra tid: blir städningen klar före bokad tid kan städaren trycka ”Klart tidigare”. Kunden bekräftar i appen och priset justeras då till faktisk arbetstid (avrundat uppåt till närmaste 15 minuter, minst 1 timme; paustid räknas inte), med samma timpris, rabatt och serviceavgift som bokningen. Skillnaden återbetalas till kunden och materialtillägget ändras inte. Behövs mer tid kan städaren eller kunden begära extra tid (30–120 minuter) i appen; den andra parten godkänner prisökningen innan extra tid läggs till och beloppet hålls av Dclean på samma sätt som resten av betalningen. Utan godkännande i appen debiteras ingen extra tid.',
   'Åldersgräns och identitet: du måste vara minst 18 år för att boka städning eller arbeta via Dclean. Identitet och ålder verifieras med Mobilt BankID (i testläge simulerat). Ett konto per person – samma BankID-identitet får inte användas för flera kund- eller arbetarkonton. Personnummer lagras inte av Dclean; endast en skyddad identitetshash och födelsedatum för ålderskontroll sparas. Adressen bekräftas av användaren på karta (BankID ger namn och ålder, inte adress).',
   'Trygghetsgaranti: är kunden inte nöjd ska reklamation göras i appen inom 48 timmar efter slutfört arbete, med beskrivning och gärna bild. Utbetalningen fryses då och Dclean admin granskar före/efter-bilder (om tillstånd givits) och beslutar om omstädning, prisavdrag eller full utbetalning. Vid prisavdrag beräknas återbetalningsprocenten på arbetarens del av priset (arbetspris efter serviceavgift plus eventuellt materialtillägg); Dclean behåller alltid hela serviceavgiften, även vid 100 % prisavdrag. Vid akut fara ska alltid 112 ringas först; arbetarens SOS-knapp i appen larmar Dclean admin men ersätter inte nödnummer.',
-  'Påminnelser: Dclean skickar viktiga påminnelser i appen 24 timmar, 2 timmar och 30 minuter före bokad städning, och e-post till accepterad arbetare, med tid, exakt adress, restid, arvode med serviceavgift och beräknad skatt samt materialchecklista.',
+  'Påminnelser: Dclean skickar viktiga påminnelser i appen 24 timmar, 2 timmar och 30 minuter före bokad städning, och e-post till accepterad arbetare, med tid, exakt adress, restid, arvode efter skatt samt materialchecklista.',
   'Schemaläggning och restid: en arbetare kan fylla sin dag och vecka med flera uppdrag, men aldrig två uppdrag samtidigt – överlapp blockeras alltid. Mellan uppdrag beräknar Dclean avstånd och uppskattad restid från föregående adress (eller hem/liveposition) och till nästa adress, plus en säkerhetsbuffert på normalt 30 minuter. Är luckan mindre än restid + buffert är övergången tight: restidskortet visas gult och arbetaren väljer "Jag hinner – acceptera" eller "För tight – skicka vidare". Väljer arbetaren att skicka vidare går erbjudandet utan påföljd vidare till närmare eller ledigare arbetare. Närmare och ledigare arbetare prioriteras vid snabbokning.',
   'Skip av uppdrag: har arbetaren accepterat ett uppdrag men inte kan arbeta den tiden kan uppdraget skippas i appen fram till 24 timmar före start utan påföljd; uppdraget öppnas då igen för andra närliggande arbetare och kunden och admin notifieras. Mellan 24 och 2 timmar före start kan uppdraget skippas med varning och pålitlighetspoäng som påverkar arbetarens synlighet. Mindre än 2 timmar före start går det inte att skippa i appen, utom vid sjukdom via \"Jag är sjuk\" – då söks ersättare automatiskt och admin varnas. Annars kontakta Dclean admin direkt (eller SOS vid akut fara). Admin kan alltid släppa eller omfördela ett uppdrag.',
   'Snabbokning: bokar kunden automatiskt utan att välja städare skickas uppdraget som erbjudande i appen och via e-post till alla granskade, behöriga arbetare nära adressen som inte överlappar tiden. Erbjudandet visar exakt adress, datum, tid, längd, tjänst, avstånd, uppskattad restid från föregående uppdrag/hem/liveposition och till nästa uppdrag, samt arbetarens ersättning. Att läsa erbjudandet reserverar ingenting; den arbetare som accepterar först får uppdraget och övriga får besked att det är taget. Erbjudandet gäller tills det accepteras eller går ut.',
