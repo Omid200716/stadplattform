@@ -154,11 +154,30 @@ Registreringen sker i **två steg** för både kund och arbetare:
   **avsluta** när jobbet är klart.
 - **Nivå (Brons/Silver/Guld):** arbetarpanelen visar aktuell nivå och
   exakt vad som krävs för nästa (jobb/recensioner/betyg kvar).
-- **Saldo & utbetalningar:** tillgängligt saldo (inklusive släppt dricks
-  och sen avbokningsersättning), belopp som väntar på
-  automatisk utbetalning efter 48h, fryst belopp vid reklamation, totalt intjänat och
-  kommande utbetalningar till bankkontot (clearing/kontonr eller IBAN,
-  alltid maskerat i gränssnittet). Serviceavgift standard 15 %.
+- **Saldo & inkomster (egen sida):** tillgängligt saldo, belopp som
+  väntar på automatisk utbetalning med datum, totalt intjänat före skatt,
+  utbetalt totalt, kommande accepterade uppdrag, månadssammanfattning och
+  historik per uppdrag. Varje betalning visar tydligt **du får före skatt**
+  stort, plus kundens betalning, arbetspris, material, Dclean
+  serviceavgift, eventuell återbetalning/dricks, arbetarens brutto,
+  uppskattad skatt och uppskattat kvar. Skatteprocenten är konfigurerbar
+  (`WORKER_ESTIMATED_TAX_PCT`, standard 30, kan justeras i appen) och är
+  bara en planeringsuppskattning – den dras aldrig av Dclean; riktig
+  skattehantering beror på arbetarens företagsform. Serviceavgift
+  standard 15 %.
+- **Rättvis synlighet (Rekommenderade):** katalogens standardordning är
+  en förklarad poäng 0–100: betyg/feedback (Bayes-utjämnat så en enda
+  recension inte dominerar), antal recensioner, slutförda jobb,
+  pålitlighet (arbetaravbokningar/reklamationer), svarstid
+  (bokning→accept, `accepted_at`), nivå, avstånd till kunden och
+  tillgänglighet. Nya arbetare (<5 jobb) får introduktionspoäng som
+  trappas av plus daglig rotation, så de kan få sina första jobb i
+  stället för att alltid ligga underst. Kunden kan sortera
+  **Rekommenderade / Billigast / Bäst betyg / Närmast**
+  (`GET /api/workers?sort=recommended|cheapest|best_rated|nearest`).
+  Arbetaren ser sin poäng med alla delfaktorer i Saldo & inkomster
+  (`GET /api/worker/visibility`, även i `GET /api/worker/income`) och
+  admin ser samma förklaring i användardetaljen.
 
 ## Adminpanel
 
@@ -595,8 +614,7 @@ kan fortfarande användas för SMS om man väljer det.
 - **Arbetarnivåer:** 🥉 **Brons** (alla godkända), 🥈 **Silver**
   (≥20 slutförda jobb, betyg ≥4,5, ≥10 recensioner), 🥇 **Guld**
   (≥50 jobb, betyg ≥4,7, ≥25 recensioner). Nivån räknas från verkliga
-  slutförda jobb i databasen, visas som badge på kort/profil, **Guld
-  sorteras först** som standard i katalogen, och profilen/arbetarpanelen
+  slutförda jobb i databasen, visas som badge på kort/profil, nivån är en delfaktor i den rättvisa synlighetspoängen, och profilen/arbetarpanelen
   visar kraven för nästa nivå (jobb/recensioner/betyg kvar).
   API: `level` på `GET /api/workers(/:id)`, `GET /api/worker/level`
   och i `GET /api/worker/income`.

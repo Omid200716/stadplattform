@@ -1175,10 +1175,66 @@ const EN = {
   'Förberedelse': 'Preparation',
 
   'Priset kunde inte räknas ut. Kontrollera tjänst och timmar.': 'The price could not be calculated. Check the service and hours.',
+  // Synlighet + saldo/inkomster
+  'Rekommenderade': 'Recommended', 'Billigast': 'Cheapest', 'Närmast': 'Nearest',
+  'Rekommenderade sorteras rättvist efter feedback, slutförda jobb, pålitlighet, svarstid, nivå, avstånd och tillgänglighet. Nya städare får introduktionspoäng och rotation så de kan få sina första jobb. Du kan också välja billigast, bäst betyg eller närmast.':
+    'Recommended cleaners are ranked fairly by feedback, completed jobs, reliability, response time, level, distance and availability. New cleaners get introduction points and rotation so they can get their first jobs. You can also choose cheapest, best rated or nearest.',
+  'Ny – introduktion': 'New – introduction',
+  'Synlighet i Rekommenderade': 'Visibility in Recommended',
+  'Poängen bygger på betyg, recensioner, slutförda jobb, pålitlighet, svarstid, nivå, avstånd och tillgänglighet. Nya arbetare får introduktionspoäng och daglig rotation.':
+    'The score is based on rating, reviews, completed jobs, reliability, response time, level, distance and availability. New workers get introduction points and daily rotation.',
+  'Ny arbetare: introduktionspoäng och daglig rotation hjälper dig få första jobben.':
+    'New worker: introduction points and daily rotation help you get your first jobs.',
+  'Tips: bra feedback, slutförda jobb, snabb accept, pålitlighet och att vara tillgänglig höjer poängen. Avståndet räknas per kund.':
+    'Tip: good feedback, completed jobs, fast acceptance, reliability and being available raise your score. Distance is calculated per customer.',
+  'Betyg (feedback)': 'Rating (feedback)', 'Antal recensioner': 'Number of reviews',
+  'Pålitlighet': 'Reliability', 'Svarstid': 'Response time', 'Nivå': 'Level',
+  'Avstånd till kunden': 'Distance to customer', 'Tillgänglighet': 'Availability',
+  'Ny arbetare – introduktion & rotation': 'New worker – introduction & rotation',
+  'Saldo & inkomster': 'Balance & income',
+  'Tillgängligt, väntande och historik per uppdrag.': 'Available, pending and history per job.',
+  'Väntar automatisk utbetalning': 'Pending automatic payout',
+  'Totalt intjänat före skatt': 'Total earned before tax', 'Utbetalt totalt': 'Total paid out',
+  'Kommande uppdrag': 'Upcoming jobs', 'Uppskattat kvar efter skatt': 'Estimated after tax',
+  'Endast en uppskattning för din egen planering. Skatten dras inte av Dclean och den riktiga skatten beror på din företagsform och inkomst.':
+    'Only an estimate for your own planning. Tax is not deducted by Dclean and actual tax depends on your business form and income.',
+  'Så funkar utbetalning:': 'How payout works:',
+  'kunden godkänner och reserverar betalningen vid bokning.': 'the customer approves and reserves payment at booking.',
+  'När du markerat arbetet klart släpps pengarna automatiskt efter 48 timmars reklamationsfönster – kunden behöver inte bekräfta.':
+    'When you mark the job finished, money is released automatically after the 48-hour complaint window – the customer does not need to confirm.',
+  'Vid reklamation fryses utbetalningen tills admin beslutat.': 'If there is a complaint, payout is frozen until admin decides.',
+  'är fryst på grund av reklamation.': 'is frozen due to a complaint.',
+  'Utbetalningskonto:': 'Payout account:',
+  'Du har varken bankkonto eller Swish sparat – lägg till under Konto → Betalning.':
+    'You have neither a bank account nor Swish saved – add one under Account → Payment.',
+  '(Testläge – inga riktiga överföringar ännu.)': '(Test mode – no real transfers yet.)',
+  'Inga väntande utbetalningar just nu.': 'No pending payouts right now.',
+  'före skatt': 'before tax', 'Bokning': 'Booking', 'automatiskt': 'automatically',
+  'Inga accepterade kommande uppdrag just nu.': 'No accepted upcoming jobs right now.',
+  'Månadssammanfattning': 'Monthly summary', 'Ingen inkomst att sammanfatta ännu.': 'No income to summarise yet.',
+  'Kunder betalade': 'Customers paid', 'Dclean serviceavgift': 'Dclean service fee',
+  'Återbetalt': 'Refunded', 'Din bruttoinkomst': 'Your gross income',
+  'Uppskattad skatt': 'Estimated tax', 'Uppskattat kvar': 'Estimated remaining',
+  'Utbetalt / väntar': 'Paid out / pending', 'Historik per uppdrag': 'History per job',
+  'Du får före skatt': 'You receive before tax', 'Du får före skatt (beräknat)': 'You receive before tax (estimated)',
+  'Kunden betalade': 'Customer paid', 'Arbetspris': 'Work price', 'Material': 'Supplies',
+  'Återbetalt till kunden': 'Refunded to customer',
+  'Dricks (oavkortat till dig)': 'Tip (paid to you in full)',
+  'Uppskattat kvar efter skatt': 'Estimated after tax',
+  'Skatten är bara en uppskattning för din planering och dras inte av Dclean.':
+    'Tax is only an estimate for your planning and is not deducted by Dclean.',
+  'Synlighet & rankning': 'Visibility & ranking',
 };
 
 /* Dynamiska texter: namn, belopp, datum, antal. */
 const PATTERNS = [
+  [/^Uppskattad skatt: (\d+) %$/, 'Estimated tax: $1%'],
+  [/^Uppskattad skatt \((\d+) %\)$/, 'Estimated tax ($1%)'],
+  [/^(\d+) % pålitlighet$/, '$1% reliability'],
+  [/^Svarar ca (\d+) min$/, 'Responds in about $1 min'],
+  [/^(\d+) uppdrag$/, '$1 jobs'],
+  [/^Automatisk utbetalning (.+) om kunden inte reklamerar\.$/, 'Automatic payout $1 unless the customer complains.'],
+  [/^Utbetalningsdatum (.+)\.$/, 'Payout date $1.'],
   [/^(\d+(?:,\d+)?) år$/, '$1 years'],
   [/^(Guld|Silver|Brons) · (\d+) jobb$/, (m, lvl, n) => `${{ Guld: 'Gold', Silver: 'Silver', Brons: 'Bronze' }[lvl]} · ${n} jobs`],
   [/^([\d,]+) av 5 \((\d+)\)$/, '$1 of 5 ($2)'],

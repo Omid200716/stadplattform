@@ -1177,3 +1177,27 @@ img, svg, video { max-width:100%; }
   .job-steps li.current span:last-child{display:block}
   .job-secondary-row{grid-template-columns:1fr 1fr}
 }
+
+/* Synlighet + saldo/inkomster */
+.visibility-box{background:#fff;border:1px solid var(--border-soft);border-radius:var(--radius);padding:18px;margin:16px 0;box-shadow:0 1px 6px rgba(0,0,0,.05)}
+.visibility-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}
+.visibility-score{font-size:34px;font-weight:900;color:var(--teal-dark);line-height:1;white-space:nowrap}
+.visibility-score span{font-size:15px;color:var(--muted)}
+.visibility-bar{height:10px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin:14px 0}
+.visibility-bar span{display:block;height:100%;background:linear-gradient(90deg,#0f766e,#14b8a6);border-radius:999px}
+.visibility-factors{display:grid;gap:8px;margin-top:12px}
+.visibility-factor{display:flex;justify-content:space-between;gap:14px;padding:10px 12px;background:#f8fafc;border-radius:12px}
+.visibility-factor span{display:grid;gap:2px;min-width:0}
+.payment-card,.month-card,.tax-card{margin:12px 0;padding:18px}
+.payment-card-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.worker-gross{display:flex;justify-content:space-between;align-items:center;gap:14px;background:linear-gradient(135deg,#ecfdf5,#ccfbf1);border:1px solid #99f6e4;border-radius:16px;padding:16px;margin:14px 0;color:#134e4a}
+.worker-gross strong{font-size:30px;line-height:1;white-space:nowrap}
+.breakdown-rows{margin-top:8px}
+.tax-card input[type=range]{width:100%;min-height:44px;accent-color:var(--teal)}
+.payout-row{display:flex;justify-content:space-between;gap:12px;align-items:center}
+@media(max-width:640px){
+ .visibility-head{flex-direction:column}.visibility-score{font-size:30px}
+ .worker-gross{align-items:flex-start;flex-direction:column}.worker-gross strong{font-size:34px}
+ .payment-card,.month-card,.tax-card,.visibility-box{padding:15px}
+ .income-stats{grid-template-columns:1fr 1fr}
+}

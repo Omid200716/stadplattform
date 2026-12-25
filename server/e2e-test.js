@@ -72,6 +72,35 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  live1=(await req(`/api/bookings/${b1.id}/live`,{t:work.token})).j.booking;
  ok('payment released automatically',live1.payment_status==='released',JSON.stringify({s:live1.payment_status,auto:live1.payment_auto}));
  r=await req(`/api/admin/payouts/${b1.id}/pay`,{m:'POST',t:admin,b:{}});ok('payout after auto release',r.s===200&&r.j.amount>0,JSON.stringify(r.j).slice(0,160));
+
+ // Visibility ranking + income breakdown
+ for(const sort of['recommended','cheapest','best_rated','nearest']){
+  const list=(await req(`/api/workers?sort=${sort}&postal=21134`)).j;
+  ok('catalog sort '+sort,Array.isArray(list)&&list.length>0&&list.every(w=>w.visibility&&typeof w.visibility_score==='number'));
+  if(sort==='recommended')ok('recommended score descending',list.every((w,i)=>i===0||list[i-1].visibility_score>=w.visibility_score));
+  if(sort==='cheapest')ok('cheapest price ascending',list.every((w,i)=>i===0||list[i-1].hourly_rate<=w.hourly_rate));
+  if(sort==='best_rated')ok('best rated bayesian descending',list.every((w,i)=>i===0||list[i-1].visibility.bayesian_rating>=w.visibility.bayesian_rating));
+  if(sort==='nearest')ok('nearest distance ascending',list.every((w,i)=>i===0||(list[i-1].distance_km??9999)<=(w.distance_km??9999)));
+ }
+ r=await req('/api/worker/visibility',{t:work.token});
+ const vis=r.j.visibility; ok('worker visibility explained',r.s===200&&vis.score>0&&vis.is_new===true&&
+  ['rating','reviews','completed','reliability','response','level','distance','availability','new_worker']
+  .every(k=>vis.factors.some(f=>f.key===k)),JSON.stringify(vis).slice(0,240));
+ ok('new worker boost present',vis.factors.find(f=>f.key==='new_worker').points>0);
+ r=await req('/api/worker/income?tax_pct=30',{t:work.token});
+ const inc=r.j, h1=inc.history?.find(h=>h.id===b1.id), bd=h1?.breakdown;
+ ok('income breakdown sums',!!bd&&bd.sums_match&&bd.work_price+bd.material_amount===bd.customer_paid&&
+  bd.service_fee+bd.worker_gross+bd.refund_amount===bd.customer_paid,JSON.stringify(bd));
+ ok('income worker gross/tax/net clear',bd.worker_total_gross===bd.worker_gross+bd.tip_amount&&
+  bd.estimated_tax===Math.round(bd.worker_total_gross*0.3)&&bd.estimated_net===bd.worker_total_gross-bd.estimated_tax&&
+  bd.tax_is_estimate&&bd.tax_deducted===false,JSON.stringify(bd));
+ ok('income totals/monthly',inc.total_paid_out>=bd.worker_total_gross&&inc.monthly_summary?.length>0&&
+  inc.monthly_summary.reduce((a,m)=>a+m.worker_total_gross,0)===inc.history.reduce((a,h)=>a+h.breakdown.worker_total_gross,0)&&
+  inc.estimated_tax_pct===30&&inc.visibility?.score>0,JSON.stringify(inc.monthly_summary).slice(0,240));
+ r=await req('/api/worker/income?tax_pct=25',{t:work.token});
+ ok('tax pct configurable',r.j.estimated_tax_pct===25&&r.j.history.find(h=>h.id===b1.id).breakdown.estimated_tax_pct===25);
+ r=await req(`/api/admin/users/${work.user.id}/detail`,{t:admin});
+ ok('admin visibility explained',r.s===200&&r.j.visibility?.factors?.length>=9&&r.j.earnings?.monthly_summary?.length>0);
  const b2=await book(future2); await runJob(b2);
  r=await req(`/api/bookings/${b2.id}/complaint`,{m:'POST',t:cust.token,form:fd({description:'Badrummet var inte ordentligt städat.'},'photo','k.png','image/png',png)});ok('complaint',r.s<300,JSON.stringify(r.j).slice(0,200));
  r=await req('/api/admin/payments/process-due',{m:'POST',t:admin,b:{simulate_now:new Date(Date.now()+49*3600e3).toISOString()}});
