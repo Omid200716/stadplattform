@@ -1843,29 +1843,34 @@ function skipWindowFor(booking, now = new Date()) {
   const start = bookingStartAt(booking);
   const hoursBefore = start ? (start - now) / 3600000 : null;
   const cfg = schedulingConfig();
-  const window = hoursBefore === null ? 'admin_only'
+  const skipWindow = hoursBefore === null ? 'admin_only'
     : hoursBefore > cfg.skip_free_hours ? 'free'
     : hoursBefore >= cfg.skip_admin_only_hours ? 'late' : 'admin_only';
-  return { window, hours_before: hoursBefore === null ? null
+  // skip_window är det nya fältnamnet (window är reserverat i Postgres);
+  // window behålls som alias så äldre klienter fortsätter fungera.
+  return { skip_window: skipWindow, window: skipWindow, hours_before: hoursBefore === null ? null
       : Math.round(hoursBefore * 10) / 10,
     free_until: start ? new Date(start.getTime() - cfg.skip_free_hours * 3600000).toISOString() : '',
     admin_only_from: start ? new Date(start.getTime() - cfg.skip_admin_only_hours * 3600000).toISOString() : '',
-    penalty_points: window === 'late' ? cfg.late_skip_penalty_points : 0 };
+    penalty_points: skipWindow === 'late' ? cfg.late_skip_penalty_points : 0 };
 }
+// booking_skips-rader: exponera skip_window (nytt namn) plus window som
+// alias för äldre klienter. Kolumnen i databasen heter bara skip_window.
+const withSkipWindowAlias = rows => rows.map(r => ({ ...r, window: r.skip_window }));
 function skipPayload(booking, viewer) {
   if (!booking || booking.status !== 'accepted' || !booking.worker_id) return null;
   const info = skipWindowFor(booking);
   return { ...info,
-    can_skip: Boolean(viewer && viewer.id === booking.worker_id && info.window !== 'admin_only'),
-    label: info.window === 'free'
+    can_skip: Boolean(viewer && viewer.id === booking.worker_id && info.skip_window !== 'admin_only'),
+    label: info.skip_window === 'free'
       ? 'Du kan skippa uppdraget gratis fram till 24 timmar före start. Det öppnas då för andra arbetare.'
-      : info.window === 'late'
+      : info.skip_window === 'late'
         ? 'Skip nu (24–2 timmar före start) ger varning och pålitlighetspoäng som påverkar din synlighet.'
         : 'Mindre än 2 timmar till start: uppdraget kan inte skippas i appen. Kontakta admin direkt, eller SOS vid akut fara.' };
 }
 // Släpp ett accepterat uppdrag tillbaka till poolen och skicka nya
 // erbjudanden till närliggande arbetare (inte den som skippade).
-async function releaseBookingToPool(booking, { actor, window, reason = '' }) {
+async function releaseBookingToPool(booking, { actor, skipWindow, reason = '' }) {
   const previousWorkerId = booking.worker_id;
   db.prepare(`UPDATE bookings SET worker_id=NULL, requested_worker_id=NULL, mode='auto',
       status='pending', live_phase='', on_the_way_at='', eta_minutes=NULL,
@@ -1875,12 +1880,12 @@ async function releaseBookingToPool(booking, { actor, window, reason = '' }) {
   db.prepare(`UPDATE booking_offers SET status='withdrawn'
     WHERE booking_id=? AND status IN ('sent','seen')`).run(booking.id);
   recordEvent(booking.id, actor?.id || null, 'job_skipped',
-    `${actor?.name || 'Admin'} släppte uppdraget (${window})${reason ? ': ' + reason : ''} – öppnat för andra arbetare`);
+    `${actor?.name || 'Admin'} släppte uppdraget (${skipWindow})${reason ? ': ' + reason : ''} – öppnat för andra arbetare`);
   notify(booking.customer_id, 'Din städare har ändrats – vi hittar en ny',
     `Städningen ${booking.date} kl ${booking.time} ligger kvar med samma pris och tid. ` +
     'Uppdraget har skickats till andra närliggande städare och du får besked så fort någon accepterar. Du behöver inte göra något.');
   notifyAdmins('Uppdrag skippades – ny matchning pågår',
-    `Bokning #${booking.id} ${booking.date} kl ${booking.time} släpptes (${window})` +
+    `Bokning #${booking.id} ${booking.date} kl ${booking.time} släpptes (${skipWindow})` +
     `${reason ? ' – ' + reason : ''}. Nya erbjudanden skickas till närliggande arbetare.`);
   const offers = await dispatchJobOffers(booking.id,
     { excludeWorkerIds: previousWorkerId ? [previousWorkerId] : [], reason: 'skip_reopen' });
@@ -3025,7 +3030,7 @@ function workerVisibilityMetrics(w) {
   let lateSkips = 0, penaltyPoints = Number(w.reliability_penalty_points) || 0;
   try {
     lateSkips = db.prepare(`SELECT COUNT(*) c FROM booking_skips
-      WHERE worker_id=? AND window='late'`).get(w.id).c;
+      WHERE worker_id=? AND skip_window='late'`).get(w.id).c;
   } catch {}
   const denominator = completed + workerCancellations + lateSkips;
   const reliability = denominator
@@ -3775,35 +3780,35 @@ app.post('/api/bookings/:id/skip', auth, requireRole('worker', 'admin'), async (
     return res.status(409).json({ error: 'Du är redan på plats – kontakta admin direkt i stället för att skippa.',
       code: 'SKIP_TOO_LATE', skip: info });
   const sick = !isAdmin && (req.body?.sick === true || req.body?.reason_category === 'sick');
-  if (!isAdmin && info.window === 'admin_only' && !sick)
+  if (!isAdmin && info.skip_window === 'admin_only' && !sick)
     return res.status(409).json({
       error: 'Mindre än 2 timmar till start: uppdraget kan inte skippas i appen. Är du sjuk, använd "Jag är sjuk" så hittar vi ersättare och varnar admin. Annars kontakta admin, eller SOS vid akut fara.',
       code: 'SKIP_TOO_LATE', skip: info });
-  const window = isAdmin ? 'admin' : sick && info.window === 'admin_only' ? 'late' : info.window;
-  const penalty = window === 'late' ? info.penalty_points : 0;
+  const skipWindow = isAdmin ? 'admin' : sick && info.skip_window === 'admin_only' ? 'late' : info.skip_window;
+  const penalty = skipWindow === 'late' ? info.penalty_points : 0;
   const reason = String(req.body?.reason || '').trim().slice(0, 300);
   if (reason && contactViolation(req.user.id, 'skip_reason', reason, booking.id))
     return res.status(400).json({ error: CONTACT_WARNING });
   const previousWorkerId = booking.worker_id;
   const previousWorker = db.prepare('SELECT * FROM users WHERE id=?').get(previousWorkerId);
-  db.prepare(`INSERT INTO booking_skips(booking_id,worker_id,skipped_by,skipped_by_role,window,hours_before,penalty_points,reason)
+  db.prepare(`INSERT INTO booking_skips(booking_id,worker_id,skipped_by,skipped_by_role,skip_window,hours_before,penalty_points,reason)
     VALUES(?,?,?,?,?,?,?,?)`)
-    .run(booking.id, previousWorkerId, req.user.id, req.user.role, window,
+    .run(booking.id, previousWorkerId, req.user.id, req.user.role, skipWindow,
       info.hours_before, penalty, reason);
   db.prepare(`UPDATE users SET skip_count=COALESCE(skip_count,0)+1,
       late_skip_count=COALESCE(late_skip_count,0)+?,
       reliability_penalty_points=COALESCE(reliability_penalty_points,0)+?
-    WHERE id=?`).run(window === 'late' ? 1 : 0, penalty, previousWorkerId);
+    WHERE id=?`).run(skipWindow === 'late' ? 1 : 0, penalty, previousWorkerId);
   const offers = await releaseBookingToPool(booking,
-    { actor: isAdmin ? req.user : previousWorker, window, reason });
-  if (!isAdmin && (window === 'late' || sick)) {
+    { actor: isAdmin ? req.user : previousWorker, skipWindow, reason });
+  if (!isAdmin && (skipWindow === 'late' || sick)) {
     notifyAdmins(sick ? 'AKUT: arbetare sjuk – ersättare söks' : 'Sen skip – ersättare söks',
       `${previousWorker?.name || 'Arbetaren'} ${sick ? 'är sjuk och kan inte ta' : 'skippade sent'} uppdraget ` +
       `${booking.date} kl ${booking.time} på ${exactAddressText(booking)}. ` +
       `Erbjudande har skickats till ${offers.length} närliggande arbetare. ` +
       (offers.length ? 'Första accept vinner.' : 'INGEN ersättare hittades ännu – kontakta kunden!'));
   }
-  if (window === 'late') {
+  if (skipWindow === 'late') {
     notify(previousWorkerId, 'Varning: sen skip av uppdrag',
       `Du skippade uppdraget ${booking.date} kl ${booking.time} mindre än 24 timmar före start. ` +
       `Det ger ${penalty} pålitlighetspoäng och kan påverka din synlighet. Uppdraget har öppnats för andra arbetare.`);
@@ -3816,12 +3821,13 @@ app.post('/api/bookings/:id/skip', auth, requireRole('worker', 'admin'), async (
   }
   if (isAdmin) auditAdmin(req, 'booking.release', { targetType: 'booking', targetId: booking.id,
     targetUserId: previousWorkerId,
-    details: { window, hours_before: info.hours_before, offers_sent: offers.length, reason } });
+    details: { skip_window: skipWindow, window: skipWindow, hours_before: info.hours_before, offers_sent: offers.length, reason } });
   const updated = decorateBooking(db.prepare(bookingSelect + 'WHERE b.id=?').get(booking.id),
     isAdmin ? req.user : { id: booking.customer_id, role: 'customer' });
-  res.json({ ok: true, window, sick: Boolean(sick), replacement_search: true,
+  res.json({ ok: true, skip_window: skipWindow, window: skipWindow,
+    sick: Boolean(sick), replacement_search: true,
     hours_before: info.hours_before,
-    penalty_points: penalty, warning: window === 'late',
+    penalty_points: penalty, warning: skipWindow === 'late',
     offers_sent: offers.length, offers, booking: updated });
 });
 // Admin släpper/omfördelar när som helst (samma flöde som skip).
@@ -3837,17 +3843,17 @@ app.post('/api/admin/bookings/:id/release', auth, requireRole('admin'), async (r
   const info = skipWindowFor(booking);
   const reason = String(req.body?.reason || '').trim().slice(0, 300);
   const previousWorkerId = booking.worker_id;
-  db.prepare(`INSERT INTO booking_skips(booking_id,worker_id,skipped_by,skipped_by_role,window,hours_before,penalty_points,reason)
+  db.prepare(`INSERT INTO booking_skips(booking_id,worker_id,skipped_by,skipped_by_role,skip_window,hours_before,penalty_points,reason)
     VALUES(?,?,?,?, 'admin',?,0,?)`)
     .run(booking.id, previousWorkerId, req.user.id, 'admin', info.hours_before, reason);
   db.prepare('UPDATE users SET skip_count=COALESCE(skip_count,0)+1 WHERE id=?').run(previousWorkerId);
-  const offers = await releaseBookingToPool(booking, { actor: req.user, window: 'admin', reason });
+  const offers = await releaseBookingToPool(booking, { actor: req.user, skipWindow: 'admin', reason });
   notify(previousWorkerId, 'Uppdrag omplanerat av admin',
     `Bokningen ${booking.date} kl ${booking.time} har släppts av admin och skickats till andra arbetare.`);
   auditAdmin(req, 'booking.release', { targetType: 'booking', targetId: booking.id,
     targetUserId: previousWorkerId,
-    details: { window: 'admin', hours_before: info.hours_before, offers_sent: offers.length, reason } });
-  res.json({ ok: true, window: 'admin', offers_sent: offers.length, offers,
+    details: { skip_window: 'admin', window: 'admin', hours_before: info.hours_before, offers_sent: offers.length, reason } });
+  res.json({ ok: true, skip_window: 'admin', window: 'admin', offers_sent: offers.length, offers,
     booking: decorateBooking(db.prepare(bookingSelect + 'WHERE b.id=?').get(booking.id), req.user) });
 });
 // Mina erbjudanden (snabbokning). Att öppna/läsa reserverar ingenting.
@@ -4022,19 +4028,19 @@ app.get('/api/admin/problem-center', auth, requireRole('admin'), (req, res) => {
     FROM sos_alerts s JOIN bookings b ON b.id=s.booking_id
     LEFT JOIN users w ON w.id=s.worker_id
     WHERE s.status='open' ORDER BY s.id DESC LIMIT 50`).all();
-  const lateSkips = db.prepare(`SELECT sk.id, sk.booking_id, sk.window, sk.hours_before,
+  const lateSkips = db.prepare(`SELECT sk.id, sk.booking_id, sk.skip_window, sk.hours_before,
       sk.penalty_points, sk.reason, sk.created_at, b.date, b.time, b.address, b.city,
       b.status AS booking_status, b.worker_id, w.name worker_name
     FROM booking_skips sk JOIN bookings b ON b.id=sk.booking_id
     JOIN users w ON w.id=sk.worker_id
-    WHERE sk.window='late' ORDER BY sk.id DESC LIMIT 50`).all();
+    WHERE sk.skip_window='late' ORDER BY sk.id DESC LIMIT 50`).all();
   const unassigned = db.prepare(bookingSelect + `WHERE b.status='pending' AND b.worker_id IS NULL
       AND b.date<=? ORDER BY b.date, b.time LIMIT 50`).all(addDays(todayStr(), 2))
     .map(b => decorateBooking(b, req.user));
   res.json({ counts: { complaints: complaints.length, sos: sos.length,
       late_skips: lateSkips.length, unassigned: unassigned.length,
       total: complaints.length + sos.length + lateSkips.length + unassigned.length },
-    complaints, sos, late_skips: lateSkips, unassigned });
+    complaints, sos, late_skips: withSkipWindowAlias(lateSkips), unassigned });
 });
 // Admin: erbjudanden skickade/accepterade, skip och e-postkö.
 app.get('/api/admin/scheduling', auth, requireRole('admin'), (req, res) => {
@@ -4055,9 +4061,9 @@ app.get('/api/admin/scheduling', auth, requireRole('admin'), (req, res) => {
   const countBy = (rows, key) => rows.reduce((acc, r) => {
     acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
   res.json({ config: schedulingConfig(),
-    counts: { offers: countBy(offers, 'status'), skips: countBy(skips, 'window'),
+    counts: { offers: countBy(offers, 'status'), skips: countBy(skips, 'skip_window'),
       email: countBy(outbox, 'status') },
-    offers, skips, email_outbox: outbox });
+    offers, skips: withSkipWindowAlias(skips), email_outbox: outbox });
 });
 app.post('/api/admin/offers/expire', auth, requireRole('admin'), (req, res) => {
   const simulate = req.body?.simulate_now;

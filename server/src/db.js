@@ -118,13 +118,15 @@ INSERT OR IGNORE INTO settings(key,value) VALUES ('commission_pct','15');
 `);
 
 // ---------- Migrationer (nya fält/tabeller, säkra att köra om) ----------
-function addColumn(table, column, definition) {
-  const cols = usingPostgres
+function tableColumns(table) {
+  return usingPostgres
     ? db.prepare(
         'SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?')
         .all(table).map(c => c.name)
     : db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
-  if (!cols.includes(column)) {
+}
+function addColumn(table, column, definition) {
+  if (!tableColumns(table).includes(column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     return true;
   }
@@ -878,18 +880,48 @@ addColumn('booking_offers', 'response', "TEXT DEFAULT ''");
 addColumn('booking_offers', 'decline_reason', "TEXT DEFAULT ''");
 db.exec('CREATE INDEX IF NOT EXISTS idx_booking_offers_booking ON booking_offers(booking_id, round, status)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_booking_offers_worker ON booking_offers(worker_id, status, id DESC)');
+// OBS: kolumnen heter skip_window, inte "window" – WINDOW är ett
+// reserverat ord i Postgres, så en okvoterad window-kolumn gör att
+// CREATE/INSERT/SELECT mot booking_skips kraschar på Supabase/Render
+// (SQLite accepterar den, vilket dolde felet lokalt).
 db.exec(`CREATE TABLE IF NOT EXISTS booking_skips (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   booking_id INTEGER NOT NULL REFERENCES bookings(id),
   worker_id INTEGER NOT NULL REFERENCES users(id),
   skipped_by INTEGER REFERENCES users(id),
   skipped_by_role TEXT NOT NULL DEFAULT 'worker',
-  window TEXT NOT NULL DEFAULT 'free' CHECK(window IN ('free','late','admin')),
+  skip_window TEXT NOT NULL DEFAULT 'free' CHECK(skip_window IN ('free','late','admin')),
   hours_before REAL,
   penalty_points INTEGER NOT NULL DEFAULT 0,
   reason TEXT DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 )`);
+// Migration för databaser skapade före omdöpningen (SQLite lokalt, eller
+// Postgres där tabellen hann skapas med kvoterad "window"-kolumn):
+// döp om på plats så data, NOT NULL, DEFAULT och CHECK följer med.
+// Den gamla kolumnen refereras kvoterad ("window") – det är den enda
+// platsen i kodbasen där det reserverade namnet får förekomma, och bara
+// tills migrationen kört klart. Säker att köra om (idempotent).
+(function migrateBookingSkipsWindow() {
+  const cols = tableColumns('booking_skips');
+  const hasOld = cols.includes('window');
+  const hasNew = cols.includes('skip_window');
+  if (hasOld && !hasNew) {
+    db.exec('ALTER TABLE booking_skips RENAME COLUMN "window" TO skip_window');
+  } else if (hasOld && hasNew) {
+    // Båda finns (delvis körd/manuell migration): den nya kolumnen kan
+    // ha fått defaultvärdet 'free' på gamla rader, så kopiera över
+    // gamla värden där nya kolumnen saknas eller bara har default.
+    // Ett aktivt skrivet nytt värde (late/admin) vinner alltid.
+    db.exec(`UPDATE booking_skips SET skip_window = "window"
+      WHERE (skip_window IS NULL OR skip_window = '' OR skip_window = 'free')
+        AND "window" IS NOT NULL AND "window" <> '' AND "window" <> 'free'`);
+    db.exec('ALTER TABLE booking_skips DROP COLUMN "window"');
+  } else if (!hasNew) {
+    addColumn('booking_skips', 'skip_window',
+      "TEXT NOT NULL DEFAULT 'free' CHECK(skip_window IN ('free','late','admin'))");
+  }
+})();
 db.exec('CREATE INDEX IF NOT EXISTS idx_booking_skips_worker ON booking_skips(worker_id, id DESC)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_booking_skips_booking ON booking_skips(booking_id, id DESC)');
 db.exec(`CREATE TABLE IF NOT EXISTS email_outbox (
