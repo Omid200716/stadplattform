@@ -127,5 +127,223 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  // admin logout: client clears token; verify no server session dependency + relogin
  r=await req('/api/me',{t:admin});ok('admin session before logout',r.s===200);
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'Admin2026',password:'AdminPass123'}});ok('admin relogin after logout',r.s===200);
+
+ // ---- Scheduling: buffer, skip windows, quick offers, schedule ----
+ const pad2=n=>String(n).padStart(2,'0');
+ const dk=off=>{const d=new Date();d.setDate(d.getDate()+off);return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;};
+ const dtParts=d=>({date:`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`,time:`${pad2(d.getHours())}:${pad2(d.getMinutes())}`});
+ r=await req('/api/config'); ok('config scheduling buffer 30',r.j.scheduling?.travel_buffer_minutes===30&&r.j.scheduling?.quick_offer_radius_km===25,JSON.stringify(r.j.scheduling));
+ const mkWorker=async(email,phone,lat,lng,idtag)=>{
+   const w=await reg('worker',email,phone,{hourly_rate:320,experience_years:3,bio:'Noggrann städare med erfarenhet av hemstädning och goda referenser.',skills:'Hemstädning, Kök',city:'Malmö',area:'Malmö',supplies_mode:'both',supplies_fee:0});
+   await req('/api/me',{m:'PUT',t:w.token,b:{address:'Arbetargatan 9',postal_code:'21135',city:'Malmö',area:'Malmö',swish_number:phone,lat,lng}});
+   await req('/api/me/photo',{m:'POST',t:w.token,form:fd({},'photo','p.png','image/png',png)});
+   await req('/api/worker/documents',{m:'POST',t:w.token,form:fd({doc_type:'cv'},'document','cv.pdf','application/pdf',Buffer.from('%PDF-1.4 test'))});
+   await bankid(w,'1993-03-03',idtag);
+   const a=await req(`/api/admin/users/${w.user.id}/status`,{m:'PUT',t:admin,b:{status:'approved'}});
+   ok('approve '+idtag,a.s===200,JSON.stringify(a.j).slice(0,140));
+   return w;
+ };
+ const work2=await mkWorker('e2e.arbetare2@example.se','0701234512',55.607,13.005,'e2e-worker-2');
+ const work3=await mkWorker('e2e.arbetare3@example.se','0701234513',55.608,13.006,'e2e-worker-3');
+ const workFar=await mkWorker('e2e.arbetare.far@example.se','0701234514',59.329,18.069,'e2e-worker-far');
+ const bk=async(over)=>req('/api/bookings',{m:'POST',t:cust.token,b:{serviceId:sid,hours:2,address:'Testgatan 1',postal_code:'21134',city:'Malmö',paymentMethod:'swish',supplies_choice:'worker',entry_mode:'home',photoConsent:true,lat:55.605,lng:13.003,...over}});
+ const schedDay=dk(10);
+ let x=await bk({date:schedDay,time:'09:00',hours:2,mode:'manual',workerId:work.user.id});
+ ok('sched job 09-11 created',x.s===201,JSON.stringify(x.j).slice(0,200)); const sj1=x.j.booking;
+ x=await req(`/api/bookings/${sj1.id}/accept`,{m:'POST',t:work.token,b:{}});
+ ok('sched job 09-11 accepted',x.s===200,JSON.stringify(x.j).slice(0,160));
+ const expectBlocked=async(label,resp,token,code,nextAvail)=>{
+   let resp2=resp;
+   if(resp.s===201) resp2=await req(`/api/bookings/${resp.j.booking.id}/accept`,{m:'POST',t:token,b:{}});
+   ok(label,resp2.s===409&&resp2.j.availability?.reason===code&&
+     (!nextAvail||resp2.j.availability?.next_available?.time===nextAvail||resp2.j.next_available?.time===nextAvail),
+     JSON.stringify(resp2.j).slice(0,260));
+   return resp2;
+ };
+ x=await bk({date:schedDay,time:'10:00',hours:1,mode:'manual',workerId:work.user.id});
+ await expectBlocked('overlap blocked',x,work.token,'booked_overlap');
+ x=await bk({date:schedDay,time:'11:00',hours:1,mode:'manual',workerId:work.user.id});
+ ok('tight 11:00 manual created (not hard-blocked)',x.s===201,JSON.stringify(x.j).slice(0,220)); const sj2=x.j.booking;
+ x=await req(`/api/bookings/${sj2.id}/accept`,{m:'POST',t:work.token,b:{}});
+ ok('tight accept requires travel card confirmation',x.s===409&&x.j.code==='TRAVEL_CONFIRMATION_REQUIRED'&&
+   /Jag hinner – acceptera/.test(x.j.error||'')&&/För tight – skicka vidare/.test(x.j.error||'')&&x.j.travel_plan?.tight===true&&
+   JSON.stringify(x.j.travel_plan).includes('Testgatan 1'),JSON.stringify(x.j).slice(0,360));
+ x=await req(`/api/bookings/${sj2.id}/accept`,{m:'POST',t:work.token,b:{travel_confirmed:true}});
+ ok('Ja jag hinner accepts tight job (fill day)',x.s===200,JSON.stringify(x.j).slice(0,180));
+ x=await bk({date:schedDay,time:'13:00',hours:1,mode:'manual',workerId:work.user.id});
+ ok('13:00 after gap created',x.s===201,JSON.stringify(x.j).slice(0,200)); const sj3=x.j.booking;
+ x=await req(`/api/bookings/${sj3.id}/accept`,{m:'POST',t:work.token,b:{}});
+ ok('13:00 accepted',x.s===200,JSON.stringify(x.j).slice(0,160));
+ // admin assign respects buffer
+ x=await bk({date:schedDay,time:'11:00',hours:1,mode:'auto'});
+ ok('quick pending for admin-assign test',x.s===201,JSON.stringify(x.j).slice(0,200)); const adminAssignB=x.j.booking;
+ x=await req(`/api/admin/bookings/${adminAssignB.id}/assign`,{m:'POST',t:admin,b:{worker_id:work.user.id}});
+ ok('admin assign blocked by overlap',x.s===409&&x.j.availability?.reason==='booked_overlap',JSON.stringify(x.j).slice(0,240));
+ // schedule views
+ r=await req(`/api/worker/schedule?view=day&date=${schedDay}`,{t:work.token});
+ const dayView=r.j.days?.find(d=>d.date===schedDay);
+ ok('schedule day jobs/gaps/earnings',r.s===200&&dayView?.job_count===3&&
+   dayView.earnings===sj1.worker_amount+sj2.worker_amount+sj3.worker_amount&&
+   dayView.jobs[0].exact_address.includes('Testgatan 1')&&dayView.jobs[0].travel_plan&&dayView.gaps.some(g=>g.start==='14:00'),
+   JSON.stringify(dayView).slice(0,320));
+ r=await req(`/api/worker/schedule?view=week&date=${schedDay}`,{t:work.token});
+ ok('schedule week',r.s===200&&r.j.days.length===7&&r.j.totals.job_count>=3&&r.j.totals.earnings>=dayView.earnings,JSON.stringify(r.j.totals));
+ r=await req(`/api/worker/schedule?view=month&date=${schedDay}`,{t:work.token});
+ ok('schedule month weeks',r.s===200&&r.j.days.length>=28&&r.j.weeks?.length>=4&&r.j.totals.job_count>=3,JSON.stringify(r.j.totals));
+ // tight quick offer: exact address, priority to free worker, Nej declines
+ const tightDay=dk(12);
+ x=await bk({date:tightDay,time:'09:00',hours:2,mode:'manual',workerId:work.user.id});
+ const tightPrev=x.j.booking;
+ x=await req(`/api/bookings/${tightPrev.id}/accept`,{m:'POST',t:work.token,b:{travel_confirmed:true}});
+ ok('tight scenario prev accepted',x.s===200,JSON.stringify(x.j).slice(0,160));
+ x=await bk({date:tightDay,time:'11:00',hours:1,mode:'auto',address:'Lundagatan 1',
+   postal_code:'22221',city:'Lund',lat:55.7047,lng:13.1910});
+ ok('tight quick booking created',x.s===201&&x.j.eligible_workers>=2,JSON.stringify(x.j).slice(0,220));
+ const tightB=x.j.booking;
+ r=await req('/api/admin/scheduling',{t:admin});
+ const tightOffers=r.j.offers.filter(o=>o.booking_id===tightB.id);
+ const tightWorkOffer=tightOffers.find(o=>o.worker_id===work.user.id);
+ const freeWorkOffer=tightOffers.find(o=>o.worker_id===work2.user.id);
+ ok('free/nearer prioritized over tight worker',!!tightWorkOffer&&!!freeWorkOffer&&
+   freeWorkOffer.priority_score>tightWorkOffer.priority_score,
+   JSON.stringify(tightOffers.map(o=>({w:o.worker_id,p:o.priority_score}))));
+ r=await req('/api/worker/offers',{t:work.token});
+ const myTightOffer=r.j.offers.find(o=>o.booking_id===tightB.id);
+ ok('tight offer exact address + travel card plan',!!myTightOffer&&
+   myTightOffer.exact_address.includes('Lundagatan 1')&&myTightOffer.travel_plan?.tight===true&&
+   /Restidskort/.test(myTightOffer.travel_plan?.question||'')&&myTightOffer.travel_plan?.card_status==='yellow',
+   JSON.stringify(myTightOffer).slice(0,420));
+ x=await req(`/api/bookings/${tightB.id}/accept`,{m:'POST',t:work.token,b:{}});
+ ok('tight quick accept blocked without Ja',x.s===409&&x.j.code==='TRAVEL_CONFIRMATION_REQUIRED',
+   JSON.stringify(x.j).slice(0,280));
+ x=await req(`/api/worker/offers/${myTightOffer.id}/decline`,{m:'POST',t:work.token,
+   b:{reason:'Hinner inte till nästa adress'}});
+ ok('För tight decline offer no penalty',x.s===200&&x.j.declined===true&&x.j.penalty===false,
+   JSON.stringify(x.j).slice(0,220));
+ x=await req(`/api/bookings/${tightB.id}/accept`,{m:'POST',t:work2.token,b:{travel_confirmed:true}});
+ ok('free worker accepts after decline',x.s===200,JSON.stringify(x.j).slice(0,180));
+ // quick offers: nearby eligible only, email queue, seen does not reserve
+ const quickDay=dk(11);
+ x=await bk({date:quickDay,time:'09:00',hours:2,mode:'auto'});
+ ok('quick booking created',x.s===201&&x.j.eligible_workers>=3,JSON.stringify(x.j).slice(0,220)); const qb=x.j.booking;
+ r=await req('/api/admin/scheduling',{t:admin});
+ const qOffers=r.j.offers.filter(o=>o.booking_id===qb.id);
+ ok('offers to nearby, not far worker',qOffers.some(o=>o.worker_id===work2.user.id)&&
+   qOffers.some(o=>o.worker_id===work3.user.id)&&!qOffers.some(o=>o.worker_id===workFar.user.id),
+   JSON.stringify(qOffers.map(o=>o.worker_id)));
+ ok('offer email queued test mode',r.j.email_outbox.some(m=>m.booking_id===qb.id&&m.status==='test'),
+   JSON.stringify(r.j.email_outbox.filter(m=>m.booking_id===qb.id)).slice(0,240));
+ r=await req('/api/worker/offers',{t:work2.token});
+ const myOffer=r.j.offers.find(o=>o.booking_id===qb.id);
+ ok('worker offer exact address/pay/distance/travel',!!myOffer&&myOffer.worker_amount>0&&
+   myOffer.distance_km!==null&&myOffer.postal_code==='21134'&&myOffer.exact_address.includes('Testgatan 1')&&
+   myOffer.travel_plan?.legs?.length>=1,JSON.stringify(myOffer).slice(0,360));
+ r=await req('/api/admin/scheduling',{t:admin});
+ ok('offer email exact address + travel',r.j.email_outbox.some(m=>m.booking_id===qb.id&&
+   (m.body||'').includes('Testgatan 1')&&/restid/i.test(m.body||'')),
+   JSON.stringify(r.j.email_outbox.filter(m=>m.booking_id===qb.id)).slice(0,320));
+ x=await req(`/api/worker/offers/${myOffer.id}/seen`,{m:'POST',t:work2.token,b:{}});
+ ok('seen does not reserve',x.s===200&&x.j.reserves_nothing===true,JSON.stringify(x.j));
+ x=await req(`/api/bookings/${qb.id}/accept`,{m:'POST',t:work3.token,b:{}});
+ ok('first accept wins after other read',x.s===200,JSON.stringify(x.j).slice(0,180));
+ x=await req(`/api/bookings/${qb.id}/accept`,{m:'POST',t:work2.token,b:{}});
+ ok('second accept gets taken',x.s===409,JSON.stringify(x.j).slice(0,200));
+ r=await req('/api/admin/scheduling',{t:admin});
+ ok('admin sees accepted+taken offers',r.j.offers.some(o=>o.booking_id===qb.id&&o.worker_id===work3.user.id&&o.status==='accepted')&&
+   r.j.offers.some(o=>o.booking_id===qb.id&&o.worker_id===work2.user.id&&o.status==='taken'));
+ // free skip >24h reopens, excludes skipper
+ x=await req(`/api/bookings/${qb.id}/skip`,{m:'POST',t:work3.token,b:{reason:'Familjeskäl'}});
+ ok('free skip >24h',x.s===200&&x.j.window==='free'&&x.j.booking?.status==='pending'&&!x.j.booking?.worker_id,
+   JSON.stringify(x.j).slice(0,260));
+ r=await req('/api/admin/scheduling',{t:admin});
+ ok('skip recorded + redispatched excl skipper',r.j.skips.some(s=>s.booking_id===qb.id&&s.window==='free')&&
+   r.j.offers.some(o=>o.booking_id===qb.id&&o.round>=2&&o.worker_id===work2.user.id&&['sent','seen'].includes(o.status))&&
+   !r.j.offers.some(o=>o.booking_id===qb.id&&o.round>=2&&o.worker_id===work3.user.id));
+ notifs=(await req('/api/notifications',{t:cust.token})).j;
+ const cn=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
+ ok('customer notified of skip',cn.some(n=>/städare har ändrats|andra närliggande/i.test((n.title||'')+' '+(n.body||''))));
+ x=await req(`/api/bookings/${qb.id}/accept`,{m:'POST',t:work3.token,b:{}});
+ ok('skipper cannot re-accept',x.s>=400&&x.j.code==='JOB_SKIPPED_BY_YOU',JSON.stringify(x.j).slice(0,180));
+ x=await req(`/api/bookings/${qb.id}/accept`,{m:'POST',t:work2.token,b:{}});
+ ok('reopened job accepted by other',x.s===200,JSON.stringify(x.j).slice(0,180));
+ // late skip 24-2h with penalty; <2h blocked; admin release anytime
+ const openWide=async(token,date)=>req('/api/worker/calendar',{m:'PUT',t:token,b:{exceptions:[{date,status:'available',start_time:'00:00',end_time:'23:59'}]}});
+ const lateStart=new Date(Date.now()+12*3600e3); lateStart.setMinutes(0,0,0);
+ const lp=dtParts(lateStart);
+ await openWide(work2.token,lp.date);
+ x=await bk({date:lp.date,time:lp.time,hours:1,mode:'manual',workerId:work2.user.id});
+ ok('late-skip job created',x.s===201,JSON.stringify(x.j).slice(0,220)); const lateB=x.j.booking;
+ x=await req(`/api/bookings/${lateB.id}/accept`,{m:'POST',t:work2.token,b:{}});
+ ok('late-skip job accepted',x.s===200,JSON.stringify(x.j).slice(0,180));
+ x=await req(`/api/bookings/${lateB.id}/skip`,{m:'POST',t:work2.token,b:{reason:'Sjuk'}});
+ ok('late skip 24-2h warning+penalty',x.s===200&&x.j.window==='late'&&x.j.penalty_points===5&&!!x.j.warning,
+   JSON.stringify(x.j).slice(0,280));
+ r=await req('/api/worker/visibility',{t:work2.token});
+ ok('reliability penalty recorded',r.j.visibility?.metrics?.late_skips>=1&&
+   r.j.visibility?.metrics?.reliability_penalty_points>=5,JSON.stringify(r.j.visibility?.metrics));
+ const soonStart=new Date(Date.now()+60*60e3); soonStart.setMinutes(0,0,0);
+ if(soonStart.getTime()<=Date.now()+30*60e3) soonStart.setHours(soonStart.getHours()+1);
+ const sp2=dtParts(soonStart);
+ await openWide(work2.token,sp2.date);
+ x=await bk({date:sp2.date,time:sp2.time,hours:1,mode:'manual',workerId:work2.user.id});
+ ok('soon job created',x.s===201,JSON.stringify(x.j).slice(0,220)); const soonB=x.j.booking;
+ x=await req(`/api/bookings/${soonB.id}/accept`,{m:'POST',t:work2.token,b:{}});
+ ok('soon job accepted',x.s===200,JSON.stringify(x.j).slice(0,180));
+ x=await req(`/api/bookings/${soonB.id}/skip`,{m:'POST',t:work2.token,b:{}});
+ ok('skip <2h blocked contact admin',x.s===409&&x.j.code==='SKIP_TOO_LATE'&&/admin/i.test(x.j.error||''),
+   JSON.stringify(x.j).slice(0,240));
+ x=await req(`/api/admin/bookings/${soonB.id}/release`,{m:'POST',t:admin,b:{reason:'Akut'}});
+ ok('admin release anytime',x.s===200&&x.j.window==='admin'&&x.j.booking?.status==='pending',
+   JSON.stringify(x.j).slice(0,240));
+ r=await req('/api/admin/scheduling',{t:admin});
+ ok('admin scheduling counts',r.j.counts.skips.free>=1&&r.j.counts.skips.late>=1&&r.j.counts.skips.admin>=1&&
+   (r.j.counts.email.test||0)>=1,JSON.stringify(r.j.counts));
+
+ // Smart day planner, income goal, problem center, sick replacement, reminders
+ x=await bk({date:quickDay,time:'13:00',hours:1,mode:'auto'});
+ ok('gap job created',x.s===201,JSON.stringify(x.j).slice(0,200)); const gapB=x.j.booking;
+ r=await req(`/api/worker/day-plan?date=${quickDay}`,{t:work2.token});
+ ok('day plan route+gaps+suggested fits gap',r.s===200&&r.j.jobs.some(j=>j.id===qb.id)&&
+   r.j.gaps.length>=1&&r.j.suggested_jobs.some(j=>j.id===gapB.id&&j.fits_gap&&
+   j.pay_breakdown?.service_fee>=0&&j.pay_breakdown?.estimated_net>0&&
+   j.accept_label==='Jag hinner – acceptera'&&j.decline_label==='För tight – skicka vidare'),
+   JSON.stringify(r.j).slice(0,400));
+ r=await req('/api/worker/offers',{t:work2.token});
+ const gapOffer=r.j.offers.find(o=>o.booking_id===gapB.id);
+ ok('offer pay breakdown tax/service',!!gapOffer&&gapOffer.pay_breakdown.customer_paid>
+   gapOffer.pay_breakdown.worker_total_gross&&gapOffer.pay_breakdown.estimated_tax>0&&
+   gapOffer.travel_plan.card_status,JSON.stringify(gapOffer).slice(0,360));
+ r=await req('/api/worker/income-goal',{m:'PUT',t:work2.token,b:{goal:15000}});
+ r=await req('/api/worker/income-goal?month='+quickDay.slice(0,7),{t:work2.token});
+ ok('income goal set+progress',r.s===200&&r.j.goal===15000&&r.j.total_planned>0&&
+   r.j.remaining===15000-r.j.total_planned&&r.j.progress_pct>0,JSON.stringify(r.j));
+ r=await req('/api/worker/price-suggestion',{t:work2.token});
+ ok('price suggestion',r.s===200&&(r.j.suggested_rate>0||r.j.suggestion?.suggested_rate>0),JSON.stringify(r.j).slice(0,200));
+ r=await req('/api/admin/problem-center',{t:admin});
+ ok('admin problem center',r.s===200&&r.j.counts.late_skips>=1&&r.j.counts.unassigned>=1&&
+   Array.isArray(r.j.complaints)&&Array.isArray(r.j.sos),JSON.stringify(r.j.counts));
+ // reminder 30m app+email, then sick replacement <2h
+ let sickStart=new Date(Date.now()+25*60e3); sickStart.setSeconds(0,0);
+ if(sickStart.getHours()>=23){sickStart=new Date(sickStart);sickStart.setDate(sickStart.getDate()+1);sickStart.setHours(0,20,0,0);}
+ const skp=dtParts(sickStart); await openWide(work2.token,skp.date);
+ x=await bk({date:skp.date,time:skp.time,hours:1,mode:'manual',workerId:work2.user.id});
+ ok('soon sick job created',x.s===201,JSON.stringify(x.j).slice(0,200)); const sickB=x.j.booking;
+ x=await req(`/api/bookings/${sickB.id}/accept`,{m:'POST',t:work2.token,b:{travel_confirmed:true}});
+ ok('soon sick job accepted',x.s===200,JSON.stringify(x.j).slice(0,200));
+ r=await req('/api/admin/reminders/process',{m:'POST',t:admin,b:{simulate_now:new Date(sickStart.getTime()-25*60e3).toISOString()}});
+ ok('reminders processed',r.s===200&&r.j.reminders>=1,JSON.stringify(r.j));
+ r=await req('/api/admin/scheduling',{t:admin});
+ ok('30m reminder email with pay/travel',r.j.email_outbox.some(m=>m.booking_id===sickB.id&&
+   m.kind==='job_reminder_30m'&&/serviceavgift/i.test(m.body)&&/beräknad skatt/i.test(m.body)&&
+   m.body.includes('Testgatan 1')),JSON.stringify(r.j.email_outbox.filter(m=>m.booking_id===sickB.id)).slice(0,400));
+ notifs=(await req('/api/notifications',{t:work2.token})).j;
+ const wn=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
+ ok('30m reminder in app',wn.some(n=>/30 minuter/.test((n.title||'')+' '+(n.body||''))));
+ x=await req(`/api/bookings/${sickB.id}/skip`,{m:'POST',t:work2.token,b:{sick:true,reason:'Sjuk'}});
+ ok('sick skip <2h replacement search',x.s===200&&x.j.sick===true&&x.j.replacement_search===true&&
+   x.j.booking?.status==='pending'&&!x.j.booking?.worker_id,JSON.stringify(x.j).slice(0,300));
+ notifs=(await req('/api/notifications',{t:admin})).j;
+ const an=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
+ ok('admin alerted sick replacement',an.some(n=>/sjuk/i.test((n.title||'')+' '+(n.body||''))));
  console.log(`\nE2E ${results.filter(x=>x[1]).length}/${results.length} PASS`);
 }catch(e){console.error('E2E FAILED',e.message);console.error(log.slice(-3000));process.exitCode=1;}finally{srv.kill();try{fs.unlinkSync(db)}catch{}}})();

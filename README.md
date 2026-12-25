@@ -213,6 +213,55 @@ Registreringen sker i **två steg** för både kund och arbetare:
   städarens maskerade bankkonto och knapp för test-utbetalning,
   recensioner, serviceavgift och tjänstehantering.
 
+## Schema, restid, skip & erbjudanden (snabbokning)
+
+- **Inga överlapp, restid per adress:** En arbetare kan aldrig acceptera
+  överlappande uppdrag – det blockeras alltid. Mellan uppdrag beräknas
+  avstånd och uppskattad restid från föregående adress (eller
+  hem/färsk liveposition) och till nästa adress, plus en
+  säkerhetsbuffert (standard 30 min, `TRAVEL_BUFFER_MINUTES` eller
+  inställningen `travel_buffer_minutes`). Är luckan mindre än
+  restid + buffert är övergången **tight**: arbetaren får frågan
+  **restidskort** (grön/gul/röd) med adresser, avstånd, restid och
+  lucka, och väljer **”Jag hinner – acceptera”** eller **”För tight – skicka vidare”**
+  (`travel_confirmed: true`) för att acceptera. Annars svarar hen
+  **Nej/skippa** utan påföljd och uppdraget prioriteras till närmare
+  eller ledigare arbetare. Regeln gäller manuell bokning,
+  snabbokning/erbjudande, accepterande, återkommande bokning,
+  admin-tilldelning (kräver uttrycklig override vid tight) och extra
+  tid. Dagen och veckan kan fyllas, även med korta luckor, när
+  arbetaren bekräftar att hen hinner.
+- **Skip av accepterat uppdrag:** Mer än 24 timmar före start kan
+  arbetaren skippa gratis – uppdraget öppnas direkt för närliggande
+  arbetare och kund/admin notifieras. Mellan 24 och 2 timmar före start
+  är skip tillåtet men ger varning och 5 pålitlighetspoäng som sänker
+  synligheten. Mindre än 2 timmar före start kan arbetaren inte skippa
+  i appen, utan måste kontakta admin (SOS vid akut fara). Admin kan
+  alltid släppa/omfördela ett uppdrag. Att avböja ett erbjudande före
+  accept (`POST /api/worker/offers/:id/decline` eller
+  `POST /api/bookings/:id/decline-offer`) ger aldrig påföljd; en
+  manuell förfrågan som avböjs öppnas som snabbokning till andra.
+- **Erbjudanden vid snabbokning:** Bokningen skickas till alla
+  granskade, behöriga arbetare inom radien (standard 25 km,
+  `QUICK_OFFER_RADIUS_KM`) som inte överlappar tiden, prioriterade
+  närmare/ledigare först och tight övergång sist, som popup/notis i
+  appen och e-post via Brevo/Resend om det är konfigurerat (annars
+  testlogg i e-postkön). Popup, notis och e-post visar **exakt adress**,
+  datum, tid, längd, tjänst, avstånd, reseplan (föregående/nästa
+  uppdrag eller hem/liveposition, restid + buffert, lucka) och
+  arbetarlön. Att läsa erbjudandet reserverar ingenting: första
+  accepterande vinner atomärt, övriga får besked att uppdraget är taget.
+  Erbjudanden går ut efter `QUICK_OFFER_TTL_MINUTES` (standard 120 min),
+  senast vid uppdragets start.
+- **Arbetarens schema:** Egen sida **Schema** i mobilmenyn med
+  dag-/vecka-/månadsvy: uppdrag med exakt adress och reseplan, lediga
+  luckor, inkomst per dag/vecka och tryck på uppdrag för stegflödet.
+  Kalendern för arbetsdagar/blockerade dagar nås från schemat.
+- **Admin:** Fliken **Erbjudanden & skip** visar erbjudanden
+  (skickade/lästa/accepterade/tagna/utgångna/nej) med adress,
+  prioritetspoäng, skip med varningspoäng och e-postkön. Admin
+  släpper/omfördelar uppdrag från bokningslistan.
+
 ## Material & utrustning (självständiga städare)
 
 Städarna på Dclean är **självständiga** och ansvarar själva för sitt
@@ -262,8 +311,9 @@ material någonstans för att kunna jobba.
   genomföras och betalas via Dclean i **12 månader**; vid brott kan
   kontot stängas av och serviceavgiften krävas in. Villkorstexten hämtas
   från `GET /api/terms`.
-- **Kontaktuppgifter dolda:** lediga uppdrag visar bara område/postnummer
-  – ingen exakt adress, anteckning eller telefon/e-post. Privata
+- **Kontaktuppgifter dolda:** granskade arbetare ser exakt
+  uppdragsadress i erbjudandet för att kunna bedöma restiden, men inga
+  anteckningar, insläppskoder eller telefon/e-post före accept. Privata
   telefonnummer/e-post visas **aldrig** för kund/arbetare, inte ens efter
   accept: all kontakt sker via chatt och samtal i appen (dolda nummer),
   se ”Kommunikation i appen” nedan.
@@ -1310,3 +1360,28 @@ visar den i alla steg och öppnar guiden på steg 1. Snabbokning använder
 samma guide med snabbmatchning. Varje steg valideras separat, utkastet
 bevaras fram och tillbaka, och lyckad bokning visas på en egen
 bekräftelsesida.
+
+
+## Enkla sidor: dagsplan, inkomstmål, problemcenter
+
+- **Erbjudande (egen sida + popup):** exakt adress, restidskort
+  (grön/gul/röd: föregående adress → nästa adress, avstånd, restid,
+  buffert, ledig lucka, åk senast) och arvode med kundpris,
+  serviceavgift, beräknad skatt och kvar efter skatt. Knapparna är
+  **Jag hinner – acceptera** (ett tryck) och
+  **För tight – skicka vidare** (ingen påföljd).
+- **Smart dagsplanering** (`GET /api/worker/day-plan?date=`): dagens
+  rutt i ordning, lediga luckor och närliggande lediga uppdrag som
+  passar i luckorna.
+- **Inkomstmål** (`GET/PUT /api/worker/income-goal`): mål per månad,
+  klart + accepterat, framsteg och ca antal uppdrag kvar.
+- **Prisförslag** finns på sidan Pris & material.
+- **Påminnelser:** app + e-post till accepterad arbetare 24 h, 2 h och
+  30 min före start med adress, tid, restid och arvodesuppdelning.
+- **Sjuk/sen skip:** ersättare söks automatiskt (erbjudande till
+  närliggande arbetare) och admin varnas direkt. "Jag är sjuk" fungerar
+  även mindre än 2 timmar före start.
+- **Boka samma städare igen** med ett tryck på kundens startsida.
+- **Admin problemcenter** (`GET /api/admin/problem-center`): bara
+  reklamationer, SOS, sena skip och uppdrag utan städare. Admin landar
+  där; kund/arbetare landar på enkla startsidor per roll.
