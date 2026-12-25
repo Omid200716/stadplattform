@@ -556,13 +556,13 @@ const DELAY_OPTIONS = [10, 20, 30];     // snabbknappar "Jag blir X min sen"
 const EXTRA_TIME_OPTIONS = [30, 60, 90, 120];
 const EARLY_FINISH_MIN_BILLED_MINUTES = 60; // minst 1 timme debiteras vid klart tidigare
 
-const TERMS_VERSION = '2026-12-25.2';
+const TERMS_VERSION = '2026-12-25.3';
 const TERMS_TEXT = [
   'Registrering sker i två steg. Steg 1: namn, mobilnummer, e-post, aktiveringskod via e-post eller SMS, lösenord och godkända villkor. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare om kontot aktiverades via e-post. Steg 2 efter inloggning: komplettera profilen enligt checklistan i appen (arbetare: profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID; kund: adress, betalning/Swish och Mobilt BankID). Arbetaren syns inte i katalogen och kan inte ta uppdrag, och kunden kan inte boka, förrän de obligatoriska punkterna är klara. Dclean skickar påminnelser tills profilen är komplett.',
   'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader från första bokningen mellan kund och arbetare.',
   'Det är inte tillåtet att kringgå plattformen genom att avtala eller betala direkt utanför Dclean, eller att dela kontaktuppgifter i syfte att göra det.',
   'Vid brott mot villkoren kan Dclean stänga av kontot och kräva in den serviceavgift som skulle ha betalats för de kringgångna bokningarna.',
-  'Betalningen hålls av Dclean tills arbetet är slutfört. Kunden har 48 timmar efter slutfört arbete att bekräfta att hen är nöjd eller reklamera; annars släpps betalningen automatiskt till arbetaren.',
+  'Betalningen godkänns och reserveras av kunden vid bokning och hålls av Dclean under arbetet. Kunden behöver inte bekräfta efter städningen: betalningen släpps automatiskt till arbetaren 48 timmar efter slutfört arbete om kunden inte reklamerat. Kunden kan valfritt trycka Allt bra för att släppa betalningen tidigare. Feedback och dricks är alltid valfria och påverkar aldrig utbetalningen.',
   'Varje arbetare har ett personligt Dclean-ID och digitalt ID-kort. Endast den arbetare som accepterat uppdraget får utföra det – att skicka en ersättare eller låna ut sitt konto/ID är förbjudet utan Dcleans skriftliga godkännande i förväg. Kunden kontrollerar ID-kortet (foto, namn, Dclean-ID och engångskod) vid dörren innan arbetet startar.',
   'Om en annan person än den bokade arbetaren dyker upp ska kunden inte släppa in personen, utan kontakta Dclean. Brott mot ersättarförbudet leder till avstängning av kontot och spärr av arbetar-ID:t.',
   'Under uppdraget följer kunden stegen live i appen (på väg, på plats, pågår, pausad, klar). Arbetaren kan frivilligt dela sin ungefärliga position under på-väg-fasen; delningen stoppas vid ankomst. Vid hinder på plats pausar arbetaren uppdraget med angiven anledning och kan kontakta admin direkt från uppdraget.',
@@ -570,7 +570,7 @@ const TERMS_TEXT = [
   'Kommunikation mellan kund och arbetare sker i Dcleans chatt och samtal i appen, kopplade till bokningen. Chatten öppnas när arbetaren accepterat uppdraget och stängs efter avslutat arbete och reklamationsfönstret. Telefonnummer, e-postadresser och länkar får inte delas i chatten, och privata nummer visas aldrig – samtal kopplas via Dclean med dolda nummer. Dclean admin kan läsa chatten vid tvist eller reklamation.',
   'Återkommande bokning: kunden kan boka samma städare varje vecka (10 % rabatt), varannan vecka (5 %) eller var fjärde vecka (3 %). Varje tillfälle blir en egen bokning som betalas och hålls på samma sätt som en vanlig bokning. Kunden kan pausa serien, hoppa över nästa tillfälle eller avsluta serien när som helst i appen; redan genererade kommande tillfällen avbokas då utan avgift. Påminnelse skickas före varje tillfälle.',
   'Avbokning: gratis fram till 24 timmar före bokad starttid. Avbokar kunden senare ett uppdrag som städaren accepterat tas en avbokningsavgift på 50 % av priset; städaren får avgiften minus Dcleans serviceavgift som ersättning för den reserverade tiden och resten av priset återbetalas till kunden. Bokningar som ännu inte accepterats kan alltid avbokas gratis.',
-  'Dricks: kunden kan efter slutfört arbete lämna dricks i appen. Dricksen går oavkortat till städaren (ingen serviceavgift) och betalas ut tillsammans med eller efter den ordinarie utbetalningen.',
+  'Dricks: kunden kan valfritt och diskret efter feedback lämna dricks i appen. Dricksen går oavkortat till städaren (ingen serviceavgift) och betalas ut tillsammans med eller efter den ordinarie utbetalningen.',
   'Arbetarnivåer: städare delas in i Brons, Silver (minst 20 slutförda jobb, betyg minst 4,5 och minst 10 recensioner) och Guld (minst 50 jobb, betyg minst 4,7 och minst 25 recensioner). Guld-städare visas först i katalogen.',
   'Material och utrustning: städarna på Dclean är självständiga och ansvarar själva för sitt arbetsmaterial. Dclean levererar, lagerhåller och kör inte ut några medel eller utrustning, och städaren hämtar inget material från Dclean. I arbetarprofilen framgår om städaren tar med egna medel/utrustning, använder kundens, eller erbjuder båda alternativen. Vid bokning väljer kunden materialalternativ som städaren erbjuder; om städaren tar med eget material kan ett tillägg per tillfälle tillkomma, som visas före betalning och går oavkortat till städaren. Väljer kunden att tillhandahålla material ska medel, trasor/mopp och fungerande dammsugare finnas framställda enligt checklistan i appen före bokad starttid. Saknas överenskommet material på plats kan arbetet pausas eller begränsas, och kunden ansvarar för att checklistan är uppfylld.',
   'Insläpp: kunden väljer vid bokning hur städaren kommer in. (1) Kunden är hemma och kontrollerar städarens ID-kort vid dörren innan arbetet startar. (2) Nyckel/kodlåda: kunden lämnar instruktioner i appen som bara visas för den accepterade städaren efter att betalningen hålls av Dclean; städaren checkar in på plats och bekräftar insläppet i appen. Kunden ansvarar för att nyckel/kod fungerar och bör byta kod efter städningen. (3) Fjärrverifiering: städaren checkar in med position och foto vid dörren, och arbetet får starta först när kunden godkänt i appen; svarar kunden inte inom 15 minuter kan Dclean admin godkänna efter kontroll av incheckning och foto.',
@@ -778,14 +778,14 @@ function supportAssistantAnswer(input = {}) {
     if (role === 'worker' && ctx.earnings) {
       const e = ctx.earnings;
       answer = `Ditt tillgängliga saldo är ${e.balance_available} kr. ` +
-        `${e.balance_awaiting_confirmation} kr väntar på kundbekräftelse (48 timmar efter slutfört jobb), ` +
+        `${e.balance_awaiting_confirmation} kr släpps automatiskt efter 48 timmars reklamationsfönster, ` +
         `${e.balance_frozen_dispute} kr är fryst vid reklamation och totalt har du tjänat ${e.total_earned} kr ` +
-        `(${e.total_paid_out} kr utbetalt). Pengarna hålls av Dclean under jobbet och släpps när kunden bekräftar ` +
-        'att hen är nöjd, eller automatiskt efter 48 timmar utan reklamation. Se allt under Konto → Saldo.';
+        `(${e.total_paid_out} kr utbetalt). Kunden godkände och reserverade betalningen vid bokning; ` +
+        'den släpps automatiskt 48 timmar efter slutfört jobb om ingen reklamation görs. Kunden behöver inte bekräfta. Se datum under Konto → Saldo.';
     } else {
-      answer = 'Betalningen hålls av Dclean under städningen. Efter slutfört arbete har du 48 timmar att ' +
-        'bekräfta att du är nöjd (pengarna släpps direkt till städaren) eller reklamera (utbetalningen fryses). ' +
-        'Säger du inget på 48 timmar släpps betalningen automatiskt. Priset visas uppdelat vid bokning: ' +
+      answer = 'Du godkänner och reserverar betalningen vid bokning. Efter städningen behöver du inte göra något: ' +
+        'betalningen släpps automatiskt efter 48 timmar om du inte reklamerar. Reklamerar du fryses utbetalningen. ' +
+        'Feedback och dricks är valfria och påverkar aldrig utbetalningen. Priset visas uppdelat vid bokning: ' +
         'arbetspris (timpris × timmar, varav serviceavgift) + eventuellt materialtillägg som går oavkortat till städaren.';
     }
     act('balance', role === 'worker' ? 'Konto → Saldo' : 'Mina bokningar', role === 'worker' ? 'balance' : 'bookings');

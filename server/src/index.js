@@ -285,7 +285,8 @@ function insertChatSystemMessage(b, sender, body) {
   return info.lastInsertRowid;
 }
 // Avsluta uppdrag (används av /complete och godkänt "Klart tidigare"):
-// betalningen hålls vidare i 48h för bekräftelse/reklamation.
+// betalningen reserverades vid bokning och släpps automatiskt efter
+// 48h reklamationsfönster – kunden behöver aldrig bekräfta.
 function finishBooking(booking, actor, eventMessage) {
   const now = new Date();
   const deadline = new Date(now.getTime() + CONFIRM_WINDOW_MS);
@@ -300,10 +301,10 @@ function finishBooking(booking, actor, eventMessage) {
     .run(sqlTime(deadline).slice(0, 10), booking.id);
   recordEvent(booking.id, actor.id, 'completed', eventMessage);
   const fresh = db.prepare('SELECT * FROM bookings WHERE id=? ').get(booking.id);
-  notify(fresh.customer_id, 'Städningen är klar!',
-'Bekräfta att du är nöjd inom 48 timmar, eller reklamera om något inte blev bra. Annars släpps betalningen automatiskt till städaren.');
-  if (fresh.worker_id) notify(fresh.worker_id, 'Jobbet klart – betalning på väg',
-`${fresh.worker_amount} kr släpps när kunden bekräftat nöjdhet, eller automatiskt efter 48 timmar utan reklamation.`);
+  notify(fresh.customer_id, 'Städningen är klar',
+'Städningen är klar. Du behöver inte göra något. Reklamera inom 48h om något är fel');
+  if (fresh.worker_id) notify(fresh.worker_id, 'Jobbet klart – automatisk utbetalning',
+`${fresh.worker_amount} kr släpps automatiskt ${sqlTime(deadline).slice(0,10)} efter 48 timmar, om kunden inte reklamerar. Kunden behöver inte bekräfta.`);
   return fresh;
 }
 // Avbryt p.g.a. "kommer inte in" efter timern: 50 % av arbetspriset i
@@ -345,7 +346,8 @@ function cancelForNoAccess(booking, actor) {
 
 const CONFIRM_WINDOW_MS = 48 * 3600 * 1000;
 function sqlTime(date) { return date.toISOString().slice(0, 19).replace('T', ''); }
-// Släpp betalningar där 48h gått utan reklamation (kundens tystnad = nöjd).
+// Släpp betalningar automatiskt när 48h reklamationsfönster gått utan
+// reklamation. Ingen kundbekräftelse krävs någonsin.
 //`now`kan simuleras i test (se admin-endpointen nedan).
 function processDueConfirmations(now = new Date()) {
   const due = db.prepare(`SELECT b.id, b.worker_id, b.worker_amount, b.customer_id
@@ -358,9 +360,9 @@ function processDueConfirmations(now = new Date()) {
       released_at=?, payout_date=? WHERE booking_id=? AND payout_status= 'awaiting_confirmation'`)
       .run(sqlTime(now), sqlTime(now).slice(0, 10), b.id);
     if (b.worker_id) notify(b.worker_id, 'Betalning släppt',
-`48 timmar har gått utan reklamation – ${b.worker_amount} kr för bokning #${b.id} är nu släppt till ditt saldo.`);
+`48 timmar har gått utan reklamation – ${b.worker_amount} kr för bokning #${b.id} har släppts automatiskt till ditt saldo.`);
     notify(b.customer_id, 'Betalningen har släppts',
-`48 timmar har gått sedan städningen (bokning #${b.id}) utan reklamation, så betalningen har släppts till städaren.`);
+`Reklamationstiden på 48 timmar har gått ut utan reklamation, så betalningen för bokning #${b.id} har släppts automatiskt till städaren. Du behövde inte göra något.`);
   });
   return due.length;
 }
@@ -1013,6 +1015,17 @@ function decorateBooking(row, viewer) {
     deadline: b.confirmation_deadline || '',
     outcomes: ['recleaning', 'discount', 'full_payout'],
     text: 'Inte nöjd? Reklamera i appen inom 48 timmar med beskrivning och bild. Utbetalningen fryses och admin beslutar om omstädning, prisavdrag eller full utbetalning.' };
+  b.payment_auto = {
+    confirmation_required: false,
+    complaint_window_hours: 48,
+    complaint_deadline: b.confirmation_deadline || '',
+    auto_release_at: b.confirmation_deadline || '',
+    auto_payout_date: b.confirmation_deadline ? String(b.confirmation_deadline).slice(0, 10) : (b.payout_date || ''),
+    optional_early_release: b.payment_status === 'awaiting_confirmation' && b.dispute_status !== 'open',
+    feedback_optional: true,
+    tip_optional: true,
+    text: 'Du behöver inte göra något. Betalningen släpps automatiskt efter 48 timmar om ingen reklamation görs.',
+  };
   try {
     const sos = db.prepare("SELECT * FROM sos_alerts WHERE booking_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(b.id);
     b.sos = sos ? { active: true, id: sos.id, created_at: sos.created_at,
@@ -2748,13 +2761,15 @@ app.post('/api/bookings/:id/rebook', auth, requireRole('customer'), requireAdult
     booking: decorateBooking(db.prepare(bookingSelect +'WHERE b.id=? ').get(bookingId), req.user) });
 });
 
-// Dricks efter slutfört arbete: går oavkortat till städaren.
+// Dricks är valfri och diskret efter feedback; blockerar aldrig utbetalning.
 app.post('/api/bookings/:id/tip', auth, requireRole('customer'), (req, res) => {
   const booking = db.prepare('SELECT * FROM bookings WHERE id=? ').get(req.params.id);
   if (!booking) return res.status(404).json({ error: 'Bokningen finns inte'});
   if (booking.customer_id !== req.user.id) return res.status(403).json({ error: 'Detta är inte din bokning'});
   if (!['completed', 'reviewed'].includes(booking.status) || !booking.worker_id)
     return res.status(409).json({ error: 'Du kan ge dricks först när städningen är slutförd'});
+  if (booking.status !== 'reviewed')
+    return res.status(409).json({ error: 'Dricks visas valfritt efter feedback och påverkar aldrig utbetalningen'});
   const amount = Math.round(Number(req.body?.amount));
   if (!(amount >= 10 && amount <= 2000))
     return res.status(400).json({ error: 'Dricksen måste vara mellan 10 och 2 000 kr'});
@@ -3272,7 +3287,7 @@ app.post('/api/bookings/:id/resume', auth, requireRole('worker'), (req, res) => 
   liveResponse(req, res, booking.id, { pause_seconds: pauseSeconds });
 });
 
-// Avsluta: betalningen hålls vidare i 48h (bekräftelse/reklamation).
+// Avsluta: betalningen släpps automatiskt efter 48h reklamationsfönster.
 app.post('/api/bookings/:id/complete', auth, requireRole('worker'), (req, res) => {
   const booking = liveBooking(req, res, { workerOnly: true }); if (!booking) return;
   if (booking.status !== 'in_progress')
@@ -4143,6 +4158,7 @@ app.post('/api/admin/sos/:id/resolve', auth, requireRole('admin'), (req, res) =>
 
 // Live-vy för en bokning: status, händelselogg och meddelandetråd.
 app.get('/api/bookings/:id/live', auth, (req, res) => {
+  processDueConfirmations();
   const booking = db.prepare(bookingSelect +'WHERE b.id=? ').get(req.params.id);
   if (!booking) return res.status(404).json({ error: 'Bokningen finns inte'});
   const isAdmin = req.user.role === 'admin';
@@ -4481,7 +4497,8 @@ app.delete('/api/bookings/:id/photos/:photoId', auth, requireRole('worker'), (re
   res.json({ ok: true, ...bookingPhotosPayload(booking.id) });
 });
 
-// Kund bekräftar nöjdhet -> betalningen släpps direkt till arbetaren.
+// Valfritt "Allt bra": kunden kan släppa betalningen i förtid, men det
+// krävs aldrig – annars sker det automatiskt efter 48h.
 app.post('/api/bookings/:id/confirm-satisfaction', auth, requireRole('customer'), (req, res) => {
   processDueConfirmations();
   const booking = db.prepare('SELECT * FROM bookings WHERE id=? ').get(req.params.id);
@@ -4498,7 +4515,7 @@ app.post('/api/bookings/:id/confirm-satisfaction', auth, requireRole('customer')
   db.prepare("UPDATE bookings SET customer_confirmed_at=? WHERE id=?").run(sqlTime(now), booking.id);
   db.prepare(`UPDATE payments SET status= 'released', payout_status= 'released', released_at=?, payout_date=?
     WHERE booking_id=?`).run(sqlTime(now), sqlTime(now).slice(0, 10), booking.id);
-  if (booking.worker_id) notify(booking.worker_id, 'Kunden är nöjd!',
+  if (booking.worker_id) notify(booking.worker_id, 'Betalning släppt i förtid',
 `${booking.worker_amount} kr för bokning #${booking.id} har släppts till ditt saldo.`);
   res.json({ ok: true, booking: decorateBooking(db.prepare(bookingSelect +'WHERE b.id=? ').get(booking.id), req.user) });
 });
