@@ -173,12 +173,261 @@ const googleDirectionsUrl = (b) => {
 const canSeeExactAddress = (b, user) => Boolean(b?.address) && (
   user?.role === 'admin'
   || (user?.role === 'customer' && b.customer_id === user.id)
-  || (user?.role === 'worker' && b.worker_id === user.id
-      && ['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status))
+  // Granskade arbetare ser exakt adress redan i erbjudandet (servern
+  // skickar den bara till godkända + aktiverade arbetare).
+  || user?.role === 'worker'
 );
 const canChatBooking = (b, user) => Boolean(b?.worker_id)
   && ['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status)
   && (user?.role === 'admin' || b.customer_id === user.id || b.worker_id === user.id);
+
+function TravelPlanBox({ plan, compact = false }) {
+  if (!plan?.legs?.length) return null;
+  const status = plan.card_status || (plan.tight ? 'yellow' : 'green');
+  const statusText = status === 'red' ? 'Överlappar annat uppdrag'
+    : status === 'yellow' ? 'Tight restid – kontrollera' : 'Restiden räcker';
+  return (
+    <div className={'travel-card travel-' + status}>
+      <div className="travel-card-head">
+        <strong>Restidskort</strong>
+        <span className={'travel-status ' + status}>{statusText}</span>
+      </div>
+      {plan.legs.map((leg, i) => (
+        <div className="travel-leg" key={i}>
+          <div className="travel-route">
+            <span>{leg.from_address || leg.from_label}</span>
+            <Icon name="arrowRight" size={16} />
+            <span>{leg.to_address || leg.to_label}</span>
+          </div>
+          <div className="travel-facts">
+            <span>Avstånd <strong>{leg.distance_km ?? '?'} km</strong></span>
+            <span>Restid <strong>ca {leg.travel_minutes ?? '?'} min</strong></span>
+            <span>Buffert <strong>{leg.buffer_minutes} min</strong></span>
+            {leg.gap_minutes !== null && leg.gap_minutes !== undefined && (
+              <span>Ledig lucka <strong>{leg.gap_minutes} min</strong></span>)}
+            {leg.leave_by_time && <span>Åk senast <strong>{leg.leave_by_time}</strong></span>}
+          </div>
+        </div>
+      ))}
+      {!compact && plan.tight && (
+        <p className="small-text" style={{ marginTop: 8 }}>
+          Välj <strong>Jag hinner – acceptera</strong> om du klarar restiden, eller
+          {' '}<strong>För tight – skicka vidare</strong> utan påföljd.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function OfferPayBox({ breakdown, workerAmount }) {
+  const b = breakdown;
+  if (!b) return (
+    <div className="worker-gross"><span>Du får före skatt</span><strong>{kr(workerAmount)}</strong></div>);
+  return (
+    <div className="offer-pay">
+      <div className="worker-gross">
+        <span>Du får före skatt</span><strong>{kr(b.worker_total_gross)}</strong>
+      </div>
+      <div className="breakdown-rows">
+        <div className="price-row"><span>Kunden betalar</span><span>{kr(b.customer_paid)}</span></div>
+        <div className="price-row"><span>Dclean serviceavgift</span><span>-{kr(b.service_fee)}</span></div>
+        {b.material_amount > 0 && <div className="price-row"><span>Materialtillägg till dig</span><span>+{kr(b.material_amount)}</span></div>}
+        <div className="price-row"><span>Beräknad skatt ({b.estimated_tax_pct} %)</span><span>-{kr(b.estimated_tax)}</span></div>
+        <div className="price-row total"><span>Beräknat kvar efter skatt</span><span>{kr(b.estimated_net)}</span></div>
+      </div>
+      <p className="muted small-text">Skatten är en uppskattning och dras inte av Dclean.</p>
+    </div>
+  );
+}
+
+/* Erbjudande: egen enkel sida, ett tryck för att acceptera. */
+function OfferPage({ b, onAccept, onDecline, busy }) {
+  return (
+    <div className="offer-page">
+      <div className="card app-page-card">
+        <h3>{b.service_name || 'Städning'}</h3>
+        <p className="offer-when">{fmtDate(b.date)} · kl {b.time} · {b.hours} tim</p>
+        <p><Icon name="pin" size={17} /> {[b.address, b.postal_code, b.city].filter(Boolean).join(', ')}</p>
+        {b.customer_name && <p className="muted">Kund: {b.customer_name}</p>}
+        {b.offer?.distance_km !== null && b.offer?.distance_km !== undefined && (
+          <p className="muted">Ca {b.offer.distance_km} km från dig</p>)}
+      </div>
+      <TravelPlanBox plan={b.travel_plan} />
+      <OfferPayBox breakdown={b.pay_breakdown || b.offer?.pay_breakdown} workerAmount={b.worker_amount} />
+      <p className="muted small-text">Först att acceptera får uppdraget. Att läsa sidan reserverar ingenting.</p>
+      <button type="button" className="btn block big-cta" disabled={busy} onClick={onAccept}>
+        Jag hinner – acceptera
+      </button>
+      <button type="button" className="btn ghost block" style={{ marginTop: 10 }}
+        disabled={busy} onClick={onDecline}>
+        För tight – skicka vidare
+      </button>
+    </div>
+  );
+}
+
+/* Smart dagsplanering: rutt, luckor, förslag som fyller luckor. */
+function DayPlanPage({ showToast, onOpenJob, onOpenOffer }) {
+  const [date, setDate] = useState(() => dateKey(new Date()));
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const load = () => api(`/api/worker/day-plan?date=${date}`)
+    .then(d => { setData(d); setError(''); }).catch(e => setError(e.message));
+  useEffect(load, [date]); // eslint-disable-line
+  return (
+    <div>
+      <div className="calendar-head schedule-head">
+        <button type="button" className="btn ghost small icon-btn" aria-label="Föregående dag"
+          onClick={() => setDate(d => addDaysKey(d, -1))}><Icon name="chevronLeft" size={18} /></button>
+        <strong>{dayLabel(date)}</strong>
+        <button type="button" className="btn ghost small" onClick={() => setDate(dateKey(new Date()))}>Idag</button>
+        <button type="button" className="btn ghost small icon-btn" aria-label="Nästa dag"
+          onClick={() => setDate(d => addDaysKey(d, 1))}><Icon name="chevronRight" size={18} /></button>
+      </div>
+      {error && <div className="alert error">{error}</div>}
+      {!data && !error && <div className="card">Laddar dagsplan…</div>}
+      {data && (<>
+        <div className="stats schedule-stats">
+          <div className="stat"><div className="num">{data.job_count}</div><div className="muted">Uppdrag</div></div>
+          <div className="stat highlight"><div className="num">{kr(data.earnings)}</div><div className="muted">Inkomst före skatt</div></div>
+          <div className="stat"><div className="num">{data.gaps.length}</div><div className="muted">Lediga luckor</div></div>
+        </div>
+        <h3 className="page-section-title">Dagens rutt</h3>
+        {data.jobs.length === 0 && <p className="muted">Inga accepterade uppdrag den här dagen ännu.</p>}
+        {data.jobs.map(job => (
+          <div key={job.id}>
+            <button type="button" className="schedule-job" onClick={() => onOpenJob?.(job)}>
+              <span className="schedule-job-time"><strong>{job.time}–{job.end_time}</strong>
+                <small>{job.hours} tim</small></span>
+              <span className="schedule-job-main"><strong>{job.service_name}</strong>
+                <small>{job.exact_address}</small></span>
+              <span className="schedule-job-pay"><strong>{kr(job.worker_amount)}</strong></span>
+            </button>
+            <TravelPlanBox plan={job.travel_plan} compact />
+          </div>
+        ))}
+        {data.gaps.length > 0 && (<>
+          <h3 className="page-section-title">Lediga luckor</h3>
+          <div className="card">{data.gaps.map((g, i) => (
+            <div className="price-row" key={i}><span>{g.start}–{g.end}</span><strong>{g.minutes} min ledigt</strong></div>
+          ))}</div>
+        </>)}
+        <h3 className="page-section-title">Förslag nära dig</h3>
+        {data.suggested_jobs.length === 0
+          ? <p className="muted">Inga lediga uppdrag passar den här dagen just nu.</p>
+          : data.suggested_jobs.map(job => (
+            <button type="button" className="booking-summary" key={job.id}
+              onClick={() => onOpenOffer?.(job)}>
+              <span className="booking-summary-main">
+                <span className="booking-summary-top"><strong>{job.service_name}</strong>
+                  {job.fits_gap && <span className="badge approved">Passar i luckan {job.fits_gap.start}–{job.fits_gap.end}</span>}
+                  {job.travel_plan?.tight && <span className="badge pending">Tight restid</span>}</span>
+                <span className="muted">kl {job.time}–{job.end_time} · {job.exact_address}</span>
+                <span className="muted">{job.distance_km !== null && job.distance_km !== undefined
+                  ? `Ca ${job.distance_km} km · ` : ''}restid ca {job.travel_plan?.total_travel_minutes ?? '?'} min</span>
+              </span>
+              <span className="booking-summary-side"><strong>{kr(job.worker_amount)}</strong>
+                <span>Visa <Icon name="chevronRight" size={17} /></span></span>
+            </button>
+          ))}
+      </>)}
+    </div>
+  );
+}
+
+/* Inkomstmål per månad: egen enkel sida. */
+function IncomeGoalPage({ showToast }) {
+  const [data, setData] = useState(null);
+  const [goal, setGoal] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => api('/api/worker/income-goal').then(d => {
+    setData(d); setGoal(d.goal ? String(d.goal) : '');
+  }).catch(e => showToast(e.message));
+  useEffect(load, []); // eslint-disable-line
+  const save = async () => {
+    setBusy(true);
+    try {
+      const d = await api('/api/worker/income-goal', { method: 'PUT', body: { goal: Number(goal) || 0 } });
+      setData(d); showToast('Inkomstmålet är sparat.');
+    } catch (e) { showToast(e.message); }
+    setBusy(false);
+  };
+  if (!data) return <div className="card">Laddar inkomstmål…</div>;
+  return (
+    <div>
+      <div className="card app-page-card">
+        <h3>Mitt inkomstmål</h3>
+        <label>Mål per månad (kr före skatt)</label>
+        <input type="number" min="0" max="200000" step="500" value={goal}
+          onChange={e => setGoal(e.target.value)} placeholder="T.ex. 15000" />
+        <button type="button" className="btn block" style={{ marginTop: 12 }}
+          disabled={busy} onClick={save}>Spara mål</button>
+      </div>
+      {data.goal > 0 ? (<>
+        <div className="card">
+          <div className="price-row"><span>Klart den här månaden</span><strong>{kr(data.earned_done)}</strong></div>
+          <div className="price-row"><span>Accepterat, kommer</span><strong>{kr(data.booked_upcoming)}</strong></div>
+          <div className="price-row total"><span>Totalt planerat</span><span>{kr(data.total_planned)} av {kr(data.goal)}</span></div>
+          <div className="goal-bar" role="progressbar" aria-valuenow={data.progress_pct}
+            aria-valuemin="0" aria-valuemax="100">
+            <span style={{ width: data.progress_pct + '%' }} />
+          </div>
+          <p className="muted">{data.progress_pct} % av målet
+            {data.remaining > 0
+              ? ` · ${kr(data.remaining)} kvar${data.jobs_needed ? ` · ca ${data.jobs_needed} uppdrag till` : ''}`
+              : ' · Målet är nått, bra jobbat!'}</p>
+        </div>
+      </>) : <p className="muted">Sätt ett mål, till exempel 15 000 kr, så visar appen hur mycket som saknas.</p>}
+    </div>
+  );
+}
+
+/* Admin problemcenter: bara det som kräver åtgärd. */
+function AdminProblemCenter({ showToast, onOpenTab }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api('/api/admin/problem-center').then(setData).catch(e => setError(e.message));
+  }, []);
+  if (error) return <div className="alert error">{error}</div>;
+  if (!data) return <div className="card">Laddar problemcenter…</div>;
+  const section = (title, items, render, tab) => (
+    <div>
+      <h3 className="page-section-title">{title} ({items.length})</h3>
+      {items.length === 0 ? <p className="muted">Inget här. Allt lugnt.</p>
+        : items.map(render)}
+      {items.length > 0 && tab && (
+        <button type="button" className="btn soft block" onClick={() => onOpenTab?.(tab)}>
+          Öppna {title.toLowerCase()}
+        </button>)}
+    </div>
+  );
+  return (
+    <div>
+      <div className="stats">
+        <div className="stat highlight"><div className="num">{data.counts.total}</div><div className="muted">Att åtgärda</div></div>
+        <div className="stat"><div className="num">{data.counts.complaints}</div><div className="muted">Reklamationer</div></div>
+        <div className="stat"><div className="num">{data.counts.sos}</div><div className="muted">SOS</div></div>
+        <div className="stat"><div className="num">{data.counts.unassigned}</div><div className="muted">Utan städare</div></div>
+      </div>
+      {section('SOS', data.sos, x => (
+        <div className="card list-card" key={x.id}><strong>Uppdrag #{x.booking_id}</strong>
+          <div className="muted">{x.worker_name} · {fmtDate(x.date)} kl {x.time} · {[x.address, x.city].filter(Boolean).join(', ')}</div>
+          {x.note && <p>{x.note}</p>}</div>), 'live')}
+      {section('Reklamationer', data.complaints, x => (
+        <div className="card list-card" key={x.id}><strong>Bokning #{x.booking_id}</strong>
+          <div className="muted">{x.customer_name} · {fmtDate(x.date)} kl {x.time}</div>
+          <p>{x.description}</p></div>), 'complaints')}
+      {section('Uppdrag utan städare', data.unassigned, b => (
+        <div className="card list-card" key={b.id}><strong>{b.service_name || 'Städning'} #{b.id}</strong>
+          <div className="muted">{fmtDate(b.date)} kl {b.time} · {[b.address, b.city].filter(Boolean).join(', ')}</div></div>), 'planning')}
+      {section('Sena skip', data.late_skips, x => (
+        <div className="card list-card" key={x.id}><strong>{x.worker_name}</strong>
+          <div className="muted">Bokning #{x.booking_id} · {fmtDate(x.date)} kl {x.time}
+            {x.reason ? ` · ${x.reason}` : ''} · {x.booking_status === 'pending' ? 'ersättare söks' : 'ersättare hittad'}</div></div>), 'scheduling')}
+    </div>
+  );
+}
 
 function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
   const other = user?.role === 'worker' ? b.customer_name : b.worker_name;
@@ -193,8 +442,16 @@ function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
         <span className="muted">{fmtDate(b.date)} · kl {b.time} · {b.hours} tim</span>
         <span className="muted">
           {other ? (user?.role === 'worker' ? `Kund: ${other}` : `Städare: ${other}`) : 'Ingen städare ännu'}
-          {b.city ? ` · ${b.city}` : ''}
+          {b.address ? ` · ${[b.address, b.postal_code, b.city].filter(Boolean).join(', ')}`
+            : b.city ? ` · ${b.city}` : ''}
         </span>
+        {b.offer && b.status === 'pending' && (
+          <span className="booking-step-label">
+            Erbjudande{b.offer.distance_km !== null && b.offer.distance_km !== undefined ? ` · ca ${b.offer.distance_km} km` : ''}
+            {' '}· du får {kr(b.worker_amount)} · först att acceptera får uppdraget
+            {b.travel_plan?.tight ? ' · Tight restid' : ''}
+          </span>
+        )}
         {b.job_flow && ['accepted', 'in_progress'].includes(b.status) && (
           <span className="booking-step-label">
             Steg {b.job_flow.current_step} av 8 · {b.job_flow.steps?.[b.job_flow.current_step - 1]?.label}
@@ -489,6 +746,276 @@ function AvailabilityCalendar({ calendar, selectedDate, onSelectDate, editable =
         <p className="muted small-text">Huvudströmbrytaren är avstängd: arbetaren tar inga nya uppdrag förrän den slås på igen.</p>
       )}
     </div>
+  );
+}
+
+
+/* Schema: dag/vecka/månad med uppdrag, lediga luckor (restidsbuffert
+   inräknad) och inkomst. Tryck på uppdrag öppnar stegflödet. */
+function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
+  const [view, setView] = useState('week');
+  const [date, setDate] = useState(() => dateKey(new Date()));
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const load = () => {
+    api(`/api/worker/schedule?view=${view}&date=${date}`)
+      .then(d => { setData(d); setError(''); })
+      .catch(err => setError(err.message));
+  };
+  useEffect(load, [view, date]); // eslint-disable-line
+  const move = (dir) => {
+    if (view === 'day') setDate(d => addDaysKey(d, dir));
+    else if (view === 'week') setDate(d => addDaysKey(d, dir * 7));
+    else {
+      const d = parseDateKey(date);
+      d.setMonth(d.getMonth() + dir);
+      setDate(dateKey(d));
+    }
+  };
+  const title = !data ? 'Mitt schema'
+    : view === 'day' ? dayLabel(data.from)
+    : view === 'month' ? monthLabel(parseDateKey(data.from))
+    : `${fmtDate(data.from)} – ${fmtDate(data.to)}`;
+  return (
+    <div className="worker-schedule">
+      <div className="segmented schedule-view-switch" role="group" aria-label="Schemavy">
+        {[['day', 'Dag'], ['week', 'Vecka'], ['month', 'Månad']].map(([key, label]) => (
+          <button key={key} type="button" className={view === key ? 'active' : ''}
+            onClick={() => setView(key)}>{label}</button>
+        ))}
+      </div>
+      <div className="calendar-head schedule-head">
+        <button type="button" className="btn ghost small icon-btn" aria-label="Föregående" onClick={() => move(-1)}>
+          <Icon name="chevronLeft" size={18} />
+        </button>
+        <strong>{title}</strong>
+        <button type="button" className="btn ghost small" onClick={() => setDate(dateKey(new Date()))}>Idag</button>
+        <button type="button" className="btn ghost small icon-btn" aria-label="Nästa" onClick={() => move(1)}>
+          <Icon name="chevronRight" size={18} />
+        </button>
+      </div>
+      {error && <div className="alert error">{error}</div>}
+      {!data && !error && <div className="card">Laddar schema…</div>}
+      {data && (<>
+        <div className="stats schedule-stats">
+          <div className="stat"><div className="num">{data.totals.job_count}</div><div className="muted">Uppdrag</div></div>
+          <div className="stat highlight"><div className="num">{kr(data.totals.earnings)}</div><div className="muted">Inkomst före skatt</div></div>
+          <div className="stat"><div className="num">{Math.round(data.totals.booked_minutes / 60 * 10) / 10} tim</div><div className="muted">Bokad tid</div></div>
+        </div>
+        <p className="muted small-text">
+          Restiden beräknas mellan adresserna plus {data.travel_buffer_minutes} min buffert.
+          Du kan fylla dagen och veckan – överlapp stoppas alltid, och vid tight
+          övergång visar restidskortet gult och du väljer ”Jag hinner – acceptera” eller ”För tight – skicka vidare”.
+        </p>
+        {view === 'month' && data.weeks?.length > 0 && (
+          <div className="card">
+            <h3>Inkomst per vecka</h3>
+            {data.weeks.map(w => (
+              <div className="price-row" key={w.from}>
+                <span>{fmtDate(w.from)} – {fmtDate(w.to)} · {w.job_count} uppdrag</span>
+                <strong>{kr(w.earnings)}</strong>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="schedule-days">
+          {data.days.filter(d => view !== 'month' || d.job_count > 0 || d.is_today).map(day => (
+            <section className={'card schedule-day' + (day.is_today ? ' today' : '')} key={day.date}>
+              <div className="schedule-day-head">
+                <strong>{dayLabel(day.date)}{day.is_today ? ' · Idag' : ''}</strong>
+                <span className="muted">{day.window_start ? `${day.window_start}–${day.window_end}` : 'Ledig dag'}
+                  {day.job_count ? ` · ${day.job_count} uppdrag · ${kr(day.earnings)}` : ''}</span>
+              </div>
+              {day.jobs.length === 0 && <p className="muted">Inga uppdrag.</p>}
+              {day.jobs.map(job => (
+                <button type="button" className="schedule-job" key={job.id}
+                  onClick={() => onOpenJob?.(job)}>
+                  <span className="schedule-job-time">
+                    <strong>{job.time}–{job.end_time}</strong>
+                    <small>{job.travel_plan?.tight ? 'tight restid' : `restid ca ${job.travel_plan?.total_travel_minutes ?? '?'} min`}</small>
+                  </span>
+                  <span className="schedule-job-main">
+                    <strong>{job.service_name}</strong>
+                    <small>{job.customer_name}{job.exact_address ? ` · ${job.exact_address}` : job.city ? ` · ${job.city}` : ''} · {job.hours} tim
+                      {job.job_flow ? ` · Steg ${job.job_flow.current_step} av 8` : ''}</small>
+                  </span>
+                  <span className="schedule-job-pay"><strong>{kr(job.worker_amount)}</strong>
+                    <small>{STATUS_LABEL[job.status] || job.status}</small></span>
+                </button>
+              ))}
+              {day.gaps?.filter(g => g.minutes >= 60).length > 0 && (
+                <p className="muted small-text schedule-gaps">
+                  Lediga luckor: {day.gaps.filter(g => g.minutes >= 60)
+                    .map(g => `${g.start}–${g.end}`).join(' · ')}
+                </p>
+              )}
+            </section>
+          ))}
+        </div>
+        {onOpenCalendar && (
+          <button type="button" className="btn soft block" onClick={onOpenCalendar}>
+            <Icon name="calendar" size={18} /> Ändra arbetsdagar och blockerade dagar
+          </button>
+        )}
+      </>)}
+    </div>
+  );
+}
+
+/* Skip av accepterat uppdrag med tydliga tidsramar. */
+function SkipJobBox({ b, user, reload, showToast, onDone }) {
+  const [confirming, setConfirming] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const isAdmin = user?.role === 'admin';
+  if (!b || b.status !== 'accepted' || !b.worker_id) return null;
+  if (!isAdmin && b.worker_id !== user?.id) return null;
+  const skip = b.skip || {};
+  const doSkip = async (sick = false) => {
+    setBusy(true);
+    try {
+      const d = await api(isAdmin ? `/api/admin/bookings/${b.id}/release` : `/api/bookings/${b.id}/skip`,
+        { method: 'POST', body: { reason: sick ? (reason || 'Sjuk') : reason, sick } });
+      showToast(d.sick
+        ? 'Krya på dig! Ersättare söks automatiskt och admin är varnad.'
+        : d.warning
+        ? 'Uppdraget skippades med varning – pålitlighetspoäng registrerad. Ersättare söks automatiskt.'
+        : 'Uppdraget har öppnats för andra arbetare. Kunden och admin är notifierade.');
+      setConfirming(false);
+      onDone?.(d);
+      reload?.();
+    } catch (err) { showToast(err.message); }
+    setBusy(false);
+  };
+  return (
+    <div className={'card skip-box' + (skip.window === 'late' ? ' warn' : '')}>
+      <h3>{isAdmin ? 'Släpp / omfördela uppdrag' : 'Kan du inte arbeta den här tiden?'}</h3>
+      <p className="muted">{isAdmin
+        ? 'Admin kan alltid släppa uppdraget. Det skickas då som erbjudande till andra närliggande arbetare och kunden notifieras.'
+        : skip.label}</p>
+      {!isAdmin && skip.window === 'admin_only' ? (<>
+        <p className="muted small-text">Mindre än 2 timmar till start. Är du sjuk hittar vi ersättare automatiskt och varnar admin. Annars kontakta admin, eller SOS vid akut fara.</p>
+        <button type="button" className="btn danger" disabled={busy} onClick={() => doSkip(true)}>
+          Jag är sjuk – hitta ersättare
+        </button>
+      </>) : !confirming ? (
+        <button type="button" className="btn ghost" onClick={() => setConfirming(true)}>
+          {isAdmin ? 'Släpp uppdraget till andra arbetare'
+            : skip.window === 'late' ? 'Skippa uppdraget (med varning)' : 'Skippa uppdraget gratis'}
+        </button>
+      ) : (<>
+        <label>Anledning (valfritt)</label>
+        <input value={reason} onChange={e => setReason(e.target.value)}
+          placeholder="T.ex. sjuk, familjeskäl, annat arbete" maxLength={300} />
+        <p className="muted small-text">
+          {skip.window === 'late' && !isAdmin
+            ? 'Det är mindre än 24 timmar till start: skip ger varning och pålitlighetspoäng som påverkar din synlighet.'
+            : 'Uppdraget öppnas direkt för andra närliggande arbetare. Kunden behåller samma tid och pris.'}
+        </p>
+        <div className="row-actions">
+          <button type="button" className="btn danger" disabled={busy} onClick={() => doSkip(false)}>
+            Ja, skippa uppdraget
+          </button>
+          {!isAdmin && (
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => doSkip(true)}>
+              Jag är sjuk
+            </button>)}
+          <button type="button" className="btn ghost" disabled={busy}
+            onClick={() => setConfirming(false)}>Avbryt</button>
+        </div>
+      </>)}
+    </div>
+  );
+}
+
+/* Admin: erbjudanden, skip och e-postkö. */
+function AdminScheduling({ showToast }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const load = () => api('/api/admin/scheduling')
+    .then(d => { setData(d); setError(''); })
+    .catch(err => setError(err.message));
+  useEffect(load, []); // eslint-disable-line
+  if (error) return <div className="alert error">{error}</div>;
+  if (!data) return <p className="muted">Hämtar schemaläggning…</p>;
+  const offerLabel = { sent: 'Skickat', seen: 'Läst (reserverar inget)', accepted: 'Accepterat',
+    taken: 'Taget av annan', expired: 'Utgånget', withdrawn: 'Tillbakadraget/nej', declined: 'Nej/skippat' };
+  const skipLabel = { free: 'Gratis (>24h)', late: 'Sen skip (varning)', admin: 'Admin släppte' };
+  return (
+    <>
+      <p className="muted">
+        Restid beräknas per adress + {data.config.travel_buffer_minutes} min buffert ·
+        tight kräver ”Jag hinner – acceptera” ·
+        erbjudanderadie {data.config.quick_offer_radius_km} km ·
+        erbjudande gäller {data.config.quick_offer_ttl_minutes} min ·
+        skip gratis &gt;24h, varning 24–2h, &lt;2h bara admin/SOS.
+      </p>
+      <div className="stats">
+        <div className="stat"><div className="num">{(data.counts.offers.sent || 0) + (data.counts.offers.seen || 0)}</div><div className="muted">Erbjudanden väntar svar</div></div>
+        <div className="stat"><div className="num">{data.counts.offers.accepted || 0}</div><div className="muted">Accepterade erbjudanden</div></div>
+        <div className="stat"><div className="num">{data.counts.offers.taken || 0}</div><div className="muted">Tagna av annan arbetare</div></div>
+        <div className="stat"><div className="num">{data.counts.skips.late || 0}</div><div className="muted">Sena skip (varning)</div></div>
+        <div className="stat"><div className="num">{(data.counts.email.sent || 0) + (data.counts.email.test || 0)}</div><div className="muted">E-post skickad/testloggad</div></div>
+        <div className="stat"><div className="num">{data.counts.email.failed || 0}</div><div className="muted">E-post misslyckades</div></div>
+      </div>
+      <div className="row-actions" style={{ marginBottom: 14 }}>
+        <button type="button" className="btn small soft" onClick={async () => {
+          try {
+            const d = await api('/api/admin/email-outbox/process', { method: 'POST', body: {} });
+            showToast(`E-postkö bearbetad: ${d.sent} skickade, ${d.test} test, ${d.failed} fel`);
+            load();
+          } catch (err) { showToast(err.message); }
+        }}>Bearbeta e-postkö</button>
+        <button type="button" className="btn small ghost" onClick={load}>Uppdatera</button>
+      </div>
+      <h3 className="page-section-title">Erbjudanden (snabbokning)</h3>
+      {data.offers.length === 0
+        ? <Empty icon="briefcase" title="Inga erbjudanden ännu" text="Snabbokningar skickas här till närliggande lediga arbetare." />
+        : (
+          <div className="table-wrap"><table>
+            <thead><tr><th>Bokning</th><th>Arbetare</th><th>Tid</th><th>Adress</th><th>Avstånd/prioritet</th><th>Arbetaren får</th><th>Status</th><th>E-post</th></tr></thead>
+            <tbody>
+              {data.offers.map(o => (
+                <tr key={o.id}>
+                  <td>#{o.booking_id} · omgång {o.round}</td>
+                  <td>{o.worker_name}</td>
+                  <td>{fmtDate(o.date)} kl {o.time} · {o.hours} tim</td>
+                  <td>{[o.address, o.postal_code, o.city].filter(Boolean).join(', ')}</td>
+                  <td>{o.distance_km !== null && o.distance_km !== undefined ? `${o.distance_km} km` : '–'}
+                    {o.priority_score ? ` · prio ${o.priority_score}` : ''}</td>
+                  <td>{kr(o.worker_amount)}</td>
+                  <td><span className="badge">{o.response === 'declined' ? 'Nej/skippat' : offerLabel[o.status] || o.status}</span></td>
+                  <td>{o.email_status}{o.email_error ? ` – ${o.email_error}` : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+      <h3 className="page-section-title">Skip och omfördelning</h3>
+      {data.skips.length === 0
+        ? <p className="muted">Inga skip ännu.</p>
+        : data.skips.map(sk => (
+          <div className="card list-card" key={sk.id}>
+            <strong>Bokning #{sk.booking_id}</strong> · {sk.worker_name} · {fmtDate(sk.date)} kl {sk.time}
+            <div className="muted">
+              {skipLabel[sk.window] || sk.window}
+              {sk.hours_before !== null && sk.hours_before !== undefined ? ` · ${sk.hours_before} tim före start` : ''}
+              {sk.penalty_points ? ` · ${sk.penalty_points} pålitlighetspoäng` : ''}
+              {sk.reason ? ` · ${sk.reason}` : ''} · {fmtDate(sk.created_at)}
+            </div>
+          </div>
+        ))}
+      <h3 className="page-section-title">E-postkö</h3>
+      {data.email_outbox.length === 0
+        ? <p className="muted">Ingen e-post i kön.</p>
+        : data.email_outbox.slice(0, 30).map(m => (
+          <div className="card list-card" key={m.id}>
+            <strong>{m.subject}</strong>
+            <div className="muted">{m.to_email} · bokning #{m.booking_id} · {m.status}
+              {m.provider ? ` via ${m.provider}` : ''}{m.error ? ` · ${m.error}` : ''}</div>
+          </div>
+        ))}
+    </>
   );
 }
 
@@ -1395,10 +1922,11 @@ export default function App() {
   const [showNotif, setShowNotif] = useState(false);
   const [profileWorkerId, setProfileWorkerId] = useState(null);
   const [bookingPreset, setBookingPreset] = useState(null); // {workerId, workerName}
-  const [adminTab, setAdminTab] = useState('planning');
+  const [adminTab, setAdminTab] = useState('problems');
   const [panelPage, setPanelPage] = useState('home');
   const [lang, setLangState] = useState(getLang());
   const [showHelp, setShowHelp] = useState(false);
+  const [jobOffer, setJobOffer] = useState(null);
   const changeLang = (next) => { setLang(next); setLangState(next); applyLanguage(next); };
   useEffect(() => { installLanguageObserver(); }, []);
   useEffect(() => { applyLanguage(lang); }, [lang, view, user?.id]);
@@ -1411,7 +1939,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (getToken()) api('/api/me').then(d => { const u = d.user || d; setUser(u); if (u?.role === 'admin') { setAdminTab('planning'); setView('admin'); } }).catch((e) => { if (e.status === 401) setToken(null); });
+    if (getToken()) api('/api/me').then(d => { const u = d.user || d; setUser(u); if (u?.role === 'admin') { setAdminTab('problems'); setView('admin'); } }).catch((e) => { if (e.status === 401) setToken(null); });
   }, []);
 
   useEffect(() => {
@@ -1422,13 +1950,18 @@ export default function App() {
       setNotifications(prev => [n, ...prev]);
       showToast( n.title);
     });
+    socket.on('job-offer', (offer) => setJobOffer(offer));
+    socket.on('job-offer-taken', (taken) => {
+      setJobOffer(prev => (prev && prev.booking_id === taken.booking_id ? null : prev));
+      showToast('Uppdraget accepterades av en annan arbetare.');
+    });
     return () => socket.disconnect();
   }, [user?.id]);
 
   useEffect(() => {
     if (user?.role === 'admin' && view !== 'admin') setView('admin');
   }, [user?.role, view]);
-  const logout = () => { setToken(null); setUser(null); setView('home'); setPanelPage('home'); setAdminTab('planning'); setNotifications([]); setBookingPreset(null); setShowHelp(false); setShowNotif(false); };
+  const logout = () => { setToken(null); setUser(null); setView('home'); setPanelPage('home'); setAdminTab('problems'); setNotifications([]); setBookingPreset(null); setShowHelp(false); setShowNotif(false); };
   const unread = notifications.filter(n => !n.is_read).length;
   const openNotif = async () => {
     setShowNotif(s => !s);
@@ -1455,6 +1988,7 @@ export default function App() {
     { key: 'login', icon: 'login', label: 'Logga in', active: view === 'login', onClick: () => goView('login') },
     { key: 'register', icon: 'plus', label: 'Boka', active: view === 'register-customer', onClick: () => goView('register-customer') },
   ] : user.role === 'admin' ? [
+    { key: 'problems', icon: 'alert', label: 'Problem', active: adminTab === 'problems', onClick: () => { setAdminTab('problems'); goView('admin'); } },
     { key: 'planning', icon: 'pin', label: 'Planering', active: adminTab === 'planning', onClick: () => { setAdminTab('planning'); goView('admin'); } },
     { key: 'bookings', icon: 'calendar', label: 'Bokningar', active: adminTab === 'bookings', onClick: () => { setAdminTab('bookings'); goView('admin'); } },
     { key: 'customers', icon: 'users', label: 'Kunder', active: adminTab === 'customers', onClick: () => { setAdminTab('customers'); goView('admin'); } },
@@ -1471,7 +2005,7 @@ export default function App() {
     { key: 'home', icon: 'home', label: 'Hem', active: view === 'worker' && panelPage === 'home', onClick: () => goPanel('home') },
     { key: 'jobs', icon: 'briefcase', label: 'Uppdrag', active: view === 'worker' && ['mine', 'available', 'detail'].includes(panelPage), onClick: () => goPanel('mine') },
     { key: 'messages', icon: 'message', label: 'Chatt', active: view === 'worker' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
-    { key: 'calendar', icon: 'calendar', label: 'Kalender', active: view === 'worker' && panelPage === 'calendar', onClick: () => goPanel('calendar') },
+    { key: 'schedule', icon: 'calendar', label: 'Schema', active: view === 'worker' && ['schedule', 'calendar'].includes(panelPage), onClick: () => goPanel('schedule') },
     { key: 'konto', icon: 'user', label: 'Konto', active: view === 'worker' && ['account', 'profile', 'price', 'income', 'reviews', 'idcard', 'docs', 'address', 'payment', 'security', 'settings'].includes(panelPage), onClick: () => goPanel('account') },
   ];
   const openWorker = (id) => { setProfileWorkerId(id); setView('worker-profile'); window.scrollTo({ top: 0 }); };
@@ -1491,7 +2025,7 @@ export default function App() {
   };
   const onAuthed = (u) => {
     setUser(u);
-    if (u.role === 'admin') setAdminTab('planning');
+    if (u.role === 'admin') setAdminTab('problems');
     setPanelPage(u.role === 'customer' && bookingPreset ? 'book' : 'home');
     setView(u.role === 'customer' && bookingPreset ? 'customer' : panelView(u));
     window.scrollTo({ top: 0 });
@@ -1617,6 +2151,62 @@ export default function App() {
           <span>Grundat av Omid Nikzad, systemutvecklare. Betalningen släpps först när arbetet är slutfört.</span>
         </div>
       </footer>)}
+      {jobOffer && user?.role === 'worker' && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Nytt städuppdrag">
+          <div className="modal-card offer-popup">
+            <h2>Nytt städuppdrag nära dig!</h2>
+            <p className="offer-popup-main">
+              <strong>{jobOffer.service_name}</strong> · {fmtDate(jobOffer.date)} kl {jobOffer.time} · {jobOffer.hours} tim
+            </p>
+            <p className="muted">
+              {jobOffer.exact_address || jobOffer.area}
+              {jobOffer.distance_km !== null && jobOffer.distance_km !== undefined
+                ? ` · ca ${jobOffer.distance_km} km från dig` : ''}
+            </p>
+            <TravelPlanBox plan={jobOffer.travel_plan} />
+            <OfferPayBox breakdown={jobOffer.pay_breakdown} workerAmount={jobOffer.worker_amount} />
+            <p className="muted small-text">
+              Först att acceptera får uppdraget. Att läsa erbjudandet reserverar ingenting.
+              {jobOffer.expires_at ? ` Gäller till ${fmtDate(jobOffer.expires_at)}.` : ''}
+            </p>
+            <button type="button" className="btn block big-cta" onClick={async () => {
+              try {
+                await api(`/api/bookings/${jobOffer.booking_id}/accept`, {
+                  method: 'POST',
+                  body: { travel_confirmed: Boolean(jobOffer.travel_plan?.requires_confirmation) },
+                });
+                setJobOffer(null);
+                showToast('Uppdraget är ditt! Det ligger nu i ditt schema.');
+                goPanel('schedule');
+              } catch (err) { showToast(err.message); setJobOffer(null); }
+            }}>Jag hinner – acceptera</button>
+            <button type="button" className="btn ghost block" style={{ marginTop: 10 }}
+              onClick={async () => {
+                try {
+                  if (jobOffer.offer_id) {
+                    await api(`/api/worker/offers/${jobOffer.offer_id}/decline`, {
+                      method: 'POST', body: { reason: 'För tight restid' },
+                    });
+                  } else {
+                    await api(`/api/bookings/${jobOffer.booking_id}/decline-offer`, {
+                      method: 'POST', body: { reason: 'För tight restid' },
+                    });
+                  }
+                  showToast('Skickat vidare utan påföljd.');
+                } catch (err) { showToast(err.message); }
+                setJobOffer(null);
+              }}>För tight – skicka vidare</button>
+            <button type="button" className="btn ghost block" style={{ marginTop: 10 }}
+              onClick={async () => {
+                if (jobOffer.offer_id) {
+                  await api(`/api/worker/offers/${jobOffer.offer_id}/seen`, { method: 'POST' }).catch(() => {});
+                }
+                setJobOffer(null);
+                goPanel('available');
+              }}>Visa senare under Lediga uppdrag</button>
+          </div>
+        </div>
+      )}
       {showHelp && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Hjälp">
           <div className="modal-card help-card">
@@ -3694,6 +4284,9 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
             <br /> {[b.address, b.postal_code, b.city].filter(Boolean).join(', ')}
             {b.distance_km !== null && b.distance_km !== undefined && <> · <strong>{distText(b)}</strong></>}
           </p>
+          {user?.role === 'worker' && b.travel_plan && (
+            <TravelPlanBox plan={b.travel_plan} />
+          )}
           <p className="muted">
             {showCustomer && <>Kund: {b.customer_name} · </>}
             {b.worker_name ? <>Städare: <strong>{b.worker_name}</strong></> : 'Ingen städare ännu – vi letar!'}
@@ -3752,7 +4345,7 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
             ? <><span className="badge approved">Fototillstånd givet</span>
               {b.photo_counts && <> · {b.photo_counts.before} före / {b.photo_counts.after} efter</>}</>
             : <span className="badge cancelled">Kunden har nekat fototillstånd</span>}</p>
-          {!b.address && b.status === 'pending' && <p className="muted"> Exakt adress och kontaktuppgifter visas när bokningen är bekräftad och betald.</p>}
+          {!b.address && b.status === 'pending' && <p className="muted"> Exakt adress visas för granskade arbetare i erbjudandet. Kontaktuppgifter visas aldrig – all kontakt sker i appen.</p>}
           {b.worker_id && b.status !== 'pending' && (
             <p className="muted"> Kontakt sker via chatt och samtal i appen – privata nummer visas aldrig.
               {b.chat_unread > 0 && <> <span className="badge disputed">{b.chat_unread} olästa chattmeddelanden</span></>}
@@ -4358,6 +4951,18 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           <h3 className="page-section-title">Nästa bokning</h3>
           <BookingSummaryCard b={nextBooking} user={user} onOpen={openBooking} />
         </>)}
+        {(() => {
+          const last = bookings.find(b => b.worker_id && b.worker_name
+            && ['completed', 'reviewed', 'accepted'].includes(b.status));
+          return last ? (
+            <div className="card app-page-card">
+              <h3>Boka samma städare igen</h3>
+              <p className="muted">{last.worker_name} · {last.service_name || 'Städning'} · {last.hours} tim</p>
+              <button type="button" className="btn block" onClick={() => rebook(last.id)}>
+                <Icon name="refresh" size={17} /> Boka {last.worker_name.split(' ')[0]} igen med ett tryck
+              </button>
+            </div>) : null;
+        })()}
         <MenuList items={[
           { key: 'bookings', icon: 'calendar', label: 'Mina bokningar', hint: `${bookings.length} bokningar`, onClick: () => setTab('mine') },
           { key: 'messages', icon: 'message', label: 'Meddelanden', hint: 'Skriv eller ring i appen', badge: unreadChats, onClick: () => setTab('messages') },
@@ -5093,9 +5698,11 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       showToast(v ? 'Du är tillgänglig för uppdrag' : 'Du är pausad och får inga nya uppdrag');
     } catch (err) { setIsAvailable(!v); showToast( err.message); }
   };
-  const act = async (id, action, msg) => {
-    try { await api(`/api/bookings/${id}/${action}`, { method: 'POST' }); if (msg) showToast(msg); load(); }
-    catch (err) { showToast( err.message); load(); }
+  const act = async (id, action, msg, body = {}) => {
+    try {
+      await api(`/api/bookings/${id}/${action}`, { method: 'POST', body });
+      if (msg) showToast(msg); load(); return true;
+    } catch (err) { showToast(err.message); load(); return false; }
   };
 
   const allBookings = [...mine, ...available.filter(b => !mine.some(x => x.id === b.id))];
@@ -5116,6 +5723,9 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
     <MenuList items={[
       { key: 'profile', icon: 'user', label: 'Profil', hint: 'Bild, rubrik, erfarenhet och färdigheter', onClick: () => setTab('profile') },
       { key: 'price', icon: 'wallet', label: 'Pris & material', hint: 'Timpris och materialval', onClick: () => setTab('price') },
+      { key: 'dayplan', icon: 'pin', label: 'Smart dagsplanering', hint: 'Rutt, luckor och förslag', onClick: () => setTab('dayplan') },
+      { key: 'schedule', icon: 'calendar', label: 'Mitt schema', hint: 'Uppdrag, luckor och inkomst', onClick: () => setTab('schedule') },
+      { key: 'goal', icon: 'award', label: 'Inkomstmål', onClick: () => setTab('goal') },
       { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
       ...(user.status === 'approved' ? [
         { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', onClick: () => setTab('income') },
@@ -5246,6 +5856,9 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           { key: 'available', icon: 'briefcase', label: 'Lediga uppdrag', hint: `${available.length} att acceptera`, onClick: () => setTab('available') },
           { key: 'mine', icon: 'calendar', label: 'Mina uppdrag', hint: `${mine.length} uppdrag`, onClick: () => setTab('mine') },
           { key: 'messages', icon: 'message', label: 'Meddelanden', hint: 'Skriv eller ring kunden i appen', badge: unreadChats, onClick: () => setTab('messages') },
+          { key: 'dayplan', icon: 'pin', label: 'Smart dagsplanering', hint: 'Rutt, luckor och förslag nära dig', onClick: () => setTab('dayplan') },
+          { key: 'schedule', icon: 'calendar', label: 'Mitt schema', hint: 'Dag, vecka och månad med inkomst', onClick: () => setTab('schedule') },
+          { key: 'goal', icon: 'award', label: 'Inkomstmål', hint: 'Se hur mycket som saknas den här månaden', onClick: () => setTab('goal') },
           { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
           { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', hint: `${kr(balanceAvailable)} tillgängligt`, onClick: () => setTab('income') },
           { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', hint: 'Fråga direkt eller skapa supportärende', onClick: () => setTab('support') },
@@ -5279,15 +5892,39 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           : <Empty icon="message" title="Välj en konversation" text="Öppna Meddelanden och välj ett uppdrag." />}
       </>)}
 
-      {tab === 'available' && <PageHeader title="Lediga uppdrag" subtitle="Tryck på ett uppdrag för detaljer. Exakt adress visas först när du accepterat." onBack={() => setTab('home')} />}
+      {tab === 'available' && <PageHeader title="Lediga uppdrag" subtitle="Exakt adress, restidskort och arvode. Ett tryck för att acceptera." onBack={() => setTab('home')} />}
       {tab === 'mine' && <PageHeader title="Mina uppdrag" subtitle="Tryck på ett uppdrag för adress, meddelanden och samtal." onBack={() => setTab('home')}
         action={<button type="button" className="btn small" onClick={() => setTab('available')}>Lediga ({available.length})</button>} />}
       {tab === 'detail' && <PageHeader title="Uppdrag" subtitle={selectedBooking ? `${fmtDate(selectedBooking.date)} kl ${selectedBooking.time}` : ''} onBack={() => setTab(selectedBooking?.worker_id === user.id ? 'mine' : 'available')} />}
-      {tab === 'calendar' && <PageHeader title="Kalender" subtitle="Välj arbetsdagar och blockera dagar." onBack={() => setTab('home')} />}
+      {tab === 'schedule' && <PageHeader title="Mitt schema" subtitle="Uppdrag, lediga luckor och inkomst per dag, vecka och månad." onBack={() => setTab('home')} />}
+      {tab === 'calendar' && <PageHeader title="Kalender" subtitle="Välj arbetsdagar och blockera dagar." onBack={() => setTab('schedule')} />}
       {tab === 'income' && <PageHeader title="Saldo & inkomster" subtitle="Tillgängligt, väntande och historik per uppdrag." onBack={() => setTab('account')} />}
       {tab === 'reviews' && <PageHeader title="Recensioner" onBack={() => setTab('account')} />}
+      {tab === 'dayplan' && <PageHeader title="Smart dagsplanering" subtitle="Rutt, lediga luckor och förslag som fyller dagen." onBack={() => setTab('home')} />}
+      {tab === 'goal' && <PageHeader title="Inkomstmål" subtitle="Ditt mål per månad och hur det går." onBack={() => setTab('home')} />}
 
+      {tab === 'schedule' && (
+        <WorkerSchedulePage showToast={showToast}
+          onOpenCalendar={() => setTab('calendar')}
+          onOpenJob={(job) => {
+            const found = mine.find(b => b.id === job.id);
+            if (found) openBooking(found);
+            else { load(); setTab('mine'); }
+          }} />
+      )}
       {tab === 'calendar' && <WorkerCalendarPanel user={{ ...user, available: isAvailable }} showToast={showToast} />}
+      {tab === 'dayplan' && (
+        <DayPlanPage showToast={showToast}
+          onOpenJob={(job) => {
+            const found = mine.find(b => b.id === job.id);
+            if (found) openBooking(found); else { load(); setTab('mine'); }
+          }}
+          onOpenOffer={(job) => {
+            const found = available.find(b => b.id === job.id);
+            if (found) openBooking(found); else { load(); setTab('available'); }
+          }} />
+      )}
+      {tab === 'goal' && <IncomeGoalPage showToast={showToast} />}
 
       {tab === 'available' && (available.length === 0
         ? <Empty icon="briefcase" title="Inga lediga uppdrag just nu" text="Nya uppdrag dyker upp här direkt och du får en notifikation. Se till att du är markerad som tillgänglig!" />
@@ -5306,17 +5943,28 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
         ? <Empty icon="briefcase" title="Uppdraget hittades inte" text="Gå tillbaka till Uppdrag." />
         : (
           <div>
+            {selectedBooking.worker_id === user.id && selectedBooking.status === 'accepted' && (
+              <SkipJobBox b={selectedBooking} user={user} reload={load} showToast={showToast}
+                onDone={() => setTab('available')} />
+            )}
             {selectedBooking.worker_id === user.id &&
               ['accepted', 'in_progress', 'completed', 'reviewed'].includes(selectedBooking.status)
               ? <LiveTracker b={selectedBooking} user={user} reload={load} showToast={showToast}
                   onOpenChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
-              : <BookingCard b={selectedBooking} user={user} reload={load} showToast={showToast}>
-                  {selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id && (
-                    <button className="btn" onClick={() => act(selectedBooking.id, 'accept', 'Uppdraget är ditt!')}>
-                      Acceptera – du får {kr(selectedBooking.worker_amount)}
-                    </button>
-                  )}
-                </BookingCard>}
+              : selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id
+                ? <OfferPage b={selectedBooking}
+                    onAccept={async () => {
+                      const ok = await act(selectedBooking.id, 'accept', 'Uppdraget är ditt! Det ligger nu i ditt schema.',
+                        { travel_confirmed: Boolean(selectedBooking.travel_plan?.requires_confirmation) });
+                      if (ok) setTab('dayplan');
+                    }}
+                    onDecline={async () => {
+                      const ok = await act(selectedBooking.id, 'decline-offer',
+                        'Skickat vidare till närmare eller ledigare arbetare, utan påföljd.',
+                        { reason: 'För tight restid' });
+                      if (ok) setTab('available');
+                    }} />
+                : <BookingCard b={selectedBooking} user={user} reload={load} showToast={showToast} />}
           </div>
         ))}
 
@@ -7363,6 +8011,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
   };
 
   const tabs = [
+    ['problems', 'Problemcenter'],
     ['planning', 'Planering'],
     ['live-map', 'Live-karta'],
     ['overview', 'Översikt'],
@@ -7371,6 +8020,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
     ['workers', `Arbetare (${users.filter(u => u.role === 'worker').length})`],
     ['live', `Live-uppdrag${liveData?.counts?.paused ? ` ( ${liveData.counts.paused} pausade)` : ''}${liveData?.counts?.unread_messages ? ` ( ${liveData.counts.unread_messages})` : ''}`],
     ['bookings', `Bokningar (${bookings.length})`],
+    ['scheduling', 'Erbjudanden & skip'],
     ['complaints', `Reklamationer${complaints.filter(c => c.status === 'open').length ? ` (${complaints.filter(c => c.status === 'open').length})` : ''}`],
     ['payments', 'Betalningar & utbetalningar'],
     ['reviews', 'Recensioner'],
@@ -7399,6 +8049,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
         ))}
       </div>
 
+      {tab === 'problems' && <AdminProblemCenter showToast={showToast} onOpenTab={setTab} />}
       {tab === 'planning' && <AdminPlanning showToast={showToast} reloadAll={load} />}
       {tab === 'live-map' && <AdminLiveMap showToast={showToast} />}
 
@@ -7518,11 +8169,16 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
         </>
       )}
 
+      {tab === 'scheduling' && <AdminScheduling showToast={showToast} />}
+
       {tab === 'bookings' && (bookings.length === 0
         ? <Empty icon="calendar" title="Inga bokningar ännu" />
         : bookings.map(b => (
           <div key={b.id}>
             <BookingCard b={b} user={{ role: 'admin' }} reload={load} showToast={showToast} />
+            {b.status === 'accepted' && b.worker_id && (
+              <SkipJobBox b={b} user={{ role: 'admin' }} reload={load} showToast={showToast} />
+            )}
             {b.worker_id && (b.photo_counts?.before > 0 || b.photo_counts?.after > 0) &&
               <BookingPhotos b={b} user={{ role: 'admin' }} showToast={showToast} reload={load} />}
           </div>

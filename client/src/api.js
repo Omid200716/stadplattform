@@ -17,7 +17,7 @@ export async function api(path, options = {}) {
       ? JSON.stringify(options.body) : options.body,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) { const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.')); e.status = res.status; throw e; }
+  if (!res.ok) { const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.')); e.status = res.status; e.code = data.code || ''; e.data = data; throw e; }
   return data;
 }
 

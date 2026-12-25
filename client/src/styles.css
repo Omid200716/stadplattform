@@ -1217,3 +1217,51 @@ header.top .nav-link,header.top .top-book-btn,header.top .top-logout{white-space
   header.top .logo{font-size:18px}
   header.top .logo-accent{display:none}
 }
+
+/* Schema, erbjudande-popup och skip */
+.schedule-view-switch { grid-template-columns: repeat(3, 1fr); margin-bottom: 12px; }
+.schedule-head { margin-bottom: 12px; }
+.schedule-stats { margin-bottom: 10px; }
+.schedule-days { display: grid; gap: 12px; margin: 14px 0; }
+.schedule-day { padding: 16px; }
+.schedule-day.today { border-color: var(--teal); box-shadow: 0 0 0 2px rgba(13,148,136,.18); }
+.schedule-day-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.schedule-job { width: 100%; display: flex; gap: 12px; align-items: center; text-align: left;
+  background: var(--bg-soft); border: 1px solid var(--border); border-radius: 14px;
+  padding: 12px; margin-bottom: 8px; cursor: pointer; color: inherit; font: inherit; }
+.schedule-job:hover { border-color: var(--teal); }
+.schedule-job-time { flex: none; display: grid; gap: 2px; min-width: 92px; }
+.schedule-job-time small, .schedule-job-main small, .schedule-job-pay small { color: var(--muted); }
+.schedule-job-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.schedule-job-pay { flex: none; display: grid; gap: 2px; justify-items: end; }
+.schedule-gaps { margin-top: 6px; }
+.offer-popup { max-width: 460px; }
+.offer-popup-main { font-size: 17px; margin: 8px 0; }
+.skip-box { margin-bottom: 14px; }
+.skip-box.warn { border-color: #f59e0b; background: #fffbeb; }
+@media (max-width: 640px) {
+  .schedule-job { align-items: flex-start; }
+  .schedule-job-time { min-width: 78px; }
+  .schedule-day-head { display: grid; }
+}
+
+.travel-plan { text-align:left; }
+.travel-plan p { overflow-wrap:anywhere; }
+.offer-popup .travel-plan { margin:12px 0; }
+
+/* Restidskort, erbjudande, dagsplan, inkomstmål */
+.travel-card{border:1px solid var(--border,#d7e3df);border-left:6px solid #159a7c;border-radius:14px;padding:14px;margin:12px 0;background:var(--card,#fff)}
+.travel-card.travel-yellow{border-left-color:#e8a13a}
+.travel-card.travel-red{border-left-color:#d64545}
+.travel-card-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.travel-status{font-size:.82rem;font-weight:700;padding:4px 10px;border-radius:999px;background:#e3f5ef;color:#0b6b52}
+.travel-status.yellow{background:#fdf0da;color:#8a5a12}
+.travel-status.red{background:#fde3e3;color:#8c2323}
+.travel-route{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font-weight:600}
+.travel-facts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.travel-facts span{background:rgba(21,154,124,.08);border-radius:10px;padding:6px 10px;font-size:.9rem}
+.offer-page .offer-when{font-size:1.05rem;font-weight:700;margin:6px 0}
+.offer-pay{margin:12px 0}
+.goal-bar{height:14px;border-radius:999px;background:rgba(21,154,124,.15);overflow:hidden;margin:12px 0}
+.goal-bar span{display:block;height:100%;background:#159a7c;border-radius:999px;transition:width .3s}
+@media (max-width:640px){.travel-facts span{flex:1 1 42%}.travel-route{font-size:.95rem}}
