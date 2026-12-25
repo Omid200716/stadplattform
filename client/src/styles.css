@@ -637,3 +637,18 @@ main div[style] { min-width:0 !important; }
 .lang-switch button { background:none; border:none; padding:4px 7px; border-radius:999px; font:inherit; color:var(--muted); }
 .lang-switch button.active { background:var(--teal-dark); color:#fff; }
 @media (max-width:760px){ .lang-switch { font-size:12.5px; } }
+
+/* Adminplanering + live-plats */
+.planning-toolbar{display:flex;justify-content:space-between;gap:16px;align-items:flex-end;flex-wrap:wrap;margin-bottom:6px}
+.planning-toolbar input[type="date"]{margin-left:8px}
+.planning-map{height:420px}
+.planning-pin{position:absolute;transform:translate(-50%,-100%);display:flex;flex-direction:column;align-items:center;gap:1px;z-index:2;color:var(--teal-dark)}
+.planning-pin span{background:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:800;box-shadow:var(--shadow);white-space:nowrap}
+.planning-pin.booking{color:#b45309}
+.planning-pin.customer{color:#2563eb}
+.planning-pin.worker{color:var(--teal-dark)}
+.planning-suggestions{margin-top:12px;display:grid;gap:8px}
+.planning-suggestion{display:flex;justify-content:space-between;gap:12px;align-items:center;background:var(--bg-soft);border:1px solid var(--border-soft);border-radius:12px;padding:10px 12px;flex-wrap:wrap}
+.live-reminder{margin:14px 0}
+.live-location-card{margin:0}
+@media (max-width:640px){.planning-map{height:320px}.planning-toolbar{align-items:stretch}}

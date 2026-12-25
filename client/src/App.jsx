@@ -700,6 +700,316 @@ class ViewErrorBoundary extends Component {
   }
 }
 
+
+/* ================= Live-plats & planering ================= */
+const LOCATION_SOURCE_LABEL = {
+  google: 'Google Maps', postal: 'postnummer (ungefärlig)',
+  city: 'stad (ungefärlig)', browser: 'bekräftad med din position',
+  live: 'live-plats', saved: 'sparad adress',
+};
+function SavedPlace({ location, city, postalCode }) {
+  if (!location) return <span className="muted">Sparad plats saknas ännu – spara adress/postnummer så sparas platsen samtidigt.</span>;
+  return (
+    <span>
+      <Icon name="pin" size={14} /> Sparad plats: {[city || location.city, postalCode || location.postal_code].filter(Boolean).join(' ') || 'på kartan'}
+      {location.source ? ` · ${LOCATION_SOURCE_LABEL[location.source] || location.source}` : ''}
+      {location.updated_at ? ` · uppdaterad ${fmtDate(location.updated_at)}` : ''}
+    </span>
+  );
+}
+
+/* Frivillig live-plats. Arbetare: för närmaste bokningar/planering.
+   Kund: endast under pågående bokning (servern kontrollerar).
+   watchPosition stryps till var 15:e sekund / 50 m. */
+function LiveLocationCard({ user, setUser, showToast, compact = false }) {
+  const [sharing, setSharing] = useState(Boolean(user.live_location?.sharing));
+  const [reminder, setReminder] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const watchRef = useRef(null);
+  const lastSentRef = useRef({ at: 0, lat: null, lng: null });
+  const isWorker = user.role === 'worker';
+
+  const sendPos = async (lat, lng) => {
+    const now = Date.now();
+    const last = lastSentRef.current;
+    const moved = last.lat === null ? 999
+      : Math.hypot(lat - last.lat, lng - last.lng) * 111;
+    if (now - last.at < 15000 && moved < 0.05) return;
+    lastSentRef.current = { at: now, lat, lng };
+    const d = await api('/api/me/live-location', { method: 'POST', body: { lat, lng } });
+    if (d?.live_location && setUser) {
+      setUser(u => ({ ...u, live_location: d.live_location }));
+    }
+    if (d?.city_changed) showToast('Ny stad upptäckt – planeringen använder nu din nya live-plats.');
+    setReminder(null);
+  };
+  const startWatch = () => {
+    if (!navigator.geolocation) { showToast('Webbläsaren stöder inte position.'); return; }
+    if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current);
+    watchRef.current = navigator.geolocation.watchPosition(
+      (p) => { sendPos(p.coords.latitude, p.coords.longitude).catch(err => showToast(err.message)); },
+      () => showToast('Kunde inte hämta live-plats. Tillåt platsåtkomst i webbläsaren.'),
+      { enableHighAccuracy: false, maximumAge: 30000, timeout: 15000 },
+    );
+  };
+  const stop = async () => {
+    if (watchRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchRef.current); watchRef.current = null;
+    }
+    setSharing(false);
+    try {
+      const d = await api('/api/me/live-location', { method: 'POST', body: { sharing: false } });
+      if (d?.live_location && setUser) setUser(u => ({ ...u, live_location: d.live_location }));
+      showToast('Live-plats stoppad. Koordinaterna är raderade.');
+    } catch (err) { showToast(err.message); }
+  };
+  const start = async () => {
+    setBusy(true);
+    try {
+      if (!navigator.geolocation) throw new Error('Webbläsaren stöder inte position.');
+      const p = await new Promise((resolve, reject) =>
+        navigator.geolocation.getCurrentPosition(resolve, reject,
+          { enableHighAccuracy: false, maximumAge: 30000, timeout: 15000 }));
+      await sendPos(p.coords.latitude, p.coords.longitude);
+      setSharing(true); startWatch();
+      showToast('Live-plats aktiv – admin kan planera närmaste bokningar.');
+    } catch (err) {
+      showToast(err.message || 'Kunde inte aktivera live-plats. Tillåt platsåtkomst.');
+    }
+    setBusy(false);
+  };
+  useEffect(() => {
+    if (isWorker) {
+      api('/api/me/live-location/reminder').then(setReminder).catch(() => {});
+    }
+    if (sharing) startWatch();
+    return () => {
+      if (watchRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchRef.current);
+      }
+    };
+  }, []); // eslint-disable-line
+  const snooze = async () => {
+    try {
+      await api('/api/me/live-location/reminder', { method: 'POST', body: { snooze_minutes: 120 } });
+      setReminder(null);
+      showToast('Påminnelsen pausad i 2 timmar.');
+    } catch (err) { showToast(err.message); }
+  };
+  const showReminder = isWorker && reminder?.needs_reminder && !sharing;
+  if (compact && !showReminder && !sharing) return null;
+  return (
+    <div className={showReminder ? 'warn-box live-reminder' : 'info-box live-location-card'}>
+      <strong><Icon name="pin" size={16} /> {showReminder ? 'Aktivera live-plats' : 'Live-plats'}</strong>
+      <p className="muted" style={{ margin: '6px 0 0' }}>
+        {sharing
+          ? <>Live-plats är <strong>på</strong>{user.live_location?.city ? ` · ${user.live_location.city}` : ''}
+              {user.live_location?.last_seen_at ? ` · senast ${fmtDate(user.live_location.last_seen_at)}` : ''}.
+              Admin ser exakt plats för planering; kund ser bara ungefärlig plats vid accepterad bokning.</>
+          : isWorker
+            ? 'Appen behöver kolla din live-plats för att ge dig närmaste bokningar och för adminplanering. '
+              + 'Det är frivilligt – utan live-plats används din sparade adress, och du kan stoppa när som helst.'
+            : 'Dela live-plats endast under pågående bokning, så städaren hittar rätt. Du kan stoppa när som helst.'}
+        {showReminder && reminder.upcoming_booking
+          ? ` Du har ett uppdrag ${fmtDate(reminder.upcoming_booking.date)} kl ${reminder.upcoming_booking.time}.` : ''}
+        {showReminder && reminder.stale ? ' Din senaste live-plats är äldre än 30 minuter.' : ''}
+      </p>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+        {sharing
+          ? <button type="button" className="btn ghost small" onClick={stop}>Stoppa live-plats</button>
+          : <button type="button" className="btn small" disabled={busy} onClick={start}>
+              {busy ? 'Aktiverar…' : 'Aktivera live-plats'}
+            </button>}
+        {showReminder && (
+          <button type="button" className="btn ghost small" onClick={snooze}>Påminn mig senare</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* Planeringskarta: Google Maps JS om VITE_GOOGLE_MAPS_API_KEY finns,
+   annars inbyggd nålkarta (fungerar utan nyckel). */
+function PlanningMap({ pins }) {
+  const ref = useRef(null);
+  const key = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+  const pts = (pins || []).filter(x => x.lat != null && x.lng != null);
+  useEffect(() => {
+    if (!key || !ref.current || !pts.length) return undefined;
+    let cancelled = false;
+    const draw = () => {
+      if (cancelled || !window.google?.maps || !ref.current) return;
+      const center = { lat: pts[0].lat, lng: pts[0].lng };
+      const map = new window.google.maps.Map(ref.current, { center, zoom: 11 });
+      const bounds = new window.google.maps.LatLngBounds();
+      pts.forEach(pin => {
+        const pos = { lat: pin.lat, lng: pin.lng };
+        bounds.extend(pos);
+        new window.google.maps.Marker({ map, position: pos, title: pin.label,
+          label: pin.kind === 'booking' ? 'B' : pin.kind === 'worker' ? 'A' : 'K' });
+      });
+      if (pts.length > 1) map.fitBounds(bounds);
+    };
+    if (window.google?.maps) draw();
+    else {
+      const script = document.createElement('script');
+      script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key);
+      script.async = true; script.onload = draw;
+      document.head.appendChild(script);
+    }
+    return () => { cancelled = true; };
+  }, [key, JSON.stringify(pts)]); // eslint-disable-line
+  if (!pts.length) return <div className="map-empty">Inga platser att visa ännu – när adresser sparas eller live-plats aktiveras syns nålar här.</div>;
+  if (key) return <div ref={ref} className="map-view planning-map" aria-label="Planeringskarta" />;
+  const cLat = pts.reduce((a, x) => a + x.lat, 0) / pts.length;
+  const cLng = pts.reduce((a, x) => a + x.lng, 0) / pts.length;
+  const spanLat = Math.max(0.02, ...pts.map(x => Math.abs(x.lat - cLat))) * 1.3;
+  const spanLng = Math.max(0.03, ...pts.map(x => Math.abs(x.lng - cLng))) * 1.3;
+  return (
+    <div className="map-view planning-map" role="img" aria-label="Planeringskarta">
+      <div className="map-grid" />
+      {pts.map((pin, i) => (
+        <div key={pin.kind + pin.id + i} className={'planning-pin ' + pin.kind}
+          title={pin.label}
+          style={{ left: `${50 + ((pin.lng - cLng) / spanLng) * 46}%`,
+            top: `${50 - ((pin.lat - cLat) / spanLat) * 44}%` }}>
+          <Icon name="pin" size={18} /><span>{pin.short}</span>
+        </div>
+      ))}
+      <div className="map-note">Inbyggd karta – koppla Google Maps för gatukarta (se README).</div>
+    </div>
+  );
+}
+
+function AdminPlanning({ showToast, reloadAll }) {
+  const [data, setData] = useState(null);
+  const [date, setDate] = useState('');
+  const [busyId, setBusyId] = useState(null);
+  const load = () => api('/api/admin/planning' + (date ? `?date=${date}` : ''))
+    .then(setData).catch(err => showToast(err.message));
+  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [date]); // eslint-disable-line
+  const assign = async (bookingId, workerId) => {
+    setBusyId(bookingId);
+    try {
+      await api(`/api/admin/bookings/${bookingId}/assign`, { method: 'POST', body: { worker_id: workerId } });
+      showToast('Arbetaren tilldelad bokningen.');
+      load(); reloadAll?.();
+    } catch (err) { showToast(err.message); }
+    setBusyId(null);
+  };
+  if (!data) return <p className="muted">Hämtar planering…</p>;
+  const pins = [
+    ...data.bookings.filter(b => b.location).map(b => ({
+      kind: 'booking', id: b.id, lat: b.location.lat, lng: b.location.lng,
+      short: `#${b.id}`, label: `Bokning #${b.id} ${b.customer_name || ''} ${b.date} ${b.time}` })),
+    ...data.workers.filter(w => w.position).map(w => ({
+      kind: 'worker', id: w.id, lat: w.position.lat, lng: w.position.lng,
+      short: w.name.split(' ')[0],
+      label: `${w.name} · ${w.position.source === 'live' ? 'live-plats' : 'sparad adress'}` })),
+    ...data.customers.filter(c => c.position).map(c => ({
+      kind: 'customer', id: c.id, lat: c.position.lat, lng: c.position.lng,
+      short: c.name.split(' ')[0], label: `Kund ${c.name}` })),
+  ];
+  const liveOff = data.workers.filter(w => w.available && !w.live_location.fresh);
+  return (
+    <>
+      <div className="planning-toolbar">
+        <div>
+          <h3 style={{ margin: 0 }}>Planering</h3>
+          <p className="muted" style={{ margin: '4px 0 0' }}>
+            Bokningar, kunder och arbetare på kartan. Förslag sorteras på närmaste
+            arbetare (live-plats först, annars sparad adress) som är ledig i kalendern.
+          </p>
+        </div>
+        <label>Datum <input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
+        {date && <button className="btn ghost small" onClick={() => setDate('')}>Visa kommande</button>}
+      </div>
+      <div className="stats">
+        <div className="stat"><div className="num">{data.counts.bookings}</div><div className="muted">Bokningar i planeringen</div></div>
+        <div className="stat highlight"><div className="num">{data.counts.unassigned}</div><div className="muted">Otilldelade – behöver arbetare</div></div>
+        <div className="stat"><div className="num">{data.counts.workers_live}</div><div className="muted">Arbetare med färsk live-plats</div></div>
+        <div className="stat"><div className="num">{data.counts.workers_live_off_or_stale}</div><div className="muted">Tillgängliga utan färsk live-plats</div></div>
+      </div>
+      <PlanningMap pins={pins} />
+      {liveOff.length > 0 && (
+        <div className="warn-box" style={{ marginTop: 16 }}>
+          <strong>Live-plats av eller gammal:</strong>{' '}
+          {liveOff.map(w => `${w.name} (${w.live_location.sharing ? 'gammal' : 'av'}`
+            + `${w.live_location.last_seen_at ? ', senast ' + fmtDate(w.live_location.last_seen_at) : ''})`).join(' · ')}
+          <div className="muted small-text">De får en påminnelse i appen. Utan live-plats planeras de från sparad adress.</div>
+        </div>
+      )}
+      <h3 style={{ marginTop: 24 }}>Bokningar & närmaste arbetare</h3>
+      {data.bookings.length === 0
+        ? <Empty icon="calendar" title="Inga bokningar att planera" text="Kommande bokningar dyker upp här med förslag på närmaste lediga arbetare." />
+        : data.bookings.map(b => (
+          <div className="card list-card" key={b.id}>
+            <div className="booking">
+              <div>
+                <strong>#{b.id} {b.service_name}</strong> · {fmtDate(b.date)} kl {b.time} · {b.hours} tim
+                <p className="muted" style={{ marginTop: 4 }}>
+                  {b.customer_name} · {[b.address, b.postal_code, b.city].filter(Boolean).join(', ')}
+                  {b.worker_name ? ` · Arbetare: ${b.worker_name}` : ' · Otilldelad'}
+                </p>
+                <p className="muted small-text"><SavedPlace location={b.location} city={b.city} postalCode={b.postal_code} /></p>
+              </div>
+              <span className={'badge ' + b.status}>{STATUS_LABEL[b.status] || b.status}</span>
+            </div>
+            {b.suggestions?.length > 0 ? (
+              <div className="planning-suggestions">
+                {b.suggestions.map(w => (
+                  <div className="planning-suggestion" key={w.id}>
+                    <div>
+                      <strong>{w.name}</strong>
+                      <span className="muted">
+                        {w.distance_km != null ? ` · ${Number(w.distance_km).toLocaleString(locale(), { maximumFractionDigits: 1 })} km` : ' · avstånd okänt'}
+                        {w.travel ? ` · ca ${w.travel.minutes} min resa` : ''}
+                        {` · ${w.position?.source === 'live' ? 'live-plats' : 'sparad adress'}${w.position?.city ? ' i ' + w.position.city : ''}`}
+                        {` · ledig ${w.availability?.window?.start || ''}–${w.availability?.window?.end || ''}`}
+                        {w.rating_count ? ` · betyg ${Number(w.rating_avg).toFixed(1).replace('.', ',')}` : ''}
+                      </span>
+                    </div>
+                    <button className="btn small" disabled={busyId === b.id || b.worker_id === w.id}
+                      onClick={() => assign(b.id, w.id)}>
+                      {b.worker_id === w.id ? 'Tilldelad' : 'Tilldela'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="muted" style={{ marginTop: 8 }}>Ingen ledig arbetare i kalendern den tiden.</p>}
+          </div>
+        ))}
+      <div className="two-col" style={{ marginTop: 24 }}>
+        <div>
+          <h3>Arbetare</h3>
+          {data.workers.map(w => (
+            <div className="card list-card" key={w.id}>
+              <strong>{w.name}</strong> <span className="muted">{w.worker_code}</span>
+              <p className="muted" style={{ marginTop: 4 }}>
+                {w.live_location.fresh
+                  ? `Live-plats på${w.live_location.city ? ' · ' + w.live_location.city : ''} · senast ${fmtDate(w.live_location.last_seen_at)}`
+                  : w.live_location.sharing ? 'Live-plats gammal (>30 min)' : 'Live-plats av'}
+                {w.available ? ' · Tillgänglig' : ' · Pausad'}
+              </p>
+              <p className="muted small-text"><SavedPlace location={w.saved_location} city={w.city} postalCode={w.postal_code} /></p>
+            </div>
+          ))}
+        </div>
+        <div>
+          <h3>Kunder</h3>
+          {data.customers.slice(0, 30).map(c => (
+            <div className="card list-card" key={c.id}>
+              <strong>{c.name}</strong>
+              <p className="muted" style={{ marginTop: 4 }}>{[c.address, c.postal_code, c.city].filter(Boolean).join(', ') || 'Adress saknas'}</p>
+              <p className="muted small-text"><SavedPlace location={c.position} city={c.city} postalCode={c.postal_code} /></p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
 /* ============================ App ============================ */
 
 export default function App() {
@@ -710,6 +1020,7 @@ export default function App() {
   const [showNotif, setShowNotif] = useState(false);
   const [profileWorkerId, setProfileWorkerId] = useState(null);
   const [bookingPreset, setBookingPreset] = useState(null); // {workerId, workerName}
+  const [adminTab, setAdminTab] = useState('planning');
   const [lang, setLangState] = useState(getLang());
   const changeLang = (next) => { setLang(next); setLangState(next); applyLanguage(next); };
   useEffect(() => { installLanguageObserver(); }, []);
@@ -723,7 +1034,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (getToken()) api('/api/me').then(d => setUser(d.user || d)).catch((e) => { if (e.status === 401) setToken(null); });
+    if (getToken()) api('/api/me').then(d => { const u = d.user || d; setUser(u); if (u?.role === 'admin') { setAdminTab('planning'); setView('admin'); } }).catch((e) => { if (e.status === 401) setToken(null); });
   }, []);
 
   useEffect(() => {
@@ -737,6 +1048,9 @@ export default function App() {
     return () => socket.disconnect();
   }, [user?.id]);
 
+  useEffect(() => {
+    if (user?.role === 'admin' && view !== 'admin') setView('admin');
+  }, [user?.role, view]);
   const logout = () => { setToken(null); setUser(null); setView('home'); setNotifications([]); setBookingPreset(null); };
   const unread = notifications.filter(n => !n.is_read).length;
   const openNotif = async () => {
@@ -758,18 +1072,20 @@ export default function App() {
     { key: 'jobba', icon: 'briefcase', label: 'Jobba', active: view === 'register-worker', onClick: () => goView('register-worker') },
     { key: 'login', icon: 'login', label: 'Logga in', active: view === 'login', onClick: () => goView('login') },
     { key: 'register', icon: 'plus', label: 'Boka', active: view === 'register-customer', onClick: () => goView('register-customer') },
+  ] : user.role === 'admin' ? [
+    { key: 'planning', icon: 'pin', label: 'Planering', active: adminTab === 'planning', onClick: () => { setAdminTab('planning'); goView('admin'); } },
+    { key: 'bookings', icon: 'calendar', label: 'Bokningar', active: adminTab === 'bookings', onClick: () => { setAdminTab('bookings'); goView('admin'); } },
+    { key: 'customers', icon: 'users', label: 'Kunder', active: adminTab === 'customers', onClick: () => { setAdminTab('customers'); goView('admin'); } },
+    { key: 'workers', icon: 'briefcase', label: 'Arbetare', active: adminTab === 'workers', onClick: () => { setAdminTab('workers'); goView('admin'); } },
+    { key: 'notiser', icon: 'bell', label: 'Notiser', active: showNotif, badge: unread, onClick: openNotif },
   ] : [
     { key: 'home', icon: 'home', label: 'Hem', active: view === 'home', onClick: () => goView('home') },
     { key: 'workers', icon: 'users', label: 'Städare', active: view === 'worker-profile', onClick: () => goHomeSection('stadare') },
-    user.role === 'admin'
-      ? { key: 'panel', icon: 'settings', label: 'Admin', active: view === 'admin', onClick: () => goView('admin') }
-      : user.role === 'worker'
-        ? { key: 'panel', icon: 'briefcase', label: 'Uppdrag', active: view === 'worker', onClick: () => goView('worker') }
-        : { key: 'panel', icon: 'calendar', label: 'Bokningar', active: view === 'customer', onClick: () => goView('customer') },
+    user.role === 'worker'
+      ? { key: 'panel', icon: 'briefcase', label: 'Uppdrag', active: view === 'worker', onClick: () => goView('worker') }
+      : { key: 'panel', icon: 'calendar', label: 'Bokningar', active: view === 'customer', onClick: () => goView('customer') },
     { key: 'notiser', icon: 'bell', label: 'Notiser', active: showNotif, badge: unread, onClick: openNotif },
-    user.role === 'admin'
-      ? { key: 'logout', icon: 'logout', label: 'Logga ut', active: false, onClick: logout }
-      : { key: 'konto', icon: 'user', label: 'Konto', active: false, onClick: () => goView(panelView()) },
+    { key: 'konto', icon: 'user', label: 'Konto', active: false, onClick: () => goView(panelView()) },
   ];
   const openWorker = (id) => { setProfileWorkerId(id); setView('worker-profile'); window.scrollTo({ top: 0 }); };
 
@@ -782,6 +1098,7 @@ export default function App() {
 
   const onAuthed = (u) => {
     setUser(u);
+    if (u.role === 'admin') setAdminTab('planning');
     setView(u.role === 'customer' && bookingPreset ? 'customer' : panelView(u));
     window.scrollTo({ top: 0 });
   };
@@ -790,22 +1107,30 @@ export default function App() {
     <>
       <header className="top">
         <div className="top-inner">
-          <Logo onClick={() => setView('home')} />
+          <Logo onClick={() => user?.role === 'admin' ? (setAdminTab('planning'), setView('admin')) : setView('home')} />
           <nav>
-            <button className="nav-link" onClick={() => setView('home')}>Hem</button>
-            <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('stadare')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
-              Våra städare
-            </button>
-            <button className="nav-link" onClick={() => setView('register-worker')}>
-              Jobba hos Dclean
-            </button>
-            <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('om-oss')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
-              Om oss
-            </button>
+            {user?.role === 'admin' ? (<>
+              <button className="nav-link" onClick={() => { setAdminTab('planning'); setView('admin'); }}>Planering</button>
+              <button className="nav-link" onClick={() => { setAdminTab('bookings'); setView('admin'); }}>Bokningar</button>
+              <button className="nav-link" onClick={() => { setAdminTab('customers'); setView('admin'); }}>Kunder</button>
+              <button className="nav-link" onClick={() => { setAdminTab('workers'); setView('admin'); }}>Arbetare</button>
+              <button className="nav-link" onClick={() => { setAdminTab('live'); setView('admin'); }}>Live-uppdrag</button>
+            </>) : (<>
+              <button className="nav-link" onClick={() => setView('home')}>Hem</button>
+              <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('stadare')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
+                Våra städare
+              </button>
+              <button className="nav-link" onClick={() => setView('register-worker')}>
+                Jobba hos Dclean
+              </button>
+              <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('om-oss')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
+                Om oss
+              </button>
+            </>)}
             {user ? (
               <>
                 <button className="nav-link" onClick={() => setView(panelView())}>
-                  {user.role === 'admin' ? 'Adminpanel' : user.role === 'worker' ? 'Arbetarpanel' : 'Mina bokningar'}
+                  {user.role === 'admin' ? 'Planering' : user.role === 'worker' ? 'Arbetarpanel' : 'Mina bokningar'}
                 </button>
                 <span style={{ position: 'relative' }}>
                   <button className="bell" onClick={openNotif} aria-label="Notifikationer"><Icon name="bell" size={21} />
@@ -857,7 +1182,7 @@ export default function App() {
               preset={bookingPreset} clearPreset={() => setBookingPreset(null)} onOpenWorker={openWorker} />
           )}
           {view === 'worker' && user?.role === 'worker' && <WorkerPanel user={user} setUser={setUser} showToast={showToast} />}
-          {view === 'admin' && user?.role === 'admin' && <AdminPanel showToast={showToast} />}
+          {view === 'admin' && user?.role === 'admin' && <AdminPanel showToast={showToast} tab={adminTab} setTab={setAdminTab} />}
         </ViewErrorBoundary>
       </main>
 
@@ -873,12 +1198,12 @@ export default function App() {
         ))}
       </nav>
 
-      <footer className="foot">
+      {user?.role !== 'admin' && (<footer className="foot">
         <div className="inner">
           <span><strong>Dclean</strong> – snabb och smidig städning för hem, kontor och lokal.</span>
           <span>Grundat av Omid Nikzad, systemutvecklare. Betalningen släpps först när arbetet är slutfört.</span>
         </div>
-      </footer>
+      </footer>)}
       {toast && <div className="toast">{toast}</div>}
     </>
   );
@@ -2861,8 +3186,11 @@ function ProfileForm({ user, setUser, showToast }) {
         )}
         <div className="info-box" style={{ marginTop: 16 }}>
            <strong>{isWorker ? 'Ditt arbetsområde på kartan' : 'Din position'}</strong>{' '}
-          {user.lat != null ? 'är sparad – kunder ser ungefärligt avstånd till dig.' : 'är inte sparad ännu.'}
-          {' '}Exakt position visas aldrig för andra, bara ungefärligt avstånd.
+          <SavedPlace location={user.saved_location} city={user.city} postalCode={user.postal_code} />
+          <div className="muted" style={{ marginTop: 4 }}>
+            När du sparar adress/postnummer/stad sparas platsen samtidigt för närmaste bokningar och planering.
+            Exakt adress visas aldrig publikt, bara ungefärligt avstånd.
+          </div>
           <div style={{ marginTop: 10 }}>
             <button type="button" className="btn soft small" onClick={() => {
               if (!navigator.geolocation) { showToast('Webbläsaren stöder inte position.'); return; }
@@ -2877,6 +3205,9 @@ function ProfileForm({ user, setUser, showToast }) {
               }, () => showToast('Kunde inte hämta position – tillåt platsåtkomst.'));
             }}> Använd min position</button>
           </div>
+        </div>
+        <div style={{ marginTop: 16 }}>
+          <LiveLocationCard user={user} setUser={setUser} showToast={showToast} />
         </div>
         <h3 style={{ marginTop: 26 }}> Mobil &amp; identitet</h3>
         <SmsVerify user={user} setUser={setUser} showToast={showToast} />
@@ -3677,10 +4008,21 @@ function AddressBook({ addresses, reload, showToast }) {
               <div>
                 <h3>{a.label || 'Adress'} {a.is_default ? <span className="badge approved">Standard</span> : null}</h3>
                 <p className="muted">{a.street}, {a.postal_code} {a.city}</p>
+                <p className="muted small-text"><SavedPlace location={a.lat != null ? { lat: a.lat, lng: a.lng, source: a.location_source, updated_at: a.location_updated_at, city: a.city, postal_code: a.postal_code } : null} city={a.city} postalCode={a.postal_code} /></p>
                 {a.notes && <p className="muted"> {a.notes}</p>}
               </div>
               <div className="actions">
                 <button className="btn ghost small" onClick={() => { setEditingId(a.id); setForm({ ...empty, ...a, is_default: !!a.is_default }); }}>Redigera</button>
+                <button className="btn ghost small" onClick={() => {
+                  if (!navigator.geolocation) { showToast('Webbläsaren stöder inte position.'); return; }
+                  navigator.geolocation.getCurrentPosition(async (pos) => {
+                    try {
+                      await api(`/api/addresses/${a.id}`, { method: 'PUT', body: { ...a,
+                        lat: pos.coords.latitude, lng: pos.coords.longitude } });
+                      showToast('Platsen bekräftad med din position'); reload();
+                    } catch (err) { showToast(err.message); }
+                  }, () => showToast('Kunde inte hämta position – tillåt platsåtkomst.'));
+                }}>Bekräfta plats</button>
                 <button className="btn danger small" onClick={() => remove(a)}>Ta bort</button>
               </div>
             </div>
@@ -3887,6 +4229,9 @@ function WorkerPanel({ user, setUser, showToast }) {
         <div className="stat"><div className="num">{upcoming.length}</div><div className="muted">Kommande utbetalningar</div></div>
       </div>
 
+      <div style={{ margin: '14px 0' }}>
+        <LiveLocationCard user={user} setUser={setUser} showToast={showToast} compact />
+      </div>
       <label className="switch">
         <input type="checkbox" checked={isAvailable} onChange={toggle} />
         {isAvailable ? 'Tillgänglig för nya uppdrag' : 'Pausad – inga nya uppdrag'}
@@ -4711,8 +5056,10 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
   );
 }
 
-function AdminPanel({ showToast }) {
-  const [tab, setTab] = useState('overview');
+function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
+  const [tabState, setTabState] = useState('planning');
+  const tab = tabProp || tabState;
+  const setTab = setTabProp || setTabState;
   const [stats, setStats] = useState(null);
   const [users, setUsers] = useState([]);
   const [applications, setApplications] = useState([]);
@@ -4738,7 +5085,7 @@ function AdminPanel({ showToast }) {
   };
   useEffect(load, []); // eslint-disable-line
   useEffect(() => {
-    if (tab !== 'live') return undefined;
+    if (tab !== 'live' && tab !== 'planning') return undefined;
     const t = setInterval(() => api('/api/admin/live').then(setLiveData).catch(() => {}), 15000);
     return () => clearInterval(t);
   }, [tab]);
@@ -4809,6 +5156,7 @@ function AdminPanel({ showToast }) {
   };
 
   const tabs = [
+    ['planning', 'Planering'],
     ['overview', 'Översikt'],
     ['applications', `Ansökningar${applications.length ? ` (${applications.length})` : ''}`],
     ['customers', `Kunder (${users.filter(u => u.role === 'customer').length})`],
@@ -4823,13 +5171,15 @@ function AdminPanel({ showToast }) {
 
   return (
     <>
-      <h2 className="page-title">Adminpanel</h2>
-      <p className="muted">Granska ansökningar med AI-stöd, följ betalningar och sköt utbetalningar till arbetare.</p>
+      <h2 className="page-title">Admin – planering</h2>
+      <p className="muted">Planera bokningar med närmaste arbetare, granska ansökningar, följ live-uppdrag och betalningar.</p>
       <div className="tabs">
         {tabs.map(([id, label]) => (
           <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
+
+      {tab === 'planning' && <AdminPlanning showToast={showToast} reloadAll={load} />}
 
       {tab === 'overview' && (stats ? (
         <>

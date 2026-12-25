@@ -738,6 +738,69 @@ const EN = {
   'Betyget måste vara 1–5 stjärnor': 'The rating must be 1–5 stars',
   'Beskriv vad som inte blev bra (minst 10 tecken)': 'Describe what was not good (at least 10 characters)',
   'Dricksen måste vara mellan 10 och 2 000 kr': 'The tip must be between SEK 10 and 2,000',
+  // Adminplanering, adressplats & live-plats
+  'Planering': 'Planning', 'Admin – planering': 'Admin – planning',
+  'Planera bokningar med närmaste arbetare, granska ansökningar, följ live-uppdrag och betalningar.':
+    'Plan bookings with the nearest workers, review applications, follow live jobs and payments.',
+  'Bokningar, kunder och arbetare på kartan. Förslag sorteras på närmaste arbetare (live-plats först, annars sparad adress) som är ledig i kalendern.':
+    'Bookings, customers and workers on the map. Suggestions are sorted by nearest worker (live location first, otherwise saved address) who is free in the calendar.',
+  'Datum': 'Date', 'Visa kommande': 'Show upcoming',
+  'Bokningar i planeringen': 'Bookings in planning',
+  'Otilldelade – behöver arbetare': 'Unassigned – need a worker',
+  'Arbetare med färsk live-plats': 'Workers with fresh live location',
+  'Tillgängliga utan färsk live-plats': 'Available without fresh live location',
+  'Live-plats av eller gammal:': 'Live location off or stale:',
+  'De får en påminnelse i appen. Utan live-plats planeras de från sparad adress.':
+    'They get a reminder in the app. Without live location they are planned from their saved address.',
+  'Bokningar & närmaste arbetare': 'Bookings & nearest workers',
+  'Inga bokningar att planera': 'No bookings to plan',
+  'Kommande bokningar dyker upp här med förslag på närmaste lediga arbetare.':
+    'Upcoming bookings appear here with suggestions for the nearest available workers.',
+  'Otilldelad': 'Unassigned', 'Tilldela': 'Assign', 'Tilldelad': 'Assigned',
+  'Ingen ledig arbetare i kalendern den tiden.': 'No worker is free in the calendar at that time.',
+  'Arbetaren tilldelad bokningen.': 'Worker assigned to the booking.',
+  'Hämtar planering…': 'Loading planning…',
+  'Inga platser att visa ännu – när adresser sparas eller live-plats aktiveras syns nålar här.':
+    'No places to show yet – pins appear here when addresses are saved or live location is activated.',
+  'Inbyggd karta – koppla Google Maps för gatukarta (se README).':
+    'Built-in map – connect Google Maps for a street map (see README).',
+  'Planeringskarta': 'Planning map',
+  'Sparad plats': 'Saved place',
+  'Sparad plats saknas ännu – spara adress/postnummer så sparas platsen samtidigt.':
+    'No saved place yet – save address/postcode and the place is saved at the same time.',
+  'på kartan': 'on the map', 'uppdaterad': 'updated',
+  'Google Maps': 'Google Maps', 'postnummer (ungefärlig)': 'postcode (approximate)',
+  'stad (ungefärlig)': 'city (approximate)', 'bekräftad med din position': 'confirmed with your position',
+  'live-plats': 'live location', 'sparad adress': 'saved address',
+  'När du sparar adress/postnummer/stad sparas platsen samtidigt för närmaste bokningar och planering. Exakt adress visas aldrig publikt, bara ungefärligt avstånd.':
+    'When you save address/postcode/city, the place is saved at the same time for nearest bookings and planning. Exact address is never shown publicly, only approximate distance.',
+  'Bekräfta plats': 'Confirm place', 'Platsen bekräftad med din position': 'Place confirmed with your position',
+  'Live-plats': 'Live location', 'Aktivera live-plats': 'Activate live location',
+  'Stoppa live-plats': 'Stop live location', 'Aktiverar…': 'Activating…',
+  'Påminn mig senare': 'Remind me later', 'Påminnelsen pausad i 2 timmar.': 'Reminder paused for 2 hours.',
+  'Live-plats aktiv – admin kan planera närmaste bokningar.':
+    'Live location active – admin can plan the nearest bookings.',
+  'Live-plats stoppad. Koordinaterna är raderade.': 'Live location stopped. Coordinates are deleted.',
+  'Ny stad upptäckt – planeringen använder nu din nya live-plats.':
+    'New city detected – planning now uses your new live location.',
+  'Kunde inte hämta live-plats. Tillåt platsåtkomst i webbläsaren.':
+    'Could not get live location. Allow location access in the browser.',
+  'Kunde inte aktivera live-plats. Tillåt platsåtkomst.':
+    'Could not activate live location. Allow location access.',
+  'Appen behöver kolla din live-plats för att ge dig närmaste bokningar och för adminplanering. Det är frivilligt – utan live-plats används din sparade adress, och du kan stoppa när som helst.':
+    'The app needs to check your live location to give you the nearest bookings and for admin planning. It is voluntary – without live location your saved address is used, and you can stop at any time.',
+  'Dela live-plats endast under pågående bokning, så städaren hittar rätt. Du kan stoppa när som helst.':
+    'Share live location only during an ongoing booking so the cleaner finds the right place. You can stop at any time.',
+  'Din senaste live-plats är äldre än 30 minuter.': 'Your latest live location is older than 30 minutes.',
+  'Live-plats på': 'Live location on', 'Live-plats av': 'Live location off',
+  'Live-plats gammal (>30 min)': 'Live location stale (>30 min)',
+  'senast': 'last seen', 'Tillgänglig': 'Available', 'Pausad': 'Paused',
+  'avstånd okänt': 'distance unknown', 'min resa': 'min travel', 'ledig': 'free',
+  'Kund delar liveposition endast under en pågående bokning':
+    'Customers share live location only during an ongoing booking',
+  'Position (lat/lng) krävs för att dela liveposition':
+    'Position (lat/lng) is required to share live location',
+
 };
 
 /* Dynamiska texter: namn, belopp, datum, antal. */
