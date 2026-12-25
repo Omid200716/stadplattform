@@ -1265,3 +1265,49 @@ header.top .nav-link,header.top .top-book-btn,header.top .top-logout{white-space
 .goal-bar{height:14px;border-radius:999px;background:rgba(21,154,124,.15);overflow:hidden;margin:12px 0}
 .goal-bar span{display:block;height:100%;background:#159a7c;border-radius:999px;transition:width .3s}
 @media (max-width:640px){.travel-facts span{flex:1 1 42%}.travel-route{font-size:.95rem}}
+
+/* Månadslön den 27:e: lönespecifikationer + adminlönekörning */
+.badge.ready{background:#dcfce7;color:#166534}
+.badge.pending{background:#fef3c7;color:#92400e}
+.payroll-card{margin:12px 0;padding:18px}
+.payslip-row{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;
+  text-align:left;cursor:pointer;color:inherit;font:inherit;margin:10px 0}
+.payslip-row>span:first-child{display:grid;gap:3px}
+.payslip-row-amount{display:grid;gap:3px;justify-items:end;text-align:right}
+.payslip-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin:12px 0}
+.payslip-table{min-width:760px}
+.payroll-admin-controls{display:flex;gap:14px;align-items:end;flex-wrap:wrap;margin:14px 0}
+.payroll-admin-controls label{display:grid;gap:6px;font-weight:600}
+.payroll-admin-actions{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+@media (max-width:640px){
+  .payslip-row{align-items:flex-start}
+  .payroll-admin-actions{margin-left:0;width:100%}
+  .payroll-admin-actions .btn{flex:1}
+}
+@media print{
+  body{background:#fff!important}
+  header,.mobile-bottom-nav,.bottom-nav,.ai-fab,.no-print,.page-header button{display:none!important}
+  .app-page{padding:0!important;max-width:none!important}
+  .payslip-print .card{box-shadow:none;border:1px solid #ccc}
+  .table-wrap{overflow:visible!important}
+  .payslip-table{min-width:0;width:100%;font-size:11px}
+}
+
+/* Bokade timmar i schema + saldo */
+.booked-hours-summary{margin:14px 0}
+.booked-hours-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.booked-hours-head h3{margin:0}
+.booked-hours-head span{color:var(--muted);font-size:.9rem}
+.booked-hours-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.booked-hours-card{padding:16px;margin:0}
+.booked-hours-card-head{display:grid;gap:3px;padding-bottom:10px;border-bottom:1px solid var(--border-soft,#e2e8f0)}
+.booked-hours-card-head strong{font-size:1.05rem}
+.booked-hours-card-head span{color:var(--teal-dark);font-weight:800}
+.booked-hours-rows{display:grid;gap:9px;margin-top:12px}
+.booked-hours-rows>div{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.booked-hours-rows span{color:var(--muted)}
+.booked-hours-rows strong{text-align:right;white-space:nowrap}
+@media(max-width:760px){
+  .booked-hours-grid{grid-template-columns:1fr}
+  .booked-hours-card{padding:15px}
+}

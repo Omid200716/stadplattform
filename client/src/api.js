@@ -56,7 +56,7 @@ export const PAYMENT_STATUS_LABEL = {
   awaiting_confirmation: 'Släpps automatiskt efter 48h',
   disputed: 'Fryst – reklamation granskas',
   partially_refunded: 'Prisavdrag beslutat – resten släppt',
-  released: 'Släppt – redo för utbetalning',
+  released: 'I saldo – lön den 27:e',
   paid: 'Utbetald',
   pending: 'Väntar',
   pending_payout: 'Väntar på utbetalning',

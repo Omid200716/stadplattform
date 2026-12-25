@@ -609,6 +609,259 @@ function VisibilityExplain({ visibility, compact = false }) {
   );
 }
 
+/* Månadslön den 27:e: lönespecifikationer på egna enkla sidor. */
+const PAYSLIP_STATUS_LABEL = {
+  pending: 'Samlas till lönedagen', ready: 'Lönespec klar', paid: 'Utbetald',
+};
+const periodLabel = (period) => period
+  ? new Date(period + '-02T12:00:00').toLocaleDateString(locale(), { month: 'long', year: 'numeric' })
+  : '–';
+
+function PayslipsPage({ taxPct, onOpen }) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    api(`/api/worker/payslips?tax_pct=${taxPct}`).then(setData).catch(() => setData({ payslips: [] }));
+  }, [taxPct]);
+  if (!data) return <p className="muted">Hämtar lönespecifikationer…</p>;
+  const slips = (data.payslips || []).filter(p => (p.totals?.jobs || p.jobs || 0) > 0
+    || p.period === data.current_period);
+  return (
+    <>
+      <div className="info-box">
+        <strong>Lön den 27:e varje månad.</strong> Brytdatum den 20:e: uppdrag som släppts
+        till saldot senast den 20:e betalas den 27:e samma månad, efter den 20:e den 27:e
+        nästa månad. Är 27:e helg eller bankhelgdag betalas lönen vardagen före.
+        Nästa lönedag: <strong>{fmtDate(data.next_payday)}</strong>.
+      </div>
+      {slips.length === 0
+        ? <Empty icon="wallet" title="Inga lönespecifikationer ännu"
+            text="När ditt första uppdrag släppts till saldot dyker lönespecifikationen upp här." />
+        : slips.map(p => {
+          const t = p.totals || p;
+          return (
+            <button type="button" key={p.period} className="card list-card payslip-row"
+              onClick={() => onOpen(p.period)}>
+              <span>
+                <strong>{periodLabel(p.period)}</strong>
+                <small className="muted">Lönedag {fmtDate(p.pay_date)} · {t.jobs || 0} uppdrag</small>
+              </span>
+              <span className="payslip-row-amount">
+                <strong>{kr(t.worker_total_gross)}</strong>
+                <small className="muted">före skatt · {kr(t.estimated_net)} kvar*</small>
+                <span className={'badge ' + p.status}>{PAYSLIP_STATUS_LABEL[p.status] || p.status}</span>
+              </span>
+            </button>
+          );
+        })}
+      <p className="muted small-text">* Skatten är en uppskattning och dras inte av Dclean
+        förrän företagsmodellen är klar.</p>
+    </>
+  );
+}
+
+function PayslipDetailPage({ period, taxPct, user }) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    api(`/api/worker/payslips/${period}?tax_pct=${taxPct}`).then(setData).catch(() => {});
+  }, [period, taxPct]);
+  if (!data?.payslip) return <p className="muted">Hämtar lönespecifikation…</p>;
+  const p = data.payslip;
+  const t = p.totals || {};
+  const entries = p.entries || [];
+  return (
+    <div className="payslip-print">
+      <div className="card payslip-head">
+        <div>
+          <strong>Lönespecifikation {periodLabel(p.period)}</strong>
+          <div className="muted small-text">{user?.name}{user?.worker_code ? ` · ${user.worker_code}` : ''}</div>
+          <div className="muted small-text">
+            Löneperiod {fmtDate(p.period_start)} – {fmtDate(p.cutoff_date)} (brytdatum 20:e)
+          </div>
+          <div className="muted small-text">
+            Lönedag {fmtDate(p.pay_date)}{p.pay_date_adjusted ? ' (27:e är helg/bankhelgdag)' : ''}
+          </div>
+        </div>
+        <span className={'badge ' + p.status}>{PAYSLIP_STATUS_LABEL[p.status] || p.status}</span>
+      </div>
+      <div className="worker-gross">
+        <span>Du får före skatt</span>
+        <strong>{kr(t.worker_total_gross)}</strong>
+      </div>
+      <div className="card">
+        <div className="breakdown-rows">
+          <div className="price-row"><span>Uppdrag</span><span>{t.jobs || 0}</span></div>
+          <div className="price-row"><span>Kunder betalade</span><span>{kr(t.customer_paid)}</span></div>
+          <div className="price-row"><span>Arbetspris</span><span>{kr(t.work_price)}</span></div>
+          <div className="price-row"><span>Material</span><span>{kr(t.material_amount)}</span></div>
+          <div className="price-row"><span>Dclean serviceavgift</span><span>-{kr(t.service_fee)}</span></div>
+          {t.refund_amount > 0 && <div className="price-row"><span>Återbetalt till kund</span><span>-{kr(t.refund_amount)}</span></div>}
+          {t.tip_amount > 0 && <div className="price-row"><span>Dricks</span><span>+{kr(t.tip_amount)}</span></div>}
+          <div className="price-row total"><span>Brutto före skatt</span><span>{kr(t.worker_total_gross)}</span></div>
+          <div className="price-row"><span>Beräknad skatt ({p.estimated_tax_pct ?? taxPct} %)*</span><span>-{kr(t.estimated_tax)}</span></div>
+          <div className="price-row total"><span>Beräknat kvar efter skatt</span><span>{kr(t.estimated_net)}</span></div>
+          {t.awaiting_jobs > 0 && (
+            <div className="price-row"><span>Väntar 48h/reklamation (ej med i lönen än)</span>
+              <span>{t.awaiting_jobs} uppdrag · {kr(t.awaiting_amount)}</span></div>
+          )}
+        </div>
+        <p className="muted small-text">* Skatten är endast en uppskattning för din egen
+          planering och dras inte av Dclean förrän företags- och anställningsmodellen är klar.</p>
+      </div>
+      <h3 className="page-section-title">Uppdrag i perioden</h3>
+      {entries.length === 0
+        ? <p className="muted">Inga uppdrag i den här löneperioden ännu.</p>
+        : (
+          <div className="table-wrap"><table className="payslip-table">
+            <thead><tr>
+              <th>Datum</th><th>Uppdrag</th><th>Kund betalade</th><th>Serviceavgift</th>
+              <th>Material</th><th>Dricks</th><th>Återbetalt</th><th>Du får</th><th>Status</th>
+            </tr></thead>
+            <tbody>
+              {entries.map(e => (
+                <tr key={`${e.booking_id}-${e.period}`}>
+                  <td>{fmtDate(e.date)}{e.time ? ` kl ${e.time}` : ''}</td>
+                  <td>{e.service_name} · {e.customer_name} · #{e.booking_id}</td>
+                  <td>{kr(e.breakdown.customer_paid)}</td>
+                  <td>-{kr(e.breakdown.service_fee)}</td>
+                  <td>{kr(e.breakdown.material_amount)}</td>
+                  <td>{e.breakdown.tip_amount ? `+${kr(e.breakdown.tip_amount)}` : '–'}</td>
+                  <td>{e.breakdown.refund_amount ? `-${kr(e.breakdown.refund_amount)}` : '–'}</td>
+                  <td><strong>{kr(e.breakdown.worker_total_gross)}</strong></td>
+                  <td><span className={'badge ' + e.status}>
+                    {e.status === 'paid' ? 'Utbetald'
+                      : e.status === 'pending' ? 'Med i lönen'
+                      : paymentStatusLabel(e.status)}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+      <button type="button" className="btn block no-print" onClick={() => window.print()}>
+        Skriv ut / spara som PDF
+      </button>
+    </div>
+  );
+}
+
+/* Admin: lönekörning den 27:e per månad. */
+function AdminPayroll({ showToast }) {
+  const [period, setPeriod] = useState(() => monthKey(new Date()));
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = (p = period) => api(`/api/admin/payroll?period=${p}`)
+    .then(setData).catch(e => showToast(e.message));
+  useEffect(() => { load(period); }, [period]); // eslint-disable-line
+  const processDue = async () => {
+    setBusy(true);
+    try {
+      const d = await api('/api/admin/payroll/process-due', { method: 'POST', body: {} });
+      showToast(d.paid_total > 0
+        ? `Lönen körd: ${kr(d.paid_total)} utbetalt (testläge).`
+        : 'Ingen förfallen lön att köra just nu.');
+      load();
+    } catch (e) { showToast(e.message); } finally { setBusy(false); }
+  };
+  const markPaid = async (w) => {
+    setBusy(true);
+    try {
+      const d = await api(`/api/admin/payroll/${period}/workers/${w.worker_id}/mark-paid`,
+        { method: 'POST', body: {} });
+      showToast(`${kr(d.amount)} markerat utbetalt till ${w.worker_name} (testläge).`);
+      load();
+    } catch (e) { showToast(e.message); } finally { setBusy(false); }
+  };
+  const downloadCsv = async () => {
+    try {
+      const res = await fetch(`/api/admin/payroll/${period}/export.csv`,
+        { headers: { Authorization: 'Bearer ' + getToken() } });
+      if (!res.ok) throw new Error('CSV-exporten misslyckades');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `dclean-lon-${period}.csv`; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { showToast(e.message); }
+  };
+  const t = data?.totals || {};
+  return (
+    <>
+      <p className="muted">Lön betalas den <strong>27:e</strong> (vardagen före om 27:e är
+        helg/bankhelgdag). Brytdatum den 20:e: släppt senast 20:e ingår i månadens lön,
+        efter 20:e i nästa månads. Skatten är en uppskattning och dras inte av Dclean ännu.
+        Utbetalning körs i testläge.</p>
+      <div className="card payroll-admin-controls">
+        <label>Löneperiod
+          <input type="month" value={period} onChange={e => setPeriod(e.target.value)} />
+        </label>
+        {data && (
+          <span className="muted">
+            {fmtDate(data.period_start)} – {fmtDate(data.cutoff_date)} · lönedag{' '}
+            <strong>{fmtDate(data.pay_date)}</strong>
+            {data.pay_date_adjusted ? ' (27:e helg/bankhelgdag)' : ''}
+            {data.due ? ' · förfallen' : ' · inte förfallen än'}
+          </span>
+        )}
+        <span className="payroll-admin-actions">
+          <button type="button" className="btn" disabled={busy} onClick={processDue}>
+            Kör förfallen lön
+          </button>
+          <button type="button" className="btn ghost" onClick={downloadCsv}>
+            Exportera CSV
+          </button>
+        </span>
+      </div>
+      {!data ? <p className="muted">Hämtar lönekörning…</p> : (
+        <>
+          <div className="stats">
+            <div className="stat"><div className="num">{data.workers.length}</div><div className="muted">Arbetare</div></div>
+            <div className="stat"><div className="num">{t.jobs || 0}</div><div className="muted">Uppdrag</div></div>
+            <div className="stat highlight"><div className="num">{kr(t.worker_total_gross)}</div><div className="muted">Brutto att betala</div></div>
+            <div className="stat"><div className="num">{kr(t.service_fee)}</div><div className="muted">Serviceavgifter</div></div>
+            <div className="stat"><div className="num">{kr(t.estimated_tax)}</div><div className="muted">Beräknad skatt*</div></div>
+            <div className="stat"><div className="num">{kr(t.paid_amount)}</div><div className="muted">Utbetalt</div></div>
+            <div className="stat"><div className="num">{kr(t.pending_amount)}</div><div className="muted">Väntar lönedagen</div></div>
+          </div>
+          {data.workers.length === 0
+            ? <Empty icon="wallet" title="Ingen lön den här perioden"
+                text="När uppdrag släppts till saldo före brytdatumet dyker arbetarna upp här." />
+            : (
+              <div className="table-wrap"><table>
+                <thead><tr>
+                  <th>Arbetare</th><th>Uppdrag</th><th>Kunder betalade</th>
+                  <th>Serviceavgift</th><th>Brutto</th><th>Beräknad skatt*</th>
+                  <th>Kvar*</th><th>Konto</th><th>Status</th><th>Åtgärd</th>
+                </tr></thead>
+                <tbody>
+                  {data.workers.map(w => (
+                    <tr key={w.worker_id}>
+                      <td><strong>{w.worker_name}</strong>
+                        {w.worker_code ? <><br /><small className="muted">{w.worker_code}</small></> : null}</td>
+                      <td>{w.totals.jobs}</td>
+                      <td>{kr(w.totals.customer_paid)}</td>
+                      <td>{kr(w.totals.service_fee)}</td>
+                      <td><strong>{kr(w.totals.worker_total_gross)}</strong></td>
+                      <td>{kr(w.totals.estimated_tax)}</td>
+                      <td>{kr(w.totals.estimated_net)}</td>
+                      <td>{w.bank_masked || w.swish_masked || <span className="muted">Saknas</span>}</td>
+                      <td><span className={'badge ' + w.status}>
+                        {PAYSLIP_STATUS_LABEL[w.status] || w.status}</span></td>
+                      <td>{w.status !== 'paid' && w.totals.pending_amount > 0
+                        ? <button type="button" className="btn small" disabled={busy}
+                            onClick={() => markPaid(w)}>Markera betald</button>
+                        : <span className="muted">{w.status === 'paid' ? 'Klar' : '–'}</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            )}
+          <p className="muted small-text">* Uppskattning – dras inte av Dclean förrän
+            företagsmodellen är klar.</p>
+        </>
+      )}
+    </>
+  );
+}
+
 function PaymentBreakdownCard({ item, upcoming = false }) {
   const b = item?.breakdown;
   if (!b) return null;
@@ -640,8 +893,9 @@ function PaymentBreakdownCard({ item, upcoming = false }) {
       </div>
       <p className="muted small-text">Skatten är bara en uppskattning för din planering och dras inte av Dclean.
         {item.auto_payout_date && status === 'awaiting_confirmation'
-          ? ` Automatisk utbetalning ${fmtDate(item.auto_payout_date)} om kunden inte reklamerar.` : ''}
-        {item.payout_date && status !== 'awaiting_confirmation' ? ` Utbetalningsdatum ${fmtDate(item.payout_date)}.` : ''}</p>
+          ? ` Släpps till saldot efter 48h och betalas med lönen ${fmtDate(item.auto_payout_date)} om kunden inte reklamerar.` : ''}
+        {(item.pay_date || item.payout_date) && status !== 'awaiting_confirmation'
+          ? ` Lönedag ${fmtDate(item.pay_date || item.payout_date)}.` : ''}</p>
     </div>
   );
 }
@@ -750,6 +1004,68 @@ function AvailabilityCalendar({ calendar, selectedDate, onSelectDate, editable =
 }
 
 
+
+/* Bokade timmar: kommande uppdrag/timmar och beräknat arvode per
+   dag/vecka/månad. Arvodet kommer in i saldot först när uppdraget
+   är klart och betalningen har släppts. */
+const formatBookedHours = (hours) => {
+  const n = Number(hours) || 0;
+  return `${n.toLocaleString(locale(), { maximumFractionDigits: 2 })} tim`;
+};
+function BookedHoursSummary({ summary, title = 'Bokade timmar' }) {
+  if (!summary) return null;
+  const periods = [
+    ['day', 'Idag'],
+    ['week', 'Denna vecka'],
+    ['month', 'Denna månad'],
+  ];
+  return (
+    <section className="booked-hours-summary" aria-label={translateText(title)}>
+      <div className="booked-hours-head">
+        <h3>{title}</h3>
+        <span>{translateText('Arvodet kommer in i saldot först när uppdraget är klart och släppt.')}</span>
+      </div>
+      <div className="booked-hours-grid">
+        {periods.map(([key, label]) => {
+          const item = summary[key] || {};
+          return (
+            <article className="card booked-hours-card" key={key}>
+              <div className="booked-hours-card-head">
+                <strong>{label}</strong>
+                <span>{item.jobs || 0} {translateText('uppdrag')} · {formatBookedHours(item.hours)}</span>
+              </div>
+              <div className="booked-hours-rows">
+                <div>
+                  <span>{translateText('Kommande')}</span>
+                  <strong>{item.booked_jobs || 0} {translateText('uppdrag')} · {formatBookedHours(item.booked_hours)}</strong>
+                </div>
+                <div>
+                  <span>{translateText('Beräknat arvode kommande')}</span>
+                  <strong>{kr(item.estimated_fee_upcoming || 0)}</strong>
+                </div>
+                <div>
+                  <span>{translateText('Klart')}</span>
+                  <strong>{item.completed_jobs || 0} {translateText('uppdrag')} · {formatBookedHours(item.completed_hours)}</strong>
+                </div>
+                <div>
+                  <span>{translateText('Arvode i saldo')}</span>
+                  <strong>{kr(item.balance_fee || 0)}</strong>
+                </div>
+                {item.pending_release_fee > 0 && (
+                  <div>
+                    <span>{translateText('Klart, väntar släppning')}</span>
+                    <strong>{kr(item.pending_release_fee)}</strong>
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 /* Schema: dag/vecka/månad med uppdrag, lediga luckor (restidsbuffert
    inräknad) och inkomst. Tryck på uppdrag öppnar stegflödet. */
 function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
@@ -797,11 +1113,7 @@ function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
       {error && <div className="alert error">{error}</div>}
       {!data && !error && <div className="card">Laddar schema…</div>}
       {data && (<>
-        <div className="stats schedule-stats">
-          <div className="stat"><div className="num">{data.totals.job_count}</div><div className="muted">Uppdrag</div></div>
-          <div className="stat highlight"><div className="num">{kr(data.totals.earnings)}</div><div className="muted">Inkomst före skatt</div></div>
-          <div className="stat"><div className="num">{Math.round(data.totals.booked_minutes / 60 * 10) / 10} tim</div><div className="muted">Bokad tid</div></div>
-        </div>
+        <BookedHoursSummary summary={data.booked_hours_summary} />
         <p className="muted small-text">
           Restiden beräknas mellan adresserna plus {data.travel_buffer_minutes} min buffert.
           Du kan fylla dagen och veckan – överlapp stoppas alltid, och vid tight
@@ -809,11 +1121,14 @@ function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
         </p>
         {view === 'month' && data.weeks?.length > 0 && (
           <div className="card">
-            <h3>Inkomst per vecka</h3>
+            <h3>Timmar och beräknat arvode per vecka</h3>
             {data.weeks.map(w => (
               <div className="price-row" key={w.from}>
-                <span>{fmtDate(w.from)} – {fmtDate(w.to)} · {w.job_count} uppdrag</span>
-                <strong>{kr(w.earnings)}</strong>
+                <span>{fmtDate(w.from)} – {fmtDate(w.to)} · {w.job_count} uppdrag
+                  {' · '}{formatBookedHours(w.hours)}
+                  {w.booked_jobs ? ` · ${translateText('Kommande')} ${formatBookedHours(w.booked_hours)}` : ''}
+                  {w.completed_jobs ? ` · ${translateText('Klart')} ${formatBookedHours(w.completed_hours)}` : ''}</span>
+                <strong>{kr(w.estimated_fee_upcoming || 0)}</strong>
               </div>
             ))}
           </div>
@@ -824,7 +1139,9 @@ function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
               <div className="schedule-day-head">
                 <strong>{dayLabel(day.date)}{day.is_today ? ' · Idag' : ''}</strong>
                 <span className="muted">{day.window_start ? `${day.window_start}–${day.window_end}` : 'Ledig dag'}
-                  {day.job_count ? ` · ${day.job_count} uppdrag · ${kr(day.earnings)}` : ''}</span>
+                  {day.job_count ? ` · ${day.job_count} uppdrag · ${formatBookedHours((day.booked_minutes + day.completed_minutes) / 60)}` : ''}
+                  {day.booked_jobs ? ` · ${translateText('Kommande')} ${formatBookedHours(day.booked_hours)} · ${kr(day.estimated_fee_upcoming)}` : ''}
+                  {day.completed_jobs ? ` · ${translateText('Klart')} ${formatBookedHours(day.completed_hours)}` : ''}</span>
               </div>
               {day.jobs.length === 0 && <p className="muted">Inga uppdrag.</p>}
               {day.jobs.map(job => (
@@ -2006,7 +2323,7 @@ export default function App() {
     { key: 'jobs', icon: 'briefcase', label: 'Uppdrag', active: view === 'worker' && ['mine', 'available', 'detail'].includes(panelPage), onClick: () => goPanel('mine') },
     { key: 'messages', icon: 'message', label: 'Chatt', active: view === 'worker' && ['messages', 'chat'].includes(panelPage), badge: unread, onClick: () => goPanel('messages') },
     { key: 'schedule', icon: 'calendar', label: 'Schema', active: view === 'worker' && ['schedule', 'calendar'].includes(panelPage), onClick: () => goPanel('schedule') },
-    { key: 'konto', icon: 'user', label: 'Konto', active: view === 'worker' && ['account', 'profile', 'price', 'income', 'reviews', 'idcard', 'docs', 'address', 'payment', 'security', 'settings'].includes(panelPage), onClick: () => goPanel('account') },
+    { key: 'konto', icon: 'user', label: 'Konto', active: view === 'worker' && ['account', 'profile', 'price', 'income', 'payslips', 'payslip', 'reviews', 'idcard', 'docs', 'address', 'payment', 'security', 'settings'].includes(panelPage), onClick: () => goPanel('account') },
   ];
   const openWorker = (id) => { setProfileWorkerId(id); setView('worker-profile'); window.scrollTo({ top: 0 }); };
 
@@ -4014,7 +4331,7 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
     return <>
       <p className="job-step-lead">
         {b.status === 'cancelled' ? 'Uppdraget är avbrutet.'
-          : isWorker ? `Uppdraget är avslutat. Betalningen släpps automatiskt ${b.payment_auto?.auto_payout_date ? fmtDate(b.payment_auto.auto_payout_date) : 'efter 48 timmar'} om kunden inte reklamerar.`
+          : isWorker ? `Uppdraget är avslutat. Betalningen släpps till ditt saldo efter 48 timmar om kunden inte reklamerar och betalas ut med lönen ${b.payment_auto?.auto_payout_date ? fmtDate(b.payment_auto.auto_payout_date) : 'den 27:e'}.`
           : isCustomer ? 'Städningen är klar. Du behöver inte göra något. Reklamera inom 48h om något är fel.'
           : 'Uppdraget är avslutat och betalningen följs upp här.'}
       </p>
@@ -4023,7 +4340,9 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
         <div><span>Arbetad tid</span><strong>{fmtDuration(workedMinutes)}</strong></div>
         <div><span>Betalning</span><strong>{paymentLabel}</strong></div>
         {b.confirmation_deadline && b.payment_status === 'awaiting_confirmation' &&
-          <div><span>Automatisk utbetalning</span><strong>{fmtDate(b.payment_auto?.auto_release_at || b.confirmation_deadline)}</strong></div>}
+          <div><span>Släpps till saldo</span><strong>{fmtDate(b.payment_auto?.auto_release_at || b.confirmation_deadline)}</strong></div>}
+        {b.payment_auto?.auto_payout_date &&
+          <div><span>Lönedag</span><strong>{fmtDate(b.payment_auto.auto_payout_date)}</strong></div>}
         <div><span>Bilder</span>
           <strong>{b.photo_counts?.before || 0} före · {b.photo_counts?.after || 0} efter</strong></div>
       </div>
@@ -5678,6 +5997,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
     return Number.isFinite(saved) && saved >= 0 && saved <= 60 ? saved : 30;
   });
   const [docs, setDocs] = useState([]);
+  const [payslipPeriod, setPayslipPeriod] = useState(null);
   const [isAvailable, setIsAvailable] = useState(!!user.available);
 
   const loadDocs = () => api('/api/worker/documents').then(d => setDocs(Array.isArray(d) ? d : [])).catch(() => {});
@@ -5728,7 +6048,8 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       { key: 'goal', icon: 'award', label: 'Inkomstmål', onClick: () => setTab('goal') },
       { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
       ...(user.status === 'approved' ? [
-        { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', onClick: () => setTab('income') },
+        { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', hint: 'Lön den 27:e', onClick: () => setTab('income') },
+        { key: 'payslips', icon: 'file', label: 'Lönespecifikationer', hint: 'Varje månad, alla uppdrag', onClick: () => setTab('payslips') },
         { key: 'reviews', icon: 'star', label: 'Recensioner', onClick: () => setTab('reviews') },
       ] : []),
       { key: 'idcard', icon: 'id', label: 'Mitt ID-kort', hint: 'Visa för kunden vid dörren', onClick: () => setTab('idcard') },
@@ -5860,7 +6181,10 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           { key: 'schedule', icon: 'calendar', label: 'Mitt schema', hint: 'Dag, vecka och månad med inkomst', onClick: () => setTab('schedule') },
           { key: 'goal', icon: 'award', label: 'Inkomstmål', hint: 'Se hur mycket som saknas den här månaden', onClick: () => setTab('goal') },
           { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
-          { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', hint: `${kr(balanceAvailable)} tillgängligt`, onClick: () => setTab('income') },
+          { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', hint: income?.payroll?.next_payday
+              ? `Lön ${fmtDate(income.payroll.next_payday)} · ${kr(income.payroll.current_totals?.worker_total_gross || 0)} samlat`
+              : 'Lön den 27:e', onClick: () => setTab('income') },
+          { key: 'payslips', icon: 'file', label: 'Lönespecifikationer', hint: 'Varje månad med alla detaljer', onClick: () => setTab('payslips') },
           { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', hint: 'Fråga direkt eller skapa supportärende', onClick: () => setTab('support') },
           { key: 'account', icon: 'user', label: 'Konto', hint: 'Profil, pris, ID och inställningar', onClick: () => setTab('account') },
         ]} />
@@ -5898,7 +6222,9 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       {tab === 'detail' && <PageHeader title="Uppdrag" subtitle={selectedBooking ? `${fmtDate(selectedBooking.date)} kl ${selectedBooking.time}` : ''} onBack={() => setTab(selectedBooking?.worker_id === user.id ? 'mine' : 'available')} />}
       {tab === 'schedule' && <PageHeader title="Mitt schema" subtitle="Uppdrag, lediga luckor och inkomst per dag, vecka och månad." onBack={() => setTab('home')} />}
       {tab === 'calendar' && <PageHeader title="Kalender" subtitle="Välj arbetsdagar och blockera dagar." onBack={() => setTab('schedule')} />}
-      {tab === 'income' && <PageHeader title="Saldo & inkomster" subtitle="Tillgängligt, väntande och historik per uppdrag." onBack={() => setTab('account')} />}
+      {tab === 'income' && <PageHeader title="Saldo & inkomster" subtitle="Lön den 27:e varje månad, brytdatum den 20:e." onBack={() => setTab('account')} />}
+      {tab === 'payslips' && <PageHeader title="Lönespecifikationer" subtitle="En specifikation per månad med alla uppdrag." onBack={() => setTab('income')} />}
+      {tab === 'payslip' && <PageHeader title="Lönespecifikation" subtitle={periodLabel(payslipPeriod)} onBack={() => setTab('payslips')} />}
       {tab === 'reviews' && <PageHeader title="Recensioner" onBack={() => setTab('account')} />}
       {tab === 'dayplan' && <PageHeader title="Smart dagsplanering" subtitle="Rutt, lediga luckor och förslag som fyller dagen." onBack={() => setTab('home')} />}
       {tab === 'goal' && <PageHeader title="Inkomstmål" subtitle="Ditt mål per månad och hur det går." onBack={() => setTab('home')} />}
@@ -5925,6 +6251,13 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           }} />
       )}
       {tab === 'goal' && <IncomeGoalPage showToast={showToast} />}
+      {tab === 'payslips' && (
+        <PayslipsPage taxPct={taxPct}
+          onOpen={(period) => { setPayslipPeriod(period); setTab('payslip'); }} />
+      )}
+      {tab === 'payslip' && payslipPeriod && (
+        <PayslipDetailPage period={payslipPeriod} taxPct={taxPct} user={user} />
+      )}
 
       {tab === 'available' && (available.length === 0
         ? <Empty icon="briefcase" title="Inga lediga uppdrag just nu" text="Nya uppdrag dyker upp här direkt och du får en notifikation. Se till att du är markerad som tillgänglig!" />
@@ -5970,12 +6303,45 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
 
       {tab === 'income' && (
         <>
+          <div className="card payroll-card">
+            <div className="payment-card-head">
+              <div>
+                <strong>Nästa lön {fmtDate(income?.payroll?.next_payday)}</strong>
+                <div className="muted small-text">
+                  Löneperiod {periodLabel(income?.payroll?.current_period)} ·
+                  {' '}{fmtDate(income?.payroll?.period_start)} – {fmtDate(income?.payroll?.cutoff_date)}
+                  {' '}(brytdatum 20:e)
+                </div>
+              </div>
+              <span className="badge released">Lön den 27:e</span>
+            </div>
+            <div className="worker-gross">
+              <span>Samlat till nästa lön, före skatt</span>
+              <strong>{kr(income?.payroll?.current_totals?.worker_total_gross || 0)}</strong>
+            </div>
+            <div className="breakdown-rows">
+              <div className="price-row"><span>Uppdrag i perioden</span>
+                <span>{income?.payroll?.current_totals?.jobs || 0}</span></div>
+              <div className="price-row"><span>Dclean serviceavgift</span>
+                <span>-{kr(income?.payroll?.current_totals?.service_fee || 0)}</span></div>
+              <div className="price-row"><span>Beräknad skatt*</span>
+                <span>-{kr(income?.payroll?.current_totals?.estimated_tax || 0)}</span></div>
+              <div className="price-row total"><span>Beräknat kvar efter skatt</span>
+                <span>{kr(income?.payroll?.current_totals?.estimated_net || 0)}</span></div>
+              <div className="price-row"><span>Redan samlat till nästa period</span>
+                <span>{income?.payroll?.next_totals?.jobs || 0} uppdrag · {kr(income?.payroll?.next_totals?.worker_total_gross || 0)}</span></div>
+            </div>
+            <button type="button" className="btn block" onClick={() => setTab('payslips')}>
+              Se lönespecifikationer
+            </button>
+          </div>
+          <BookedHoursSummary summary={income?.booked_hours_summary} />
           <div className="stats income-stats">
-            <div className="stat highlight"><div className="num">{kr(balanceAvailable)}</div><div className="muted">Tillgängligt saldo</div></div>
-            <div className="stat"><div className="num">{kr(balancePending)}</div><div className="muted">Väntar automatisk utbetalning</div></div>
+            <div className="stat highlight"><div className="num">{kr(income?.payroll?.current_totals?.worker_total_gross || 0)}</div><div className="muted">Saldo till nästa lön</div></div>
+            <div className="stat"><div className="num">{fmtDate(income?.payroll?.next_payday)}</div><div className="muted">Nästa lönedag</div></div>
+            <div className="stat"><div className="num">{kr(balancePending)}</div><div className="muted">Väntar lön/48h</div></div>
             <div className="stat"><div className="num">{kr(totalEarned)}</div><div className="muted">Totalt intjänat före skatt</div></div>
             <div className="stat"><div className="num">{kr(income?.total_paid_out || 0)}</div><div className="muted">Utbetalt totalt</div></div>
-            <div className="stat"><div className="num">{kr(income?.upcoming_jobs_amount || 0)}</div><div className="muted">Kommande uppdrag</div></div>
             <div className="stat"><div className="num">{kr(income?.estimated_net_total || 0)}</div><div className="muted">Uppskattat kvar efter skatt</div></div>
           </div>
 
@@ -5993,9 +6359,12 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           <VisibilityExplain visibility={income?.visibility} />
 
           <div className="info-box">
-            <strong>Så funkar utbetalning:</strong> kunden godkänner och reserverar betalningen vid bokning.
-            När du markerat arbetet klart släpps pengarna automatiskt efter 48 timmars reklamationsfönster – kunden behöver inte bekräfta.
-            Vid reklamation fryses utbetalningen tills admin beslutat.
+            <strong>Så funkar lönen:</strong> kunden godkänner och reserverar betalningen vid bokning.
+            När arbetet är klart släpps pengarna till ditt saldo efter 48 timmars reklamationsfönster –
+            kunden behöver inte bekräfta. Saldot betalas ut som månadslön den 27:e.
+            Släppt senast den 20:e ingår i månadens lön, efter den 20:e i nästa månads.
+            Är 27:e helg eller bankhelgdag betalas lönen vardagen före.
+            Vid reklamation fryses beloppet tills admin beslutat.
             {income?.balance_frozen_dispute > 0 && <> <strong>{kr(income.balance_frozen_dispute)}</strong> är fryst på grund av reklamation.</>}
             {income?.bank_masked && <> Utbetalningskonto: <strong>{income.bank_masked}</strong>.</>}
             {income?.swish_masked && <> Swish: <strong>{income.swish_masked}</strong>.</>}
@@ -6004,13 +6373,13 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
             {' '}(Testläge – inga riktiga överföringar ännu.)
           </div>
 
-          <h3 className="page-section-title">Väntar automatisk utbetalning</h3>
+          <h3 className="page-section-title">Väntar lönedagen</h3>
           {upcoming.length === 0
             ? <p className="muted">Inga väntande utbetalningar just nu.</p>
             : upcoming.map((pay, i) => (
               <div className="card list-card payout-row" key={pay.booking_id ?? i}>
                 <span><strong>{kr(pay.amount)}</strong> före skatt<br />
-                  <small className="muted">Bokning #{pay.booking_id} · automatiskt {fmtDate(pay.auto_payout_date || pay.payout_date)}</small></span>
+                  <small className="muted">Bokning #{pay.booking_id} · lön {fmtDate(pay.pay_date || pay.auto_payout_date || pay.payout_date)}</small></span>
                 <span className={'badge ' + pay.status}>{paymentStatusLabel(pay.status)}</span>
               </div>
             ))}
@@ -8022,7 +8391,8 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
     ['bookings', `Bokningar (${bookings.length})`],
     ['scheduling', 'Erbjudanden & skip'],
     ['complaints', `Reklamationer${complaints.filter(c => c.status === 'open').length ? ` (${complaints.filter(c => c.status === 'open').length})` : ''}`],
-    ['payments', 'Betalningar & utbetalningar'],
+    ['payments', 'Betalningar'],
+    ['payroll', 'Lön den 27:e'],
     ['reviews', 'Recensioner'],
     ['support', 'Supportkö'],
     ['audit', 'Auditlogg'],
@@ -8188,14 +8558,16 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
         ? <Empty icon="alert" title="Inga reklamationer" text="När en kund reklamerar inom 48 timmar fryses utbetalningen och ärendet dyker upp här för beslut." />
         : complaints.map(c => <ComplaintCard key={c.id} c={c} onDecide={decideComplaint} />))}
 
+      {tab === 'payroll' && <AdminPayroll showToast={showToast} />}
+
       {tab === 'payments' && (
         <>
           <p className="muted">
             Flöde: <span className="badge held">Hållen</span> under uppdraget <Icon name="arrowRight" size={13} />{' '}
-            <span className="badge awaiting_confirmation">Automatisk utbetalning efter 48h</span> <Icon name="arrowRight" size={13} />{' '}
-            <span className="badge released">Släppt</span> automatiskt efter 48h utan reklamation (eller valfritt Allt bra i förtid) <Icon name="arrowRight" size={13} />{' '}
-            <span className="badge paid">Utbetald</span> när du betalat arbetaren.
-            Utbetalningar körs i <strong>testläge</strong> (banköverföring simuleras) tills riktigt bank-/betaltjänstavtal kopplats.
+            <span className="badge awaiting_confirmation">Släpps till saldo efter 48h</span> <Icon name="arrowRight" size={13} />{' '}
+            <span className="badge released">I saldo</span> samlas till månadslön <Icon name="arrowRight" size={13} />{' '}
+            <span className="badge paid">Utbetald</span> den 27:e (brytdatum 20:e) via fliken Lön.
+            Utbetalningar körs i <strong>testläge</strong> tills riktigt bank-/betaltjänstavtal kopplats.
           </p>
           {payments.length === 0
             ? <div style={{ marginTop: 16 }}><Empty icon="wallet" title="Inga betalningar ännu" /></div>
@@ -8222,16 +8594,13 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
                           : p.method === 'swish_test' ? `Swish från kund (test)${p.swish_reference ? ' · ' + p.swish_reference : ''}`
                           : p.method === 'stripe' ? 'Stripe' : 'Simulerad (test)'}</td>
                         <td><span className={'badge ' + st}>{paymentStatusLabel(st)}</span></td>
-                        <td>{canPay ? (
-                          <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                            {p.worker_has_swish && <button className="btn small" onClick={() => markPaid(p, 'test_swish')}> Betala via Swish</button>}
-                            {p.worker_has_bank && <button className="btn ghost small" onClick={() => markPaid(p, 'test_bank_transfer')}> Betala via bank</button>}
-                            {!p.worker_has_swish && !p.worker_has_bank && <span className="muted">Arbetaren saknar utbetalningsuppgifter</span>}
-                          </span>
-                        ) : <span className="muted">{st === 'paid' ? 'Klar'
-                          : st === 'disputed' ? 'Fryst – reklamation'
-                          : st === 'awaiting_confirmation' ? ' Släpps automatiskt efter 48h'
-                          : 'Väntar på slutförande'}</span>}</td>
+                        <td>{canPay
+                          ? <button type="button" className="btn ghost small"
+                              onClick={() => setTab('payroll')}>Körs med lönen 27:e</button>
+                          : <span className="muted">{st === 'paid' ? 'Klar'
+                            : st === 'disputed' ? 'Fryst – reklamation'
+                            : st === 'awaiting_confirmation' ? 'Släpps till saldo efter 48h'
+                            : 'Väntar på slutförande'}</span>}</td>
                       </tr>
                     );
                   })}
