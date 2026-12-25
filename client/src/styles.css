@@ -631,3 +631,9 @@ main div[style] { min-width:0 !important; }
 .stars-row .star-on { color:var(--amber); display:inline-flex; }
 .stars-row .star-off { color:#d1d5db; display:inline-flex; }
 .stars button { display:inline-flex; align-items:center; justify-content:center; }
+
+/* ---------- språkväxlare SV|EN ---------- */
+.lang-switch { display:inline-flex; align-items:center; gap:2px; flex:none; border:1px solid var(--border); border-radius:999px; padding:3px 6px; font-size:13px; font-weight:800; color:var(--muted); }
+.lang-switch button { background:none; border:none; padding:4px 7px; border-radius:999px; font:inherit; color:var(--muted); }
+.lang-switch button.active { background:var(--teal-dark); color:#fff; }
+@media (max-width:760px){ .lang-switch { font-size:12.5px; } }

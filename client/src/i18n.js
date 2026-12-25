@@ -1,0 +1,923 @@
+/* Dclean i18n: svenska (standard) + engelska.
+   Språket sparas i localStorage ('dclean-lang'). UI-texter i koden är
+   svenska; vid engelska översätts textnoder/attribut via ordboken nedan
+   (exakta fraser + mönster för dynamiska texter med namn/belopp/datum).
+   Servertexter (fel, notiser, tjänstenamn) översätts när de matchar. */
+
+export const LANG_KEY = 'dclean-lang';
+export const getLang = () => {
+  try { return localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'sv'; } catch { return 'sv'; }
+};
+export const setLang = (lang) => {
+  try { localStorage.setItem(LANG_KEY, lang === 'en' ? 'en' : 'sv'); } catch { /* privat läge */ }
+};
+export const locale = () => (getLang() === 'en' ? 'en-GB' : 'sv-SE');
+export const t = (sv, en) => (getLang() === 'en' ? en : sv);
+
+const EN = {
+  // Nav / allmänt
+  'Hem': 'Home', 'Våra städare': 'Our cleaners', 'Jobba hos oss': 'Work with us',
+  'Jobba hos Dclean': 'Work at Dclean', 'Om oss': 'About us', 'Logga in': 'Log in',
+  'Logga ut': 'Log out', 'Skapa konto': 'Create account', 'Boka städning': 'Book cleaning',
+  'Skapa kundkonto': 'Create customer account', 'Skapa arbetarkonto': 'Create worker account',
+  'Städare': 'Cleaners', 'Jobba': 'Work', 'Bokningar': 'Bookings', 'Notiser': 'Notifications',
+  'Konto': 'Account', 'Admin': 'Admin', 'Adminpanel': 'Admin panel', 'Arbetarpanel': 'Worker panel',
+  'Mina bokningar': 'My bookings', 'Notifikationer': 'Notifications',
+  'Inga notifikationer ännu.': 'No notifications yet.', 'Mobilmeny': 'Mobile menu',
+  'Dclean – startsida': 'Dclean – home', 'Tillbaka': 'Back', 'Avbryt': 'Cancel',
+  'Spara': 'Save', 'Spara ändringar': 'Save changes', 'Stäng': 'Close', 'Ta bort': 'Delete',
+  'Redigera': 'Edit', 'Sök': 'Search', 'Rensa': 'Clear', 'Vänta…': 'Please wait…',
+  'Ladda om sidan': 'Reload page', 'Till startsidan': 'Go to homepage',
+  'Något gick fel på den här sidan': 'Something went wrong on this page',
+  'Dina uppgifter är sparade. Gå tillbaka till startsidan eller ladda om sidan och försök igen.':
+    'Your details are saved. Go back to the homepage or reload the page and try again.',
+  'Något gick fel. Försök igen.': 'Something went wrong. Please try again.',
+  'Uppladdningen misslyckades': 'Upload failed',
+  '– snabb och smidig städning för hem, kontor och lokal.': '– fast, easy cleaning for homes, offices and premises.',
+  'Grundat av Omid Nikzad, systemutvecklare. Betalningen släpps först när arbetet är slutfört.':
+    'Founded by Omid Nikzad, system developer. Payment is released only when the work is completed.',
+  // Startsida
+  'Dclean · Hem · Kontor · Lokal': 'Dclean · Home · Office · Premises',
+  'Snabb & billig städning,': 'Fast & affordable cleaning,',
+  'bokad på en minut': 'booked in a minute',
+  'Dclean kopplar dig med granskade städare nära dig. Välj din egen favorit bland profiler med betyg och recensioner – eller låt oss skicka den närmaste lediga direkt. Du betalar tryggt i appen och pengarna släpps först när jobbet är klart.':
+    'Dclean connects you with vetted cleaners near you. Choose your own favourite from profiles with ratings and reviews – or let us send the nearest available cleaner right away. You pay securely in the app and the money is released only when the job is done.',
+  'Postnummer': 'Postcode', 'T.ex. 211 45': 'E.g. 211 45', 'Sök städare': 'Search cleaners',
+  'Namn, område, färdighet…': 'Name, area, skill…', 'Namn, område, språk…': 'Name, area, language…',
+  'Välj städare själv': 'Choose a cleaner yourself',
+  'Snabbokning – närmaste lediga': 'Quick booking – nearest available',
+  'Hittar position…': 'Finding location…', 'Position aktiv': 'Location active',
+  'Använd min position': 'Use my location',
+  'Granskade & godkända städare': 'Vetted & approved cleaners',
+  'Hem, kontor & lokal': 'Home, office & premises',
+  'Betyg från riktiga kunder': 'Ratings from real customers',
+  'Betalning släpps efter slutfört jobb': 'Payment released after completed job',
+  'Våra tjänster': 'Our services',
+  'Priserna gäller vid ”Snabbast möjligt”. Väljer du en egen städare gäller städarens timpris.':
+    'Prices apply to “Fastest possible”. If you choose your own cleaner, the cleaner’s hourly rate applies.',
+  '/ timme': '/ hour', 'Våra städare nära dig': 'Our cleaners near you', 'nära dig': 'near you',
+  'Städarna har nivåer efter slutförda jobb och betyg:': 'Cleaners have levels based on completed jobs and ratings:',
+  'Guld': 'Gold', 'Silver': 'Silver', 'Brons': 'Bronze',
+  '(50+ jobb, betyg 4,7+) visas först, sedan': '(50+ jobs, rating 4.7+) are shown first, then',
+  '(20+ jobb, betyg 4,5+) och': '(20+ jobs, rating 4.5+) and',
+  'Alla städare är granskade och godkända av admin innan de får ta uppdrag. Klicka på ett kort för profil, jobbgalleri och recensioner – eller snabboka så skickas uppdraget automatiskt till närmaste lediga.':
+    'All cleaners are vetted and approved by admin before they can take jobs. Click a card for profile, job gallery and reviews – or quick-book and the job is sent automatically to the nearest available cleaner.',
+  'Postnummer (för avstånd)': 'Postcode (for distance)', 'Tjänst': 'Service',
+  'Alla tjänster': 'All services', 'Datum (ledig i kalender)': 'Date (available in calendar)',
+  'Tid': 'Time', 'Timmar': 'Hours', 'Sortera': 'Sort by',
+  'Nivå – Guld först': 'Level – Gold first', 'Närmast först': 'Nearest first',
+  'Bäst betyg': 'Best rating', 'Lägsta pris': 'Lowest price', 'Hittar…': 'Finding…',
+  'Närmast mig': 'Nearest me', 'Visa lista': 'Show list', 'Visa karta': 'Show map',
+  'Hämtar städare…': 'Loading cleaners…', 'Inga städare hittades': 'No cleaners found',
+  'Prova ett annat postnummer eller rensa filtren.': 'Try another postcode or clear the filters.',
+  'Så fungerar det': 'How it works', 'Boka på ditt sätt': 'Book your way',
+  'bland profiler med betyg, galleri och recensioner – eller': 'from profiles with ratings, gallery and reviews – or',
+  'snabboka': 'quick-book',
+  'så går uppdraget automatiskt till närmaste lediga. Betalningen dras och hålls säkert.':
+    'and the job goes automatically to the nearest available cleaner. Payment is taken and held securely.',
+  'Städaren kommer': 'The cleaner arrives',
+  'Din valda städare får uppdraget direkt – vid snabbokning accepterar första lediga städare nära dig. Varje städare har ett personligt Dclean-ID som du kontrollerar vid dörren, så du vet att rätt person kommer.':
+    'Your chosen cleaner gets the job directly – with quick booking, the first available cleaner near you accepts. Every cleaner has a personal Dclean ID that you check at the door, so you know the right person is coming.',
+  'Rent & klart': 'Clean & done',
+  'Bekräfta att du är nöjd inom 48 timmar (eller reklamera) – sedan släpps betalningen. Lämna gärna feedback till din städare!':
+    'Confirm you are satisfied within 48 hours (or complain) – then payment is released. Feel free to leave feedback for your cleaner!',
+  'Jobba hos Dclean – tjäna pengar på dina villkor': 'Work at Dclean – earn money on your terms',
+  'Så enkelt är det att börja: skapa konto, fyll i din profil och ladda upp CV. När admin har granskat och godkänt dig blir kontot aktivt och du kan ta emot uppdrag nära dig. Du bestämmer själv dina tider, sätter ditt timpris med hjälp av vårt prisförslag och får betalt efter varje slutfört jobb – direkt till ditt bankkonto.':
+    'Getting started is easy: create an account, fill in your profile and upload your CV. Once admin has reviewed and approved you, your account becomes active and you can receive jobs near you. You decide your own hours, set your hourly rate with help from our price suggestion and get paid after every completed job – straight to your bank account.',
+  'Bestäm själv när och var du jobbar': 'Decide yourself when and where you work',
+  'Sätt ditt eget pris – vi föreslår ett rimligt spann': 'Set your own price – we suggest a reasonable range',
+  'Följ saldo och utbetalningar i appen': 'Track balance and payouts in the app',
+  'Ansök som städare': 'Apply as a cleaner', 'Om Dclean': 'About Dclean',
+  'Dclean föddes ur en enkel idé: det ska vara snabbt, smidigt och tryggt att få professionell städning – och lika enkelt för duktiga städare att hitta uppdrag och tjäna pengar på egna villkor.':
+    'Dclean was born from a simple idea: getting professional cleaning should be fast, easy and safe – and just as easy for skilled cleaners to find jobs and earn money on their own terms.',
+  'Idén och plattformen skapades av': 'The idea and platform were created by',
+  ', systemutvecklare, som byggde Dclean från grunden: bokning, profiler med recensioner, säker betalning och granskning av alla städare innan de får ta uppdrag.':
+    ', a system developer who built Dclean from the ground up: booking, profiles with reviews, secure payment and vetting of all cleaners before they can take jobs.',
+  'Vår vision är att bli det självklara valet för hem-, kontors- och lokalstädning – med kvalitet, transparens och nöjda kunder och städare i centrum.':
+    'Our vision is to become the obvious choice for home, office and premises cleaning – with quality, transparency and happy customers and cleaners at the centre.',
+  'Räkna ut ditt pris med RUT': 'Calculate your price with RUT',
+  'Med': 'With', 'RUT-avdrag': 'RUT deduction', 'betalar du bara': 'you pay only',
+  'hälften av arbetskostnaden': 'half the labour cost',
+  'för hemstädning. Dra i reglagen och se vad städningen kostar före och efter RUT.':
+    'for home cleaning. Move the sliders and see what cleaning costs before and after RUT.',
+  'Uppskattning: RUT ger 50 % av arbetskostnaden om du har rätt till avdraget. Priserna i appen visas före RUT.':
+    'Estimate: RUT covers 50% of the labour cost if you are eligible. Prices in the app are shown before RUT.',
+  'Antal timmar:': 'Number of hours:', 'Timpris:': 'Hourly rate:',
+  'Tillfällen per månad': 'Sessions per month',
+  '1 gång (var fjärde vecka)': 'Once (every four weeks)',
+  '2 gånger (varannan vecka)': 'Twice (every two weeks)',
+  '4 gånger (varje vecka)': '4 times (every week)',
+  'Pris före RUT': 'Price before RUT', 'RUT-avdrag (50 %)': 'RUT deduction (50%)',
+  'Du betalar': 'You pay', 'Återkommande bokning ger dessutom 3–10 % rabatt.':
+    'Recurring bookings also give a 3–10% discount.',
+  'Karta över städare nära dig': 'Map of cleaners near you', 'Du är här': 'You are here',
+  'Ingen positionsdata för städarna ännu – sortera med postnummer eller tryck på ”Använd min position”.':
+    'No location data for the cleaners yet – sort by postcode or tap “Use my location”.',
+  'Ungefärliga områden – exakt adress visas först vid bekräftad bokning.':
+    'Approximate areas – the exact address is shown only after a confirmed booking.',
+  'Din webbläsare stöder inte position – använd postnummer i stället.':
+    'Your browser does not support location – use postcode instead.',
+  'Position hittad – visar närmaste städare först.': 'Location found – showing nearest cleaners first.',
+  'Kunde inte hämta position. Tillåt platsåtkomst eller använd postnummer.':
+    'Could not get location. Allow location access or use postcode.',
+  // Tjänster / badges / nivåer (servertexter)
+  'Hemstädning': 'Home cleaning', 'Storstädning': 'Deep cleaning',
+  'Flyttstädning': 'Move-out cleaning', 'Fönsterputs': 'Window cleaning',
+  'Kontorsstädning': 'Office cleaning', 'Lokalstädning': 'Premises cleaning',
+  'Topprankad': 'Top rated', 'Mycket omtyckt': 'Much liked', 'Erfaren proffs': 'Experienced pro',
+  '5+ års erfarenhet': '5+ years of experience', 'Tillgänglig nu': 'Available now',
+  'Ny städare': 'New cleaner', 'Högsta nivån': 'Highest level',
+  'Pris enligt tjänst': 'Price by service', 'Pris enligt vald tjänst': 'Price by selected service',
+  'Boka': 'Book', 'Vald': 'Selected', 'Spara som favorit': 'Save as favourite',
+  'Logga in som kund för att spara favoriter': 'Log in as a customer to save favourites',
+  'Sparad som favorit': 'Saved as favourite', 'Borttagen från favoriter': 'Removed from favourites',
+  'Område ej angivet': 'Area not specified', 'år': 'years',
+  'Tar med egna medel & utrustning': 'Brings own supplies & equipment',
+  'Kunden tillhandahåller medel & utrustning': 'Customer provides supplies & equipment',
+  'Egna medel eller kundens – du väljer': 'Own supplies or customer’s – you choose',
+  'Städaren tar med egna medel & utrustning': 'The cleaner brings own supplies & equipment',
+  'Jag tillhandahåller medel & utrustning': 'I provide supplies & equipment',
+  'Material & utrustning': 'Supplies & equipment',
+  // Registrering / inloggning / aktivering
+  'Välkommen tillbaka': 'Welcome back',
+  'Logga in med mobilnummer, e-post eller användarnamn.': 'Log in with mobile number, email or username.',
+  'Boka städning – skapa kundkonto': 'Book cleaning – create customer account',
+  'Jobba hos Dclean – skapa arbetarkonto': 'Work at Dclean – create worker account',
+  'Enkelt att börja som kund: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS, och kompletterar adress och betalning efter inloggning (steg 2).':
+    'Easy to start as a customer: name, mobile number, email and password. You get an activation code right away by email or SMS, and complete address and payment after logging in (step 2).',
+  'Ansök som städare: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS. Efter inloggning kompletterar du profil, CV och uppgifter (steg 2) – admin granskar och godkänner ansökan innan du kan ta uppdrag.':
+    'Apply as a cleaner: name, mobile number, email and password. You get an activation code right away by email or SMS. After logging in you complete your profile, CV and details (step 2) – admin reviews and approves your application before you can take jobs.',
+  'Namn': 'Name', 'Mobilnummer': 'Mobile number', '(krävs i profilen)': '(required in profile)',
+  'Mobilnummer, e-post eller användarnamn': 'Mobile number, email or username',
+  'E-post (aktiveringskod skickas hit)': 'Email (activation code is sent here)',
+  'E-post': 'Email', '(valfritt vid SMS-aktivering)': '(optional with SMS activation)',
+  'namn@exempel.se': 'name@example.com', 'Lösenord': 'Password', 'Minst 6 tecken': 'At least 6 characters',
+  'Aktivera kontot med…': 'Activate your account with…',
+  'Kod via e-post': 'Code by email', 'Gratis och direkt': 'Free and instant',
+  'Kod via SMS': 'Code by SMS', 'Till mobilnumret': 'To your mobile number',
+  'Så funkar det:': 'How it works:',
+  'vi skickar en aktiveringskod direkt – välj e-post eller SMS ovan. Mobilnumret sparas i profilen och kan SMS-verifieras senare.':
+    'we send an activation code right away – choose email or SMS above. Your mobile number is saved in your profile and can be SMS-verified later.',
+  'Efter inloggning kompletterar du profilen i': 'After logging in you complete your profile in',
+  'steg 2': 'step 2',
+  'med en checklista (adress, betalning/Swish och Mobilt BankID). Du kan boka städning först när profilen är 100 % komplett.':
+    'with a checklist (address, payment/Swish and Mobile BankID). You can book cleaning once your profile is 100% complete.',
+  'med en checklista (profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID). Du syns i katalogen och kan ta uppdrag först när profilen är 100 % komplett och admin godkänt ansökan.':
+    'with a checklist (profile photo, CV, address/area, experience, skills, hourly rate, bank/Swish and Mobile BankID). You appear in the catalogue and can take jobs only when your profile is 100% complete and admin has approved your application.',
+  'Jag godkänner användarvillkoren: bokningar via Dclean i 12 månader, ingen direktbetalning utanför plattformen.':
+    'I accept the terms: bookings via Dclean for 12 months, no direct payment outside the platform.',
+  'Dölj villkor': 'Hide terms', 'Läs villkoren': 'Read the terms',
+  'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader. Vid brott kan kontot stängas av och serviceavgiften krävas in.':
+    'Bookings started via Dclean must be carried out and paid via Dclean for 12 months. Breaches may lead to account closure and the service fee being claimed.',
+  'Skapa kundkonto & få kod via e-post': 'Create customer account & get email code',
+  'Skapa kundkonto & få SMS-kod': 'Create customer account & get SMS code',
+  'Skapa arbetarkonto & få kod via e-post': 'Create worker account & get email code',
+  'Skapa arbetarkonto & få SMS-kod': 'Create worker account & get SMS code',
+  'Vill du jobba som städare i stället?': 'Want to work as a cleaner instead?',
+  'Vill du boka städning i stället?': 'Want to book cleaning instead?',
+  'Ny här?': 'New here?', 'Har du redan konto?': 'Already have an account?',
+  'Steg 1 är klart! Bekräfta koden som skickades till': 'Step 1 done! Confirm the code sent to',
+  'din e-post': 'your email', 'ditt mobilnummer': 'your mobile number',
+  'Sedan kompletterar du profilen i steg 2 med checklistan i din panel.':
+    'Then complete your profile in step 2 with the checklist in your panel.',
+  'Fortsätt utan att verifiera nu': 'Continue without verifying now',
+  'Du kan börja komplettera profilen direkt, men': 'You can start completing your profile right away, but',
+  'du syns inte i katalogen och kan inte ta uppdrag förrän kontot är aktiverat med kod, profilen är 100 % komplett och admin godkänt ansökan.':
+    'you will not appear in the catalogue and cannot take jobs until your account is activated with a code, your profile is 100% complete and admin has approved your application.',
+  'du kan inte boka städning förrän kontot är aktiverat med kod och profilen är 100 % komplett.':
+    'you cannot book cleaning until your account is activated with a code and your profile is 100% complete.',
+  'Aktivera kontot med kod': 'Activate your account with a code',
+  'Aktivera ditt konto': 'Activate your account',
+  'Kod från e-postmeddelandet': 'Code from the email', '6 siffror': '6 digits',
+  'Aktivera konto': 'Activate account', 'Skicka ny kod': 'Send new code',
+  '6-siffrig kod': '6-digit code', 'TESTLÄGE': 'TEST MODE', 'testläge': 'test mode',
+  'Kod skickad till din e-post': 'Code sent to your email',
+  'SMS-kod skickad till ditt mobilnummer': 'SMS code sent to your mobile number',
+  'Kontot är aktiverat': 'Your account is activated',
+  'Du måste aktivera kontot innan du kan ta städuppdrag.': 'You must activate your account before taking cleaning jobs.',
+  'Du måste aktivera kontot innan du kan boka städning.': 'You must activate your account before booking cleaning.',
+  'Verifiera och aktivera': 'Verify and activate',
+  'E-post aktiverad': 'Email activated', 'SMS-verifierad': 'SMS verified',
+  'SMS ej verifierad – kan göras senare': 'SMS not verified – can be done later',
+  'SMS kan verifieras senare': 'SMS can be verified later',
+  'BankID-verifierad': 'BankID verified', 'Ej BankID-verifierad': 'Not BankID verified',
+  'Verifiera med Mobilt BankID (test)': 'Verify with Mobile BankID (test)',
+  'BankID-verifiering klar (testläge)': 'BankID verification done (test mode)',
+  'Bara kundkonton kan boka städning.': 'Only customer accounts can book cleaning.',
+  // Profil / komplettering
+  'Min profil': 'My profile', 'Profil': 'Profile', 'Byt profilbild': 'Change profile photo',
+  'Adress': 'Address', 'Gatuadress': 'Street address', 'Gata och nummer': 'Street and number',
+  'Stad': 'City', 'Ort': 'Town', 'Område': 'Area', 'Arbetsområde': 'Work area',
+  'Språk': 'Languages', 'Färdigheter': 'Skills', 'Erfarenhet (år)': 'Experience (years)',
+  'Erfarenhet': 'Experience', 'Rubrik': 'Headline', 'Rubrik på profilen': 'Profile headline',
+  '(visas under ditt namn)': '(shown under your name)', 'Om mig': 'About me',
+  '(minst 30 tecken, obligatoriskt)': '(at least 30 characters, required)',
+  'Beskrivning / bio': 'Description / bio', 'Bildtext': 'Caption',
+  '(aktivering & inloggning – ny adress kräver ny e-postkod)': '(activation & login – a new address requires a new email code)',
+  '(obligatoriskt i steg 2)': '(required in step 2)', '(valfritt)': '(optional)',
+  'Vad gäller för dina uppdrag?': 'What applies to your jobs?',
+  'Jag tar med egna medel & utrustning': 'I bring my own supplies & equipment',
+  'Båda – kunden väljer vid bokning': 'Both – the customer chooses when booking',
+  'Materialtillägg per tillfälle (kr)': 'Supplies surcharge per session (SEK)',
+  '(0–300, går oavkortat till dig)': '(0–300, goes to you in full)',
+  'Vad ingår / vad behöver kunden ställa fram?': 'What is included / what should the customer provide?',
+  '(visas i profilen)': '(shown in your profile)', 'Mobil & identitet': 'Mobile & identity',
+  'Bank & Swish': 'Bank & Swish', 'Nuvarande konto:': 'Current account:',
+  'Kontoinnehavare': 'Account holder', 'Clearingnummer': 'Clearing number',
+  'Kontonummer': 'Account number', '(alternativ)': '(alternative)',
+  'Nuvarande Swish:': 'Current Swish:', 'Swish-nummer': 'Swish number',
+  'Utbetalningar körs i': 'Payouts run in',
+  'tills Dclean kopplat riktigt bank-/betaltjänstavtal – inga riktiga överföringar görs ännu.':
+    'until Dclean has a real bank/payment agreement – no real transfers are made yet.',
+  'Spara profil': 'Save profile', 'Bilden är nu på din profil': 'The photo is now on your profile',
+  'Komplettera nu': 'Complete now',
+  'Du syns inte i katalogen och kan inte ta uppdrag förrän alla obligatoriska punkter är klara (och admin godkänt ansökan).':
+    'You will not appear in the catalogue and cannot take jobs until all required items are done (and admin has approved your application).',
+  'Du kan inte boka städning förrän alla obligatoriska punkter är klara.':
+    'You cannot book cleaning until all required items are done.',
+  'Ditt arbetsområde på kartan': 'Your work area on the map', 'Din position': 'Your location',
+  'är sparad – kunder ser ungefärligt avstånd till dig.': 'is saved – customers see the approximate distance to you.',
+  'är inte sparad ännu.': 'is not saved yet.',
+  'Webbläsaren stöder inte position.': 'The browser does not support location.',
+  'Kunde inte hämta position – tillåt platsåtkomst.': 'Could not get location – allow location access.',
+  'bankkonto eller Swish krävs för utbetalning': 'bank account or Swish required for payout',
+  'Swish krävs för betalning': 'Swish required for payment',
+  'Hit betalas din ersättning ut efter slutfört arbete.': 'Your pay is paid out here after completed work.',
+  'Används vid återbetalning.': 'Used for refunds.', 'Inget konto sparat ännu.': 'No account saved yet.',
+  'Dokument (CV / ID)': 'Documents (CV / ID)',
+  'Ladda upp CV, ID-handling eller F-skattsedel. PDF/JPG/PNG, max 5 MB. Dokumenten syns bara för admin.':
+    'Upload CV, ID document or F-tax certificate. PDF/JPG/PNG, max 5 MB. Documents are visible only to admin.',
+  'Dokumenttyp': 'Document type', 'ID-handling': 'ID document', 'Certifikat': 'Certificate',
+  'Övrigt': 'Other', 'Fil': 'File', 'Inga dokument uppladdade ännu.': 'No documents uploaded yet.',
+  'Ladda ner': 'Download', 'Kunde inte hämta dokumentet': 'Could not fetch the document',
+  'Mitt jobbgalleri': 'My job gallery', 'Bild (JPG/PNG)': 'Photo (JPG/PNG)',
+  'Inga galleribilder ännu.': 'No gallery photos yet.', 'Bild från utfört jobb': 'Photo from completed job',
+  'Jobbgalleri': 'Job gallery', 'Förstorad bild': 'Enlarged photo',
+  // Arbetarprofil
+  'Hämtar profil…': 'Loading profile…', 'Alla städare': 'All cleaners', 'Betyg': 'Rating',
+  'Slutförda jobb': 'Completed jobs', 'Recensioner': 'Reviews',
+  'Inga recensioner ännu': 'No reviews yet',
+  'Granskad och godkänd av admin': 'Vetted and approved by admin',
+  'Lediga dagar': 'Available days', 'Godkänd städare': 'Approved cleaner',
+  'Väntar på godkännande': 'Waiting for approval',
+  // Kalender
+  'Min kalender': 'My calendar', 'Laddar kalender…': 'Loading calendar…',
+  'Hämtar kalender…': 'Loading calendar…', 'Ledig': 'Available', 'Blockerad': 'Blocked',
+  'Bokad': 'Booked', 'Idag': 'Today', 'Föregående månad': 'Previous month',
+  'Nästa månad': 'Next month', 'Blockera period': 'Block period', 'Öppna period': 'Open period',
+  'Återställ': 'Reset', 'Snabbval för månaden': 'Quick choices for the month',
+  'Blockera helger': 'Block weekends', 'Öppna vardagar': 'Open weekdays',
+  'Rensa blockeringar': 'Clear blocks', 'Veckoschema': 'Weekly schedule',
+  'Detta gäller varje vecka om du inte öppnar eller blockerar en enskild dag i kalendern.':
+    'This applies every week unless you open or block a single day in the calendar.',
+  'Spara veckoschema': 'Save weekly schedule', 'Veckoschemat är sparat': 'Weekly schedule saved',
+  'Perioden är blockerad': 'The period is blocked', 'Perioden är öppen': 'The period is open',
+  'Dagarna följer veckoschemat igen': 'The days follow the weekly schedule again',
+  'Helgerna är blockerade': 'Weekends are blocked', 'Vardagarna är öppna': 'Weekdays are open',
+  'Blockeringarna är borttagna': 'Blocks removed',
+  'Ingen period vald – tryck på en dag för att växla den direkt.':
+    'No period selected – tap a day to toggle it directly.',
+  'Huvudströmbrytaren är avstängd: arbetaren tar inga nya uppdrag förrän den slås på igen.':
+    'The master switch is off: the worker takes no new jobs until it is switched on again.',
+  'Tillgänglig för nya uppdrag': 'Available for new jobs',
+  'Tillgänglig för uppdrag': 'Available for jobs', 'Tillgänglig': 'Available',
+  'Ej tillgänglig': 'Not available', 'Pausad – inga nya uppdrag': 'Paused – no new jobs',
+  'Du är tillgänglig för uppdrag': 'You are available for jobs',
+  'Du är pausad och får inga nya uppdrag': 'You are paused and receive no new jobs',
+  'Måndag': 'Monday', 'Tisdag': 'Tuesday', 'Onsdag': 'Wednesday', 'Torsdag': 'Thursday',
+  'Fredag': 'Friday', 'Lördag': 'Saturday', 'Söndag': 'Sunday',
+  'Mån': 'Mon', 'Tis': 'Tue', 'Ons': 'Wed', 'Tor': 'Thu', 'Fre': 'Fri', 'Lör': 'Sat', 'Sön': 'Sun',
+  // Bokning / kundpanel
+  'Boka städning, följ dina bokningar och hantera favoriter och adresser.':
+    'Book cleaning, track your bookings and manage favourites and addresses.',
+  'Hur vill du boka?': 'How do you want to book?',
+  'Bläddra bland städare nära dig, jämför betyg och timpris och välj din favorit. Pris = städarens timpris.':
+    'Browse cleaners near you, compare ratings and hourly rates and choose your favourite. Price = the cleaner’s hourly rate.',
+  'Snabbokning – automatiskt': 'Quick booking – automatic', 'Detaljer': 'Details',
+  'Antal timmar': 'Number of hours', 'Datum': 'Date', 'Ny adress…': 'New address…',
+  'Önskemål': 'Wishes', 'Jag tillåter före/efter-bilder': 'I allow before/after photos',
+  'Städaren tar med eget': 'The cleaner brings their own', 'Jag tillhandahåller': 'I provide them',
+  'Du ställer fram medel, trasor/mopp och dammsugare. Inget tillägg.':
+    'You provide supplies, cloths/mop and a vacuum. No surcharge.',
+  'Din förberedelse-checklista före städningen': 'Your preparation checklist before cleaning',
+  'Checklistan följer med bokningen så du kan bocka av punkterna i appen.':
+    'The checklist follows the booking so you can tick off items in the app.',
+  'Förberedelse-checklista före städningen': 'Preparation checklist before cleaning',
+  'Hur kommer städaren in?': 'How does the cleaner get in?', 'Jag är hemma': 'I am home',
+  'Nyckel / kodlåda': 'Key / code box', 'Fjärrverifiering': 'Remote verification',
+  'Jag är inte hemma – fjärrverifiering': 'I am not home – remote verification',
+  'Instruktioner för nyckel/kodlåda': 'Instructions for key/code box',
+  'Gör till återkommande bokning': 'Make it a recurring booking', 'Hur ofta?': 'How often?',
+  'Pris': 'Price', 'Materialtillägg (städaren tar med eget)': 'Supplies surcharge (cleaner brings their own)',
+  'Med RUT-avdrag (50 % på arbetet) betalar du ca': 'With RUT deduction (50% on labour) you pay approx.',
+  'Totalt att betala': 'Total to pay', 'Så funkar betalningen:': 'How payment works:',
+  'beloppet dras vid bokning och': 'the amount is taken at booking and',
+  'hålls säkert': 'held securely', 'Testläge:': 'Test mode:',
+  'betalningen simuleras – inga riktiga pengar dras.': 'payment is simulated – no real money is taken.',
+  'Betalningssätt': 'Payment method', 'Snabbt & enkelt (testläge)': 'Fast & easy (test mode)',
+  'Kort': 'Card', 'Kortbetalning (testläge)': 'Card payment (test mode)',
+  'I skarp drift bekräftar du betalningen i Swish-appen.': 'In live operation you confirm payment in the Swish app.',
+  'Välj en städare nedan för att fortsätta.': 'Choose a cleaner below to continue.',
+  'Välj din städare': 'Choose your cleaner', 'Vald:': 'Selected:',
+  'Vald städare': 'Selected cleaner', 'Avboka': 'Cancel booking', 'Boka igen': 'Book again',
+  'Ge dricks': 'Give a tip', 'Jag är nöjd – släpp betalningen': 'I am satisfied – release payment',
+  'Reklamera': 'Complain', 'Betygsätt städaren': 'Rate the cleaner',
+  'Hela dricksen går oavkortat till städaren – ingen serviceavgift.':
+    'The whole tip goes to the cleaner in full – no service fee.',
+  'Eller eget belopp (10–2 000 kr)': 'Or your own amount (SEK 10–2,000)',
+  'Recension': 'Review', 'Skicka recension': 'Send review',
+  'Vad var du inte nöjd med?': 'What were you not satisfied with?',
+  'Bild': 'Photo', '(valfritt, JPG/PNG)': '(optional, JPG/PNG)',
+  'Skicka reklamation': 'Send complaint', 'Kommande tillfällen:': 'Upcoming sessions:',
+  'Hoppa över nästa': 'Skip next', 'Pausa': 'Pause', 'Återuppta': 'Resume',
+  'Serien är avslutad.': 'The series has ended.', 'Standard': 'Default',
+  'Standardadress': 'Default address', 'Redigera adress': 'Edit address',
+  'Ny adress': 'New address', 'Lägg till adress': 'Add address',
+  'Inga bokningar ännu': 'No bookings yet',
+  'Din första städning är bara några klick bort.': 'Your first cleaning is just a few clicks away.',
+  'Inga återkommande bokningar': 'No recurring bookings',
+  'Välj en städare under Boka och kryssa i ”Gör till återkommande bokning” – varje vecka ger 10 % rabatt, varannan 5 % och var fjärde 3 %.':
+    'Choose a cleaner under Book and tick “Make it a recurring booking” – weekly gives 10% off, every two weeks 5% and every four weeks 3%.',
+  'Inga favoriter ännu': 'No favourites yet',
+  'Tryck på hjärtat på en städare så sparas hen här för snabb bokning.':
+    'Tap the heart on a cleaner to save them here for quick booking.',
+  'Lägg till hemmet, sommarstugan eller kontoret för snabbare bokning.':
+    'Add your home, summer house or office for faster booking.',
+  'Portkod, våning…': 'Door code, floor…',
+  'Städaren är inte ledig den dagen/tiden. Välj en annan dag i kalendern.':
+    'The cleaner is not available that day/time. Choose another day in the calendar.',
+  'Välj en städare först, eller byt till ”Snabbast möjligt”.':
+    'Choose a cleaner first, or switch to “Fastest possible”.',
+  'Bokning skapad!': 'Booking created!',
+  'Bokning skapad! Testläge: betalningen simulerades och hålls tills arbetet är klart.':
+    'Booking created! Test mode: payment was simulated and is held until the work is done.',
+  'Bokning skapad! Betalningen hålls säkert och släpps efter slutfört arbete.':
+    'Booking created! Payment is held securely and released after completed work.',
+  'Avbokat utan avgift – hela beloppet återbetalas.': 'Cancelled free of charge – the full amount is refunded.',
+  'Tack för din recension!': 'Thank you for your review!',
+  'Tack! Betalningen har släppts till städaren.': 'Thank you! Payment has been released to the cleaner.',
+  'Reklamationen är skickad. Utbetalningen är fryst tills admin beslutat.':
+    'Your complaint has been sent. Payout is frozen until admin decides.',
+  'Vid snabbokning skickas uppdraget bara till städare som erbjuder ditt val.':
+    'With quick booking, the job is sent only to cleaners offering your choice.',
+  'Varje vecka': 'Every week', 'Varannan vecka': 'Every two weeks',
+  'Var fjärde vecka': 'Every four weeks', 'Välj en ledig dag i kalendern': 'Choose an available day in the calendar',
+  'Nästa tillfälle hoppas över.': 'The next session will be skipped.',
+  'Serien är pausad.': 'The series is paused.', 'Serien är aktiv igen.': 'The series is active again.',
+  'Avsluta den återkommande bokningen?': 'End the recurring booking?',
+  'Avsluta den återkommande bokningen? Kommande tillfällen avbokas utan avgift.':
+    'End the recurring booking? Upcoming sessions are cancelled free of charge.',
+  // Bokningskort / status / betalning
+  'Bokning': 'Booking', 'Städare:': 'Cleaner:', 'Kund': 'Customer', 'kund': 'customer',
+  'Arbetare': 'Worker', 'arbetare': 'worker', 'Material:': 'Supplies:', 'Insläpp:': 'Entry:',
+  'Identitet verifierad vid dörren': 'Identity verified at the door',
+  'Kontrolleras vid dörren': 'Checked at the door',
+  'Instruktionerna visas för städaren först när uppdraget accepterats och betalningen hålls.':
+    'Instructions are shown to the cleaner only once the job is accepted and payment is held.',
+  'Fjärrverifiering väntar på godkännande': 'Remote verification waiting for approval',
+  'Kommer inte in – timer igång': 'Cannot get in – timer running',
+  'Fototillstånd givet': 'Photo permission given',
+  'Kunden har nekat fototillstånd': 'The customer has refused photo permission',
+  'Exakt adress och kontaktuppgifter visas när bokningen är bekräftad och betald.':
+    'Exact address and contact details are shown once the booking is confirmed and paid.',
+  'Chatten är stängd.': 'The chat is closed.',
+  'Reklamation öppen – utbetalningen är fryst': 'Complaint open – payout is frozen',
+  'Väntar på städare': 'Waiting for a cleaner', 'Accepterad': 'Accepted',
+  'Pågår': 'In progress', 'Slutförd': 'Completed', 'Slutförd & betygsatt': 'Completed & rated',
+  'Avbokad': 'Cancelled', 'På väg': 'On the way', 'På plats': 'On site', 'Pausad': 'Paused',
+  'Godkänd': 'Approved', 'Nekad': 'Rejected', 'Väntar': 'Waiting',
+  'Hållen av Dclean': 'Held by Dclean',
+  'Väntar på kundens bekräftelse (48h)': 'Waiting for customer confirmation (48h)',
+  'Fryst – reklamation granskas': 'Frozen – complaint under review',
+  'Prisavdrag beslutat – resten släppt': 'Price deduction decided – rest released',
+  'Släppt – redo för utbetalning': 'Released – ready for payout', 'Utbetald': 'Paid out',
+  'Väntar på utbetalning': 'Waiting for payout', 'Att betala ut': 'To pay out',
+  'Ej utbetald': 'Not paid out', 'Simulerad (test)': 'Simulated (test)',
+  'Genomförd': 'Completed', 'Återbetald': 'Refunded', 'Misslyckad': 'Failed',
+  'Ingen städare ännu – vi letar!': 'No cleaner yet – we are looking!',
+  'Du tillhandahåller materialet – ställ fram allt innan städaren kommer. Dclean levererar inget material.':
+    'You provide the supplies – put everything out before the cleaner arrives. Dclean delivers no supplies.',
+  'Städaren är självständig och tar med eget material – Dclean levererar inget material.':
+    'The cleaner is independent and brings their own supplies – Dclean delivers no supplies.',
+  'Klart tidigare väntar på bekräftelse': 'Finished early waiting for confirmation',
+  // Live-uppdrag / ID / insläpp
+  'Kontrollera städaren vid dörren': 'Check the cleaner at the door',
+  'Arbetar-ID': 'Worker ID', 'Engångskod (6 siffror)': 'One-time code (6 digits)',
+  'Eller QR-kodens innehåll': 'Or the QR code content', '(om du skannat den)': '(if you scanned it)',
+  'Verifiera identitet': 'Verify identity', 'QR-kod för ID-verifiering': 'QR code for ID verification',
+  'QR-koden kunde inte visas – använd engångskoden nedan.': 'The QR code could not be shown – use the one-time code below.',
+  'Hämtar ditt ID-kort…': 'Loading your ID card…', 'Engångskod till kunden:': 'One-time code for the customer:',
+  'Ny kod': 'New code', 'Identitet verifierad – rätt städare är på plats!':
+    'Identity verified – the right cleaner is here!',
+  'Städaren har inte checkat in ännu': 'The cleaner has not checked in yet',
+  'Ungefärlig position (delas frivilligt av städaren, stoppas vid ankomst).':
+    'Approximate location (shared voluntarily by the cleaner, stops on arrival).',
+  'Live-karta: städaren på väg till dig': 'Live map: the cleaner is on the way to you',
+  'Kunden har 48h att bekräfta eller reklamera': 'The customer has 48h to confirm or complain',
+  'Pausad:': 'Paused:', 'Kunden och admin har fått notis. Tiden räknas inte under pausen.':
+    'The customer and admin have been notified. Time does not count during the pause.',
+  'Instruktionerna visas när uppdraget accepterats och betalningen hålls.':
+    'Instructions are shown once the job is accepted and payment is held.',
+  'Checka in på plats först, bekräfta sedan insläppet.': 'Check in on site first, then confirm entry.',
+  'Jag är inne med nyckel/kod': 'I am inside with key/code',
+  'Foto vid dörren för fjärrverifiering': 'Photo at the door for remote verification',
+  'Checka in med position + foto': 'Check in with location + photo',
+  'Ändra insläpp (t.ex. du blir sen)': 'Change entry (e.g. you will be late)',
+  'Jag är hemma – släpper in': 'I am home – letting them in',
+  'Spara insläpp': 'Save entry', 'Städaren kommer inte in!': 'The cleaner cannot get in!',
+  'Timer:': 'Timer:', 'Jag är framme – släpper in': 'I have arrived – letting them in',
+  'Jag kom in nu': 'I got in now', 'Försening & framme': 'Delay & arrived',
+  'Jag är framme': 'I have arrived', 'Kommer inte in': 'Cannot get in',
+  'Vad händer vid dörren?': 'What is happening at the door?',
+  'Starta 20-minuterstimern': 'Start the 20-minute timer',
+  'Allt sker i appen – chatta eller ring med knapparna nedan. Privata nummer byts aldrig.':
+    'Everything happens in the app – chat or call with the buttons below. Private numbers are never exchanged.',
+  'Väntar på motpartens svar': 'Waiting for the other party’s reply',
+  'Avbryt förfrågan': 'Cancel request', 'Tid & pris': 'Time & price',
+  'Klart tidigare': 'Finished early', 'Begär extra tid': 'Request extra time',
+  'Dela min ungefärliga position med kunden under resan':
+    'Share my approximate location with the customer during the trip',
+  'Jag är på väg': 'I am on my way', 'Checka in – jag är på plats': 'Check in – I am on site',
+  'Stoppa positionsdelning': 'Stop location sharing', 'Dela position': 'Share location',
+  'Visa ID-kortet – kunden verifierar vid dörren': 'Show the ID card – the customer verifies at the door',
+  'Väntar på kundens godkännande (admin efter 15 min)': 'Waiting for customer approval (admin after 15 min)',
+  'Starta städningen': 'Start cleaning', 'Pausa – hinder på plats': 'Pause – obstacle on site',
+  'Avsluta uppdraget': 'Complete the job', 'Återuppta städningen': 'Resume cleaning',
+  'Vad är hindret?': 'What is the obstacle?', 'Beskriv kort': 'Describe briefly',
+  '(kunden och admin ser detta)': '(the customer and admin see this)',
+  'Pausa uppdraget': 'Pause the job', 'Till kunden': 'To the customer',
+  'Till arbetaren': 'To the worker', 'Meddelande till admin': 'Message to admin',
+  'Skicka': 'Send', 'Städning pågår': 'Cleaning in progress', 'Städning': 'Cleaning',
+  'Kommer inte in (låst port/dörr, kod saknas)': 'Cannot get in (locked gate/door, code missing)',
+  'Kunden är inte hemma / svarar inte': 'The customer is not home / does not answer',
+  'Städmaterial eller utrustning saknas på plats': 'Cleaning supplies or equipment missing on site',
+  'Utrustning fungerar inte (t.ex. dammsugare)': 'Equipment does not work (e.g. vacuum)',
+  'Säkerhetsproblem på plats': 'Safety problem on site',
+  'Position krävs för fjärrverifiering – tillåt platsåtkomst.':
+    'Location is required for remote verification – allow location access.',
+  'Ta ett foto vid dörren först.': 'Take a photo at the door first.',
+  'Skickat! Kunden godkänner insläppet i appen (admin efter 15 min utan svar).':
+    'Sent! The customer approves entry in the app (admin after 15 min without a reply).',
+  'Timern har startat – kund och admin är notifierade. Chatta eller ring i appen.':
+    'The timer has started – customer and admin are notified. Chat or call in the app.',
+  'Motparten har fått besked att du är framme': 'The other party has been told you have arrived',
+  'Position kunde inte hämtas – kunden ser ETA utan karta.':
+    'Location could not be fetched – the customer sees ETA without a map.',
+  'Kunden har fått notis om att du är på väg!': 'The customer has been notified that you are on your way!',
+  'Incheckad! Visa ditt ID-kort för kunden vid dörren.': 'Checked in! Show your ID card to the customer at the door.',
+  'Meddelande skickat till admin': 'Message sent to admin',
+  'Identitet verifierad – redo att starta': 'Identity verified – ready to start',
+  'Kontrollera ID-kortet vid dörren': 'Check the ID card at the door',
+  'Kontrollera fotot och godkänn insläppet.': 'Check the photo and approve entry.',
+  'Insläppet godkänt – städaren kan starta': 'Entry approved – the cleaner can start',
+  'Fotot/positionen stämmer inte – kontrollera adressen': 'The photo/location does not match – check the address',
+  'Fjärrverifieringen avvisad': 'Remote verification rejected',
+  'Kontrollera adressen och skicka en ny incheckning med foto.':
+    'Check the address and send a new check-in with photo.',
+  'Insläpp bekräftat – du kan starta städningen': 'Entry confirmed – you can start cleaning',
+  'Insläppet uppdaterat – städaren har fått notis': 'Entry updated – the cleaner has been notified',
+  'Städaren har fått besked att du är framme': 'The cleaner has been told you have arrived',
+  'Timern stoppad – du kom in': 'Timer stopped – you got in',
+  'Uppdraget avbrutet – ersättning enligt villkoren': 'Job cancelled – compensation per the terms',
+  'Avbryt uppdraget (ersättning enligt villkor)': 'Cancel the job (compensation per terms)',
+  'Klart tidigare – bekräfta prisjusteringen': 'Finished early – confirm the price adjustment',
+  'Bekräftat – priset justerat och uppdraget avslutat': 'Confirmed – price adjusted and job completed',
+  'Extra tid godkänd': 'Extra time approved', 'Bekräfta klart tidigare': 'Confirm finished early',
+  'Godkänn extra tid': 'Approve extra time',
+  'Förfrågan avvisad – ordinarie tid/pris gäller': 'Request rejected – ordinary time/price applies',
+  'Förfrågan avbruten': 'Request cancelled',
+  'Kunden har fått förfrågan om klart tidigare med prisjustering':
+    'The customer has received the finished-early request with price adjustment',
+  'Motparten har fått förslag om extra tid': 'The other party has received an extra-time proposal',
+  'Uppdraget påbörjat – kunden följer live': 'Job started – the customer follows live',
+  'Klart! Kunden har 48h att bekräfta eller reklamera.': 'Done! The customer has 48h to confirm or complain.',
+  'Uppdraget återupptaget': 'Job resumed',
+  'Pausad – kund och admin har fått notis': 'Paused – customer and admin have been notified',
+  'Problem på plats? Skriv direkt till admin här.': 'Problem on site? Write directly to admin here.',
+  'Skriv till admin… (inga telefonnummer/e-post)': 'Write to admin… (no phone numbers/email)',
+  // Före/efter-bilder
+  'Före': 'Before', 'Efter': 'After', 'före': 'before', 'efter': 'after', 'Kök': 'Kitchen',
+  'Badrum': 'Bathroom', 'Vardagsrum': 'Living room', 'Rum': 'Room',
+  'Inga bilder ännu.': 'No photos yet.', 'Fototillstånd: ja': 'Photo permission: yes',
+  'Fototillstånd: nej': 'Photo permission: no',
+  'Kunden har nekat fototillstånd – inga före/efter-bilder får tas eller laddas upp för denna bokning.':
+    'The customer has refused photo permission – no before/after photos may be taken or uploaded for this booking.',
+  'Jag tillåter att städaren tar före/efter-bilder (kök, badrum, vardagsrum)':
+    'I allow the cleaner to take before/after photos (kitchen, bathroom, living room)',
+  'Ladda upp bild': 'Upload photo',
+  'På plats, efter ID-verifiering, innan start': 'On site, after ID verification, before start',
+  'När arbetet är klart, innan eller efter Avsluta': 'When the work is done, before or after Complete',
+  'Bild (JPG/PNG/WEBP)': 'Photo (JPG/PNG/WEBP)',
+  'Fotografera bara rummet – inga personer, dokument eller värdesaker.':
+    'Photograph only the room – no people, documents or valuables.',
+  'Bilden är borttagen': 'The photo has been removed',
+  'Fototillstånd givet – städaren kan ta före/efter-bilder':
+    'Photo permission given – the cleaner can take before/after photos',
+  'Fototillstånd återkallat – inga fler bilder får laddas upp':
+    'Photo permission revoked – no more photos may be uploaded',
+  'Före städning': 'Before cleaning', 'Efter städning': 'After cleaning',
+  'Före-bilder kan laddas upp när du checkat in och kunden verifierat ditt ID-kort, innan du startar.':
+    'Before photos can be uploaded once you have checked in and the customer has verified your ID card, before you start.',
+  'Efter-bilder kan laddas upp när städningen pågår eller är avslutad.':
+    'After photos can be uploaded while cleaning is in progress or completed.',
+  // Arbetarpanel / saldo / pris
+  'Översikt': 'Overview', 'Uppdrag': 'Jobs', 'Mitt pris': 'My price',
+  'Dokument, galleri & profil': 'Documents, gallery & profile',
+  'Din ansökan granskas av admin': 'Your application is being reviewed by admin',
+  'Din ansökan nekades': 'Your application was rejected',
+  'Kontakta admin om du tror att detta är ett misstag. Du kan fortfarande komplettera profilen och ladda upp dokument nedan.':
+    'Contact admin if you think this is a mistake. You can still complete your profile and upload documents below.',
+  'Admin begär komplettering': 'Admin requests more information',
+  'Din ansökan avslogs': 'Your application was rejected',
+  'Kompletterad ansökan inskickad – väntar på ny granskning':
+    'Completed application submitted – waiting for new review',
+  'Kompletteringsbegäran': 'Request for more information',
+  'Skicka in igen för granskning': 'Resubmit for review',
+  'Ansökan inskickad igen – admin granskar den på nytt.':
+    'Application resubmitted – admin will review it again.',
+  'Tillgängligt saldo': 'Available balance', 'Väntande (hålls tills klart)': 'Pending (held until done)',
+  'Totalt intjänat': 'Total earned', 'Så funkar utbetalning:': 'How payout works:',
+  'väntar på kundbekräftelse.': 'waiting for customer confirmation.',
+  'är fryst på grund av reklamation.': 'is frozen due to a complaint.',
+  'Dricks totalt:': 'Tips total:', '(går oavkortat till dig).': '(goes to you in full).',
+  'Sen avbokningsersättning totalt:': 'Late cancellation compensation total:',
+  'Utbetalningskonto:': 'Payout account:', 'Swish:': 'Swish:',
+  'Du har varken bankkonto eller Swish sparat – lägg till under Dokument & profil.':
+    'You have neither a bank account nor Swish saved – add one under Documents & profile.',
+  'Kommande utbetalningar': 'Upcoming payouts',
+  'Inga kommande utbetalningar just nu.': 'No upcoming payouts right now.',
+  'Utbetalningsdatum': 'Payout date', 'Belopp': 'Amount',
+  'Slutförda uppdrag': 'Completed jobs', 'Inga slutförda uppdrag ännu.': 'No completed jobs yet.',
+  'Sätt ditt timpris': 'Set your hourly rate', 'Mitt timpris (kr)': 'My hourly rate (SEK)',
+  'Rekommenderat pris för dig': 'Recommended price for you',
+  'Typiskt spann i ditt område': 'Typical range in your area',
+  'Ditt nuvarande pris': 'Your current price', 'Det här påverkar förslaget': 'This affects the suggestion',
+  'Hämtar prisförslag…': 'Loading price suggestion…', 'Prisförslag används': 'Price suggestion used',
+  'Inga lediga uppdrag just nu': 'No available jobs right now',
+  'Nya uppdrag dyker upp här direkt och du får en notifikation. Se till att du är markerad som tillgänglig!':
+    'New jobs appear here right away and you get a notification. Make sure you are marked as available!',
+  'Inga uppdrag ännu': 'No jobs yet',
+  'Acceptera ett ledigt uppdrag eller vänta på att en kund väljer dig.':
+    'Accept an available job or wait for a customer to choose you.',
+  'Efter ditt första slutförda uppdrag kan kunden betygsätta dig.':
+    'After your first completed job, the customer can rate you.',
+  'Uppdraget är ditt!': 'The job is yours!',
+  'Silver: 20+ jobb, betyg 4,5+, 10+ recensioner ·': 'Silver: 20+ jobs, rating 4.5+, 10+ reviews ·',
+  'Guld: 50+ jobb, betyg 4,7+, 25+ recensioner (visas först)':
+    'Gold: 50+ jobs, rating 4.7+, 25+ reviews (shown first)',
+  // Admin
+  'Granska ansökningar med AI-stöd, följ betalningar och sköt utbetalningar till arbetare.':
+    'Review applications with AI support, track payments and handle payouts to workers.',
+  'Kunder': 'Customers', 'Arbetare': 'Workers', 'Ansökningar': 'Applications',
+  'Live-uppdrag': 'Live jobs', 'Reklamationer': 'Complaints', 'Betalningar': 'Payments',
+  'Inställningar & tjänster': 'Settings & services',
+  'Kunder – visa lista': 'Customers – show list',
+  'Arbetaransökningar att granska': 'Worker applications to review',
+  'Kundansökningar att granska': 'Customer applications to review',
+  'Väntar på komplettering från personen': 'Waiting for more information from the person',
+  'Kompletterade – granska igen': 'Completed – review again',
+  'Konton ej aktiverade (e-post/SMS)': 'Accounts not activated (email/SMS)',
+  'Ofullständiga profiler (steg 2 ej klart)': 'Incomplete profiles (step 2 not done)',
+  'Profiler 100 % kompletta': 'Profiles 100% complete', 'Bokningar totalt': 'Bookings total',
+  'Slutförda bokningar': 'Completed bookings', 'Omsättning': 'Turnover',
+  'Hålls just nu (pågående jobb)': 'Held right now (ongoing jobs)',
+  'Att betala ut till arbetare': 'To pay out to workers',
+  'Stoppade kontaktförsök utanför plattformen': 'Blocked contact attempts outside the platform',
+  'Spärrade arbetar-ID': 'Blocked worker IDs',
+  'ID-verifieringar vid dörren': 'ID verifications at the door',
+  'Nekade ID-verifieringar (fel person/kod)': 'Rejected ID verifications (wrong person/code)',
+  'Snittbetyg': 'Average rating', 'Dricks till städare totalt': 'Tips to cleaners total',
+  'Granska med AI-analys': 'Review with AI analysis', 'Hämtar statistik…': 'Loading statistics…',
+  'På plats (ID-kontroll)': 'On site (ID check)', 'Pausade – hinder på plats': 'Paused – obstacle on site',
+  'Olästa meddelanden': 'Unread messages', 'Olästa meddelanden:': 'Unread messages:',
+  'Markera läst': 'Mark as read', 'Svara i uppdragets kort nedan.': 'Reply in the job card below.',
+  'Hämtar live-uppdrag…': 'Loading live jobs…',
+  'Inga pågående uppdrag just nu': 'No ongoing jobs right now',
+  'När en arbetare markerar ”På väg” dyker uppdraget upp här live.':
+    'When a worker marks “On the way”, the job appears here live.',
+  'Inga väntande ansökningar': 'No pending applications',
+  'Nya arbetar- och kundansökningar dyker upp här med AI-analys.':
+    'New worker and customer applications appear here with AI analysis.',
+  'När en kund reklamerar inom 48 timmar fryses utbetalningen och ärendet dyker upp här för beslut.':
+    'When a customer complains within 48 hours, payout is frozen and the case appears here for a decision.',
+  'Inga betalningar ännu': 'No payments yet', 'Flöde:': 'Flow:', 'Hållen': 'Held',
+  'under uppdraget': 'during the job', 'Släppt': 'Released',
+  'vid nöjd kund eller efter 48h utan reklamation': 'when the customer is satisfied or after 48h without complaint',
+  'när du betalat arbetaren. Utbetalningar körs i': 'once you have paid the worker. Payouts run in',
+  '(banköverföring simuleras) tills riktigt bank-/betaltjänstavtal kopplats.':
+    '(bank transfer simulated) until a real bank/payment agreement is connected.',
+  'Kund / Städare': 'Customer / Cleaner', 'Serviceavgift': 'Service fee',
+  'Bankkonto': 'Bank account', 'Metod': 'Method', 'Åtgärd': 'Action', 'Saknas': 'Missing',
+  'Betala via Swish': 'Pay via Swish', 'Betala via bank': 'Pay via bank',
+  'Arbetaren saknar utbetalningsuppgifter': 'The worker has no payout details',
+  'Serviceavgift (provision)': 'Service fee (commission)',
+  'Andel av varje bokning som plattformen behåller. Ingår i priset kunden ser.':
+    'Share of each booking the platform keeps. Included in the price the customer sees.',
+  'Serviceavgift (%)': 'Service fee (%)', 'Spara serviceavgift': 'Save service fee',
+  'Tjänstens timpris gäller vid ”Snabbast möjligt”-bokningar.':
+    'The service hourly rate applies to “Fastest possible” bookings.',
+  'Beskrivning': 'Description', 'Pris per timme (kr)': 'Price per hour (SEK)',
+  'Ikon': 'Icon', 'Kontor / lokal': 'Office / premises', 'Storstädning': 'Deep cleaning',
+  'Fönster': 'Window', 'Företag': 'Business', 'Lägg till tjänst': 'Add service',
+  'Tjänst tillagd': 'Service added',
+  'Väntar på komplettering': 'Waiting for more information',
+  'Kompletterad – granska igen': 'Completed – review again',
+  'Väntar på beslut': 'Waiting for decision', 'SMS ej verifierad ännu': 'SMS not verified yet',
+  'AI-analys – motiveringar': 'AI analysis – reasons', 'Checklista': 'Checklist',
+  'Inga dokument uppladdade.': 'No documents uploaded.', 'Granska': 'Review',
+  'Historik': 'History', 'Begär komplettering – vad saknas?': 'Request more information – what is missing?',
+  '(snabbval, skickas till personen)': '(quick choices, sent to the person)',
+  'Meddelande till personen': 'Message to the person',
+  '(vid komplettering/avslag – personen ser detta)': '(for completion/rejection – the person sees this)',
+  'Avslå med motivering': 'Reject with reason', 'Godkänn': 'Approve', 'Avvisa': 'Reject',
+  'Neka': 'Deny', 'Begär komplettering': 'Request more information',
+  'Rekommenderas: godkänn': 'Recommended: approve',
+  'Rekommenderas: granska närmare': 'Recommended: review closer',
+  'Rekommenderas: avslå': 'Recommended: reject',
+  'Profiltexten är för kort': 'The profile text is too short',
+  'Färdigheter/språk saknas': 'Skills/languages missing',
+  'Adress/postnummer ofullständig': 'Address/postcode incomplete',
+  'Timpriset behöver ses över': 'The hourly rate needs reviewing',
+  '(befintligt konto – undantaget)': '(existing account – exempt)',
+  'Komplettering begärd': 'More information requested',
+  'Skriv en motivering först': 'Write a reason first',
+  'Öppen – utbetalning fryst': 'Open – payout frozen', 'Omstädning': 'Re-cleaning',
+  'Prisavdrag (%)': 'Price deduction (%)', 'vid prisavdrag': 'for price deduction',
+  '(skickas till kund & städare)': '(sent to customer & cleaner)',
+  'Full utbetalning': 'Full payout',
+  'Arbetarens före/efter-bilder (privata, endast admin/kund/arbetare)':
+    'The worker’s before/after photos (private, admin/customer/worker only)',
+  'Ansökan godkänd – personen har fått notis': 'Application approved – the person has been notified',
+  'Ansökan avslagen med motivering – personen har fått notis':
+    'Application rejected with reason – the person has been notified',
+  'Kompletteringsbegäran skickad – personen får notis och kan skicka in igen':
+    'Request sent – the person is notified and can resubmit',
+  'Skriv vad som behöver kompletteras': 'Write what needs to be completed',
+  'Skriv en motivering till avslaget': 'Write a reason for the rejection',
+  'Omstädning beslutad – jobbet görs om': 'Re-cleaning decided – the job will be redone',
+  '+ Ny kund': '+ New customer', '+ Ny arbetare': '+ New worker',
+  'Namn, telefon, ort eller DC-ID…': 'Name, phone, town or DC ID…',
+  'Namn, telefon, adress eller ort…': 'Name, phone, address or town…',
+  'Ingen träff': 'No matches', 'Prova ett annat namn, telefonnummer eller filter.':
+    'Try another name, phone number or filter.',
+  'Nya registreringar dyker upp här.': 'New registrations appear here.',
+  'Adress saknas': 'Address missing', 'Stäng redigering': 'Close editing',
+  'Stäng kalender': 'Close calendar', 'Aktivera ID': 'Activate ID', 'Spärra ID': 'Block ID',
+  'ID spärrat': 'ID blocked', 'Ta bort helt': 'Delete completely', 'Skriv': 'Type',
+  'TA BORT': 'DELETE', 'för att bekräfta': 'to confirm', 'Status': 'Status',
+  'Alla statusar': 'All statuses', 'Godkända': 'Approved', 'Avslagna': 'Rejected',
+  'Aktivering': 'Activation', 'Alla': 'All', 'Aktiverade': 'Activated',
+  'Ej aktiverade': 'Not activated', 'Ej aktiverad': 'Not activated',
+  'Alla profiler': 'All profiles', '100 % komplett': '100% complete',
+  'Ofullständig': 'Incomplete', 'Namn A–Ö': 'Name A–Z', 'Nyast först': 'Newest first',
+  'Namn *': 'Name *', 'Mobilnummer *': 'Mobile number *', 'E-post *': 'Email *',
+  'Timpris (kr)': 'Hourly rate (SEK)', 'Material': 'Supplies',
+  'Materialtillägg (kr/tillfälle)': 'Supplies surcharge (SEK/session)',
+  'Materialnotering': 'Supplies note',
+  'Admin-notering (syns bara för admin)': 'Admin note (visible only to admin)',
+  'Anteckning': 'Note', '(lämna tomt för att behålla)': '(leave empty to keep)',
+  'Om e-post eller mobilnummer ändras måste personen aktivera kontot med en ny kod. Personen får en notis om ändringen.':
+    'If email or mobile number is changed, the person must activate the account with a new code. The person is notified of the change.',
+  'Kontot aktiveras av admin. Ge personen det tillfälliga lösenordet på ett säkert sätt – det visas inte igen.':
+    'The account is activated by admin. Give the person the temporary password securely – it will not be shown again.',
+  'Tillfälligt lösenord *': 'Temporary password *',
+  'Väntar / ej godkänd ännu': 'Waiting / not approved yet',
+  'Personen har godkänt villkoren': 'The person has accepted the terms',
+  // Chatt / samtal
+  'Bild i chatten': 'Photo in chat', 'Bild…': 'Photo…', 'Svara': 'Answer',
+  'Simulera svar (test)': 'Simulate answer (test)', 'Lägg på': 'Hang up',
+  'Testläge: WebRTC/mikrofon saknas, samtalet simuleras':
+    'Test mode: WebRTC/microphone missing, the call is simulated',
+  'Mikrofonen nekades – samtalet körs i testläge i stället':
+    'Microphone denied – the call runs in test mode instead',
+  'Admin-vy vid tvist: du kan läsa chatten men inte skriva i den.':
+    'Admin view in a dispute: you can read the chat but not write in it.',
+  'Skriv, skicka bilder och ring här i appen. Telefonnummer, e-post och länkar stoppas – privata nummer visas aldrig.':
+    'Write, send photos and call here in the app. Phone numbers, email and links are blocked – private numbers are never shown.',
+  'Samtal körs i testläge (simulerad samtalsskärm).': 'Calls run in test mode (simulated call screen).',
+  'Samtalet går genom appen (WebRTC), inte via telefonnätet.':
+    'The call goes through the app (WebRTC), not the phone network.',
+  'Din webbläsare saknar WebRTC/mikrofon – samtal körs i testläge.':
+    'Your browser lacks WebRTC/microphone – calls run in test mode.',
+  'Testläge: motparten svarade (simulerat)': 'Test mode: the other party answered (simulated)',
+  'Motparten': 'The other party', 'Ring': 'Call', 'Tyst': 'Mute', 'Ljud på': 'Unmute',
+  'Skriv ett meddelande…': 'Write a message…', 'Skicka bild': 'Send photo',
+  // Vanliga serverfel / notiser
+  'Ogiltig eller saknad inloggning': 'Invalid or missing login',
+  'Ogiltig eller saknad inloggning. Logga in igen.': 'Invalid or missing login. Please log in again.',
+  'Användaren finns inte': 'The user does not exist',
+  'Du har inte behörighet för detta': 'You do not have permission for this',
+  'Mobilnumret används redan – logga in med mobilnummer och lösenord i stället':
+    'The mobile number is already in use – log in with mobile number and password instead',
+  'E-postadressen används redan': 'The email address is already in use',
+  'Fel mobilnummer/e-post eller lösenord': 'Wrong mobile number/email or password',
+  'Fel kod. Försök igen.': 'Wrong code. Try again.',
+  'Koden har gått ut. Skicka en ny kod.': 'The code has expired. Send a new code.',
+  'E-postleverantören avvisade utskicket: Key not found': 'The email provider rejected the send: Key not found',
+  'Fel mobilnummer/e-post/användarnamn eller lösenord': 'Wrong mobile number/email/username or password',
+  'Ange en riktig e-postadress': 'Enter a valid email address',
+  'Ange en riktig e-postadress för e-postaktivering, eller välj SMS-kod i stället':
+    'Enter a valid email address for email activation, or choose SMS code instead',
+  'Ange ett giltigt svenskt mobilnummer (07X…)': 'Enter a valid Swedish mobile number (07X…)',
+  'E-postadressen används redan av ett annat konto': 'The email address is already used by another account',
+  'E-postkoden har gått ut. Begär en ny kod.': 'The email code has expired. Request a new code.',
+  'E-postkoden ska bestå av 6 siffror': 'The email code must be 6 digits',
+  'Du måste godkänna användarvillkoren (bokningar via Dclean i 12 månader) för att skapa konto':
+    'You must accept the terms (bookings via Dclean for 12 months) to create an account',
+  'Bokningen finns inte': 'The booking does not exist',
+  'Arbetaren finns inte': 'The worker does not exist',
+  'Adressen finns inte': 'The address does not exist',
+  'Dokumentet finns inte': 'The document does not exist',
+  'Bilden finns inte': 'The photo does not exist',
+  'Databasen svarar inte': 'The database is not responding',
+  'Datum, tid och adress krävs': 'Date, time and address are required',
+  'Datumet har redan passerat': 'The date has already passed',
+  'Ditt konto är inte godkänt av admin ännu': 'Your account is not approved by admin yet',
+  'Aktivera kontot med koden via e-post eller SMS innan du kan bli tillgänglig för uppdrag.':
+    'Activate your account with the email or SMS code before you can become available for jobs.',
+  'Betyget måste vara 1–5 stjärnor': 'The rating must be 1–5 stars',
+  'Beskriv vad som inte blev bra (minst 10 tecken)': 'Describe what was not good (at least 10 characters)',
+  'Dricksen måste vara mellan 10 och 2 000 kr': 'The tip must be between SEK 10 and 2,000',
+};
+
+/* Dynamiska texter: namn, belopp, datum, antal. */
+const PATTERNS = [
+  [/^Nästan klart, (.+)!$/, 'Almost done, $1!'],
+  [/^Logga in eller skapa kundkonto för att boka (.+)$/, 'Log in or create a customer account to book $1'],
+  [/^(.+) sparad som favorit$/, '$1 saved as favourite'],
+  [/^(.+) borttagen från favoriter$/, '$1 removed from favourites'],
+  [/^(.+) km bort$/, '$1 km away'],
+  [/^(\d+) av 5 stjärnor$/, '$1 of 5 stars'],
+  [/^Nästa nivå (.+): (.+)$/, 'Next level $1: $2'],
+  [/^Vald period: (.+) till (.+)$/, 'Selected period: $1 to $2'],
+  [/^Vald period: (.+)$/, 'Selected period: $1'],
+  [/^(.+) är blockerad$/, '$1 is blocked'],
+  [/^(.+) är öppen$/, '$1 is open'],
+  [/^Kunde inte hämta städare: (.+)$/, 'Could not load cleaners: $1'],
+  [/^Materialtillägget \((.+)\/tillfälle\) går oavkortat till städaren\.$/,
+    'The supplies surcharge ($1/session) goes to the cleaner in full.'],
+  [/^Skicka ny e-postkod$/, 'Send new email code'],
+  [/^Skicka ny SMS-kod$/, 'Send new SMS code'],
+  [/^Skicka e-postkod$/, 'Send email code'],
+  [/^Skicka SMS-kod$/, 'Send SMS code'],
+  [/^Skicka ny kod om (\d+) s$/, 'Send new code in $1 s'],
+  [/^Max (\d+) försök per kod\. Dela aldrig koden med någon\.$/,
+    'Max $1 attempts per code. Never share the code with anyone.'],
+  [/^Välj kod via e-post eller SMS – koden har 6 siffror och gäller i (\d+) minuter\. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare\.$/,
+    'Choose code by email or SMS – the code has 6 digits and is valid for $1 minutes. Your mobile number must be in your profile and can be SMS-verified later.'],
+  [/^Din testkod är$/, 'Your test code is'],
+  [/^\(inget riktigt mejl skickades\)$/, '(no real email was sent)'],
+  [/^\(inget riktigt SMS skickades\)$/, '(no real SMS was sent)'],
+  [/^Testkod skapad – se koden nedan$/, 'Test code created – see the code below'],
+  [/^Kontrollerar…$/, 'Checking…'],
+  [/^Avbryt om (.+)$/, 'Cancel in $1'],
+  [/^Motparten har fått besked: ca (\d+) min sen$/, 'The other party has been told: about $1 min late'],
+  [/^Jag blir (\d+) min sen$/, 'I will be $1 min late'],
+  [/^Extra tid (\d+) min – godkänn prisökningen$/, 'Extra time $1 min – approve the price increase'],
+  [/^Extra tid (\d+) min väntar på godkännande$/, 'Extra time $1 min waiting for approval'],
+  [/^Admin kan godkänna efter 15 min utan kundens svar \(kl (.+)\)\.$/,
+    'Admin can approve after 15 min without a customer reply (at $1).'],
+  [/^· ca (\d+) m från adressen$/, '· approx. $1 m from the address'],
+  [/^\(ca (\d+) m från adressen\)$/, '(approx. $1 m from the address)'],
+  [/^Före – (.+)$/, 'Before – $1'],
+  [/^Efter – (.+)$/, 'After – $1'],
+  [/^Ladda upp före-bild$/, 'Upload before photo'],
+  [/^Ladda upp efter-bild$/, 'Upload after photo'],
+  [/^Återkommande bokning skapad med (\d+) % rabatt! Nästa tillfälle: (.+)\.$/,
+    'Recurring booking created with $1% discount! Next session: $2.'],
+  [/^Avbokat\. Avgift (.+), (.+) återbetalas\.$/, 'Cancelled. Fee $1, $2 refunded.'],
+  [/^Avboka bokningen\? Det är gratis \(mer än 24 timmar kvar eller uppdraget är inte accepterat ännu\) och hela beloppet återbetalas\.$/,
+    'Cancel the booking? It is free (more than 24 hours left or the job is not accepted yet) and the full amount is refunded.'],
+  [/^Bokat igen! (.+) kl (.+) med (.+) – (.+) hålls tills jobbet är klart\.$/,
+    'Booked again! $1 at $2 with $3 – $4 held until the job is done.'],
+  [/^Tack! (.+) i dricks går oavkortat till städaren\.$/, 'Thank you! $1 in tips goes to the cleaner in full.'],
+  [/^Komplettera profilen först \((\d+) % klart\)$/, 'Complete your profile first ($1% done)'],
+  [/^Starta återkommande – (.+)\/tillfälle$/, 'Start recurring – $1/session'],
+  [/^Boka & betala (.+) med Swish$/, 'Book & pay $1 with Swish'],
+  [/^Boka & betala (.+)$/, 'Book & pay $1'],
+  [/^Sorterat för postnummer (.+)\.$/, 'Sorted for postcode $1.'],
+  [/^Sorterat efter avstånd från din position\.$/, 'Sorted by distance from your location.'],
+  [/^Fyll i postnummer eller använd din position för att se avstånd\.$/,
+    'Enter a postcode or use your location to see distances.'],
+  [/^Lediga uppdrag \((\d+)\)$/, 'Available jobs ($1)'],
+  [/^Mina uppdrag \((\d+)\)$/, 'My jobs ($1)'],
+  [/^Ditt timpris är nu (.+)\/tim$/, 'Your hourly rate is now $1/hour'],
+  [/^Spara (.+)\/tim$/, 'Save $1/hour'],
+  [/^· (\d+) års erfarenhet$/, '· $1 years of experience'],
+  [/^Arbetare skapad: (.+)$/, 'Worker created: $1'],
+  [/^Kund skapad: (.+)$/, 'Customer created: $1'],
+  [/^Skapa arbetare$/, 'Create worker'],
+  [/^Skapa kund$/, 'Create customer'],
+  [/^Vad behöver (.+) komplettera\?$/, 'What does $1 need to complete?'],
+  [/^Motivering till avslag för (.+):$/, 'Reason for rejecting $1:'],
+  [/^(.+) borttagen och anonymiserad – bokningshistorik sparad utan personuppgifter$/,
+    '$1 deleted and anonymised – booking history saved without personal data'],
+  [/^Inga arbetare ännu$/, 'No workers yet'],
+  [/^Inga kunder ännu$/, 'No customers yet'],
+  [/^ID-kortet för (.+) är spärrat$/, 'The ID card for $1 is blocked'],
+  [/^ID-kortet för (.+) är aktivt igen$/, 'The ID card for $1 is active again'],
+  [/^Skriv en anledning till spärren$/, 'Write a reason for the block'],
+  [/^Utbetalning för bokning #(\d+) gjord via (.+) \(test\)$/, 'Payout for booking #$1 made via $2 (test)'],
+  [/^Prisavdrag beslutat: (.+) tillbaka till kunden$/, 'Price deduction decided: $1 back to the customer'],
+  [/^Vänta (\d+) sekunder/, 'Wait $1 seconds'],
+  [/^En 6-siffrig kod har skickats till (.+)\. Ange den för att aktivera kontot\.$/,
+    'A 6-digit code has been sent to $1. Enter it to activate your account.'],
+  [/^E-postleverantören avvisade utskicket: (.+)$/, 'The email provider rejected the send: $1'],
+  [/^(\d+) jobb$/, '$1 jobs'],
+  [/^(\d+) recensioner$/, '$1 reviews'],
+  [/^(\d+) % komplett$/, '$1% complete'],
+  [/^Steg (\d+) av (\d+)$/, 'Step $1 of $2'],
+  [/^bokning #(\d+)$/, 'booking #$1'],
+  [/^· bokning #(\d+)$/, '· booking #$1'],
+];
+
+export function translateText(value) {
+  if (getLang() !== 'en' || value == null) return value;
+  const raw = String(value);
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  let out = EN[trimmed];
+  if (!out) {
+    for (const [re, rep] of PATTERNS) {
+      if (re.test(trimmed)) { out = trimmed.replace(re, rep); break; }
+    }
+  }
+  if (!out) return raw;
+  const lead = raw.match(/^\s*/)[0];
+  const tail = raw.match(/\s*$/)[0];
+  return lead + out + tail;
+}
+
+/* DOM-översättare: översätter textnoder + placeholder/title/aria-label.
+   Originaltext sparas så växling tillbaka till svenska återställer exakt.
+   Inmatade värden (input value) rörs aldrig. */
+const originals = new WeakMap();
+const attrOriginals = new WeakMap();
+const ATTRS = ['placeholder', 'title', 'aria-label'];
+let observer = null;
+let applying = false;
+
+function translateNode(node, lang) {
+  if (node.nodeType === 3) {
+    const parent = node.parentElement;
+    if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA'].includes(parent.tagName)) return;
+    if (lang === 'en') {
+      const current = node.nodeValue;
+      const known = originals.get(node);
+      // Ny svensk text från React ersätter originalet; redan översatt behålls.
+      if (known === undefined || (current !== known && current !== translateText(known))) {
+        originals.set(node, current);
+      }
+      const next = translateText(originals.get(node));
+      if (next !== current) node.nodeValue = next;
+    } else if (originals.has(node)) {
+      if (node.nodeValue !== originals.get(node)) node.nodeValue = originals.get(node);
+    }
+    return;
+  }
+  if (node.nodeType !== 1) return;
+  for (const attr of ATTRS) {
+    const val = node.getAttribute?.(attr);
+    if (val == null) continue;
+    let store = attrOriginals.get(node);
+    if (!store) { store = {}; attrOriginals.set(node, store); }
+    if (lang === 'en') {
+      if (store[attr] === undefined || (val !== store[attr] && val !== translateText(store[attr]))) {
+        store[attr] = val;
+      }
+      const next = translateText(store[attr]);
+      if (next !== val) node.setAttribute(attr, next);
+    } else if (store[attr] !== undefined && val !== store[attr]) {
+      node.setAttribute(attr, store[attr]);
+    }
+  }
+  node.childNodes?.forEach(child => translateNode(child, lang));
+}
+
+export function applyLanguage(lang) {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = lang === 'en' ? 'en' : 'sv';
+  applying = true;
+  try { translateNode(document.body, lang); } finally { applying = false; }
+}
+
+export function installLanguageObserver() {
+  if (typeof document === 'undefined' || observer) return;
+  observer = new MutationObserver((mutations) => {
+    if (applying) return;
+    applying = true;
+    try {
+      const lang = getLang();
+      for (const m of mutations) {
+        if (m.type === 'characterData') translateNode(m.target, lang);
+        else if (m.type === 'attributes') translateNode(m.target, lang);
+        else m.addedNodes.forEach(n => translateNode(n, lang));
+      }
+    } finally { applying = false; }
+  });
+  observer.observe(document.body, {
+    childList: true, subtree: true, characterData: true,
+    attributes: true, attributeFilter: ATTRS,
+  });
+  applyLanguage(getLang());
+}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { api, apiUpload, getToken, initials } from './api.js';
 import Icon from './Icon.jsx';
+import { locale } from './i18n.js';
 
 /* Chatt + röstsamtal mellan kund och accepterad arbetare, kopplade till
    bokningen. Öppnas efter accept/betalning, stängs efter avslutat arbete
@@ -19,7 +20,7 @@ const fmtTime = (v) => {
   if (!v) return '';
   const d = new Date(String(v).replace(' ', 'T') + (String(v).includes('T') ? '' : 'Z'));
   return Number.isNaN(d.getTime()) ? ''
-    : d.toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    : d.toLocaleString(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 };
 const cleanSystemText = (m) => {
   const body = String(m?.body || '');

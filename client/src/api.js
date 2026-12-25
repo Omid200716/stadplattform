@@ -1,7 +1,9 @@
+import { locale, translateText } from './i18n.js';
+
 const BASE = import.meta.env.VITE_API_URL || '';
 
-export function getToken() { return localStorage.getItem('token'); }
-export function setToken(t) { t ? localStorage.setItem('token', t) : localStorage.removeItem('token'); }
+export function getToken() { const t = localStorage.getItem('token'); return t ? t.trim() : null; }
+export function setToken(t) { const v = t ? String(t).trim() : ''; v ? localStorage.setItem('token', v) : localStorage.removeItem('token'); }
 
 export async function api(path, options = {}) {
   const res = await fetch(BASE + path, {
@@ -15,7 +17,7 @@ export async function api(path, options = {}) {
       ? JSON.stringify(options.body) : options.body,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || data.message || 'Något gick fel. Försök igen.');
+  if (!res.ok) { const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.')); e.status = res.status; throw e; }
   return data;
 }
 
@@ -26,7 +28,7 @@ export async function apiUpload(path, formData) {
     body: formData,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || data.message || 'Uppladdningen misslyckades');
+  if (!res.ok) { const e = new Error(translateText(data.error || data.message || 'Uppladdningen misslyckades')); e.status = res.status; throw e; }
   return data;
 }
 
@@ -40,7 +42,7 @@ export function qs(params = {}) {
   return s ? '?' + s : '';
 }
 
-export const kr = (n) => Number(n || 0).toLocaleString('sv-SE', { maximumFractionDigits: 0 }) + ' kr';
+export const kr = (n) => Number(n || 0).toLocaleString(locale(), { maximumFractionDigits: 0 }) + ' kr';
 
 export const STATUS_LABEL = {
   pending: 'Väntar på städare', accepted: 'Accepterad', in_progress: 'Pågår',
@@ -72,7 +74,7 @@ export function fmtDate(d) {
   if (!d) return '–';
   const date = new Date(String(d).length <= 10 ? d + 'T12:00:00' : d);
   if (Number.isNaN(date.getTime())) return String(d);
-  return date.toLocaleDateString('sv-SE', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  return date.toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 /** languages/skills/badges kan komma som array eller kommaseparerad sträng. */

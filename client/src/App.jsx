@@ -7,12 +7,13 @@ import {
 } from './api.js';
 import BookingChat from './Chat.jsx';
 import Icon from './Icon.jsx';
+import { getLang, setLang, locale, translateText, applyLanguage, installLanguageObserver } from './i18n.js';
 
 /* ============================ små hjälpare ============================ */
 
 const workerRate = (w) => Number(w?.hourly_rate || w?.suggested_rate || 0) || null;
 const distText = (w) => (w?.distance_km === null || w?.distance_km === undefined || w?.distance_km === '')
-  ? null : `${Number(w.distance_km).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} km bort`;
+  ? null : `${Number(w.distance_km).toLocaleString(locale(), { maximumFractionDigits: 1 })} km bort`;
 const placeText = (w) => [w?.area, w?.city].filter(Boolean).join(', ') || w?.postal_code || '';
 /* Material: städarna är självständiga – Dclean levererar inget material.
    Profilen visar om städaren tar med egna medel/utrustning eller
@@ -167,8 +168,8 @@ const dateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2
 const parseDateKey = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
 const addDaysKey = (s, n) => { const d = parseDateKey(s); d.setDate(d.getDate() + n); return dateKey(d); };
 const monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-const monthLabel = (d) => d.toLocaleDateString('sv-SE', { month: 'long', year: 'numeric' });
-const dayLabel = (s) => parseDateKey(s).toLocaleDateString('sv-SE', { weekday: 'long', day: 'numeric', month: 'long' });
+const monthLabel = (d) => d.toLocaleDateString(locale(), { month: 'long', year: 'numeric' });
+const dayLabel = (s) => parseDateKey(s).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
 const defaultWeeklySchedule = () => Object.fromEntries([0, 1, 2, 3, 4, 5, 6]
   .map(d => [String(d), { enabled: true, start: '08:00', end: '18:00' }]));
 
@@ -709,16 +710,20 @@ export default function App() {
   const [showNotif, setShowNotif] = useState(false);
   const [profileWorkerId, setProfileWorkerId] = useState(null);
   const [bookingPreset, setBookingPreset] = useState(null); // {workerId, workerName}
+  const [lang, setLangState] = useState(getLang());
+  const changeLang = (next) => { setLang(next); setLangState(next); applyLanguage(next); };
+  useEffect(() => { installLanguageObserver(); }, []);
+  useEffect(() => { applyLanguage(lang); }, [lang, view, user?.id]);
   const toastTimer = useRef(null);
 
-  const showToast = (msg) => { msg = cleanUiText(msg);
+  const showToast = (msg) => { msg = translateText(cleanUiText(msg));
     setToast(msg);
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(''), 5000);
   };
 
   useEffect(() => {
-    if (getToken()) api('/api/me').then(d => setUser(d.user || d)).catch(() => setToken(null));
+    if (getToken()) api('/api/me').then(d => setUser(d.user || d)).catch((e) => { if (e.status === 401) setToken(null); });
   }, []);
 
   useEffect(() => {
@@ -750,9 +755,9 @@ export default function App() {
   const bottomItems = !user ? [
     { key: 'home', icon: 'home', label: 'Hem', active: view === 'home', onClick: () => goView('home') },
     { key: 'workers', icon: 'users', label: 'Städare', active: false, onClick: () => goHomeSection('stadare') },
-    { key: 'jobba', icon: 'briefcase', label: 'Jobba', active: false, onClick: () => goHomeSection('jobba') },
+    { key: 'jobba', icon: 'briefcase', label: 'Jobba', active: view === 'register-worker', onClick: () => goView('register-worker') },
     { key: 'login', icon: 'login', label: 'Logga in', active: view === 'login', onClick: () => goView('login') },
-    { key: 'register', icon: 'plus', label: 'Skapa konto', active: view === 'register', onClick: () => goView('register') },
+    { key: 'register', icon: 'plus', label: 'Boka', active: view === 'register-customer', onClick: () => goView('register-customer') },
   ] : [
     { key: 'home', icon: 'home', label: 'Hem', active: view === 'home', onClick: () => goView('home') },
     { key: 'workers', icon: 'users', label: 'Städare', active: view === 'worker-profile', onClick: () => goHomeSection('stadare') },
@@ -772,7 +777,7 @@ export default function App() {
     if (user && user.role !== 'customer') { showToast('Bara kundkonton kan boka städning.'); return; }
     setBookingPreset({ workerId: w.id, workerName: w.name });
     if (user) { setView('customer'); window.scrollTo({ top: 0 }); }
-    else { showToast(`Logga in eller skapa kundkonto för att boka ${w.name}`); setView('register'); }
+    else { showToast(`Logga in eller skapa kundkonto för att boka ${w.name}`); setView('register-customer'); }
   };
 
   const onAuthed = (u) => {
@@ -791,8 +796,8 @@ export default function App() {
             <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('stadare')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
               Våra städare
             </button>
-            <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('jobba')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
-              Jobba hos oss
+            <button className="nav-link" onClick={() => setView('register-worker')}>
+              Jobba hos Dclean
             </button>
             <button className="nav-link" onClick={() => { setView('home'); setTimeout(() => document.getElementById('om-oss')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
               Om oss
@@ -825,10 +830,15 @@ export default function App() {
             ) : (
               <>
                 <button className="nav-link" onClick={() => setView('login')}>Logga in</button>
-                <button className="btn small" onClick={() => setView('register')}>Skapa konto</button>
+                <button className="btn small" onClick={() => setView('register-customer')}>Boka städning</button>
               </>
             )}
           </nav>
+          <div className="lang-switch" role="group" aria-label="Språk / Language">
+            <button type="button" className={lang === 'sv' ? 'active' : ''} onClick={() => changeLang('sv')}>SV</button>
+            <span aria-hidden="true">|</span>
+            <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => changeLang('en')}>EN</button>
+          </div>
         </div>
       </header>
 
@@ -840,7 +850,8 @@ export default function App() {
               onBack={() => setView('home')} onBookWorker={bookWorker} showToast={showToast} />
           )}
           {view === 'login' && <Auth mode="login" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
-          {view === 'register' && <Auth mode="register" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
+          {view === 'register-customer' && <Auth mode="register" registerRole="customer" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
+          {view === 'register-worker' && <Auth mode="register" registerRole="worker" onAuthed={onAuthed} setView={setView} showToast={showToast} />}
           {view === 'customer' && user?.role === 'customer' && (
             <CustomerPanel user={user} setUser={setUser} showToast={showToast}
               preset={bookingPreset} clearPreset={() => setBookingPreset(null)} onOpenWorker={openWorker} />
@@ -991,7 +1002,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
           <button type="button" className="btn hero-ghost" onClick={() => {
             if (user?.role === 'customer') setView('customer');
             else if (user) showToast('Bara kundkonton kan boka städning.');
-            else setView('register');
+            else setView('register-customer');
           }}> Snabbokning – närmaste lediga</button>
           <button type="button" className="btn hero-ghost" onClick={locate} disabled={locating}>
             {locating ? 'Hittar position…' : pos ? 'Position aktiv' : 'Använd min position'}
@@ -1113,7 +1124,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
             <li><span className="ok"><Icon name="check" size={15} /></span> Följ saldo och utbetalningar i appen</li>
           </ul>
         </div>
-        <button className="btn coral" onClick={() => setView('register')}>Ansök som städare</button>
+        <button className="btn coral" onClick={() => setView('register-worker')}>Ansök som städare</button>
       </section>
 
       <section id="om-oss" className="about card reveal">
@@ -1503,9 +1514,9 @@ function BankIdVerify({ user, setUser, showToast }) {
 
 /* ============================ Inloggning / registrering ============================ */
 
-function Auth({ mode, onAuthed, setView, showToast }) {
+function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast }) {
   const [form, setForm] = useState({
-    name: '', email: '', password: '', role: 'customer', phone: '',
+    name: '', email: '', password: '', phone: '',
   });
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [terms, setTerms] = useState(null);
@@ -1516,7 +1527,7 @@ function Auth({ mode, onAuthed, setView, showToast }) {
   const [pendingSms, setPendingSms] = useState(null); // {user, sms, email, method}
   const [activationMethod, setActivationMethod] = useState('email');
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
-  const isWorker = form.role === 'worker';
+  const isWorker = registerRole === 'worker'; // rollen är fast per flöde, ingen växling i formuläret
 
   const submit = async (e) => {
     e.preventDefault(); setError(''); setBusy(true);
@@ -1527,12 +1538,13 @@ function Auth({ mode, onAuthed, setView, showToast }) {
       } else {
         // Steg 1: namn, mobil, e-post, lösenord, villkor. Aktiveringskoden
         // kommer direkt efter (e-post eller SMS); resten är steg 2.
-        body = { name: form.name, password: form.password, role: form.role, phone: form.phone,
+        body = { name: form.name, password: form.password, role: registerRole, phone: form.phone,
           accept_terms: acceptTerms, activation_method: activationMethod };
         if (form.email.trim()) body.email = form.email.trim();
       }
       const data = await api(mode === 'login' ? '/api/auth/login' : '/api/auth/register', { method: 'POST', body });
-      setToken(data.token);
+      if (!data.token) throw new Error('Ogiltig eller saknad inloggning. Logga in igen.');
+      setToken(data.token); // sparas i localStorage, skickas som Bearer till verifieringen
       const user = data.user;
       if (mode === 'register' && !user.account_activated) {
         setPendingSms({ user, sms: data.sms_verification, email: data.email_verification,
@@ -1577,24 +1589,18 @@ function Auth({ mode, onAuthed, setView, showToast }) {
 
   return (
     <div className={'card form-card' + (mode === 'register' ? ' wide' : '')}>
-      <h2>{mode === 'login' ? 'Välkommen tillbaka' : 'Skapa konto – steg 1 av 2'}</h2>
+      <h2>{mode === 'login' ? 'Välkommen tillbaka'
+        : isWorker ? 'Jobba hos Dclean – skapa arbetarkonto'
+        : 'Boka städning – skapa kundkonto'}</h2>
       <p className="muted" style={{ marginTop: 4 }}>
         {mode === 'login' ? 'Logga in med mobilnummer, e-post eller användarnamn.'
-          : 'Enkelt att börja: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS, och kompletterar resten av profilen efter inloggning (steg 2).'}
+          : isWorker ? 'Ansök som städare: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS. Efter inloggning kompletterar du profil, CV och uppgifter (steg 2) – admin granskar och godkänner ansökan innan du kan ta uppdrag.'
+          : 'Enkelt att börja som kund: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS, och kompletterar adress och betalning efter inloggning (steg 2).'}
       </p>
       {error && <div className="error" role="alert">{error}</div>}
       <form onSubmit={submit}>
         {mode === 'register' && (
           <>
-            <label>Jag vill…</label>
-            <div className="role-cards">
-              <button type="button" className={'mode-card' + (!isWorker ? ' active' : '')} onClick={() => setForm(f => ({ ...f, role: 'customer' }))}>
-                <h4> Boka städning</h4><p className="muted">Jag är kund</p>
-              </button>
-              <button type="button" className={'mode-card' + (isWorker ? ' active' : '')} onClick={() => setForm(f => ({ ...f, role: 'worker' }))}>
-                <h4> Städa &amp; tjäna pengar</h4><p className="muted">Jag är arbetare</p>
-              </button>
-            </div>
             <div className="form-grid">
               <div><label>Namn</label><input value={form.name} onChange={set('name')} required autoComplete="name" /></div>
               <div><label>Mobilnummer <span className="opt">(krävs i profilen)</span></label>
@@ -1631,10 +1637,11 @@ function Auth({ mode, onAuthed, setView, showToast }) {
         {mode === 'register' && (
           <div className="info-box" style={{ marginTop: 16 }}>
              <strong>Så funkar det:</strong> vi skickar en aktiveringskod direkt – välj e-post eller SMS ovan. Mobilnumret sparas i profilen och kan SMS-verifieras senare.
-            Efter inloggning kompletterar du profilen i <strong>steg 2</strong> med en checklista
+            {' Efter inloggning kompletterar du profilen i '}
+            <strong>steg 2</strong>
             {isWorker
-              ? ' (profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID). Du syns i katalogen och kan ta uppdrag först när profilen är 100 % komplett och admin godkänt ansökan.'
-              : ' (adress, betalning/Swish och Mobilt BankID). Du kan boka städning först när profilen är 100 % komplett.'}
+              ? ' med en checklista (profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID). Du syns i katalogen och kan ta uppdrag först när profilen är 100 % komplett och admin godkänt ansökan.'
+              : ' med en checklista (adress, betalning/Swish och Mobilt BankID). Du kan boka städning först när profilen är 100 % komplett.'}
           </div>
         )}
 
@@ -1656,14 +1663,20 @@ function Auth({ mode, onAuthed, setView, showToast }) {
 
         <button className="btn block" style={{ marginTop: 20 }} disabled={busy || (mode === 'register' && !acceptTerms)}>
           {busy ? 'Vänta…' : mode === 'login' ? 'Logga in'
-            : activationMethod === 'email' ? 'Skapa konto & få kod via e-post' : 'Skapa konto & få SMS-kod'}
+            : isWorker
+              ? (activationMethod === 'email' ? 'Skapa arbetarkonto & få kod via e-post' : 'Skapa arbetarkonto & få SMS-kod')
+              : (activationMethod === 'email' ? 'Skapa kundkonto & få kod via e-post' : 'Skapa kundkonto & få SMS-kod')}
         </button>
       </form>
 
       <p className="muted" style={{ marginTop: 16, textAlign: 'center' }}>
         {mode === 'login'
-          ? <>Ny här? <a href="#" onClick={(e) => { e.preventDefault(); setView('register'); }}>Skapa konto</a></>
-          : <>Har du redan konto? <a href="#" onClick={(e) => { e.preventDefault(); setView('login'); }}>Logga in</a></>}
+          ? <>Ny här? <a href="#" onClick={(e) => { e.preventDefault(); setView('register-customer'); }}>Skapa kundkonto</a>
+              {' · '}<a href="#" onClick={(e) => { e.preventDefault(); setView('register-worker'); }}>Skapa arbetarkonto</a></>
+          : <>{isWorker ? 'Vill du boka städning i stället?' : 'Vill du jobba som städare i stället?'}{' '}
+              <a href="#" onClick={(e) => { e.preventDefault(); setView(isWorker ? 'register-customer' : 'register-worker'); }}>
+                {isWorker ? 'Skapa kundkonto' : 'Skapa arbetarkonto'}</a>
+              <br />Har du redan konto? <a href="#" onClick={(e) => { e.preventDefault(); setView('login'); }}>Logga in</a></>}
       </p>
     </div>
   );
@@ -1821,7 +1834,7 @@ const fmtDuration = (sec) => {
 const fmtClock = (iso) => {
   if (!iso) return '';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
 };
 const getCoords = () => new Promise((resolve) => {
   if (!navigator.geolocation) return resolve(null);
@@ -4504,7 +4517,7 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
   const [calendarFor, setCalendarFor] = useState(null);
   const [adminCalendar, setAdminCalendar] = useState(null);
   const people = users.filter(u => u.role === role);
-  const needle = q.trim().toLocaleLowerCase('sv-SE');
+  const needle = q.trim().toLocaleLowerCase(locale());
   const digits = needle.replace(/\D/g, '');
   const filtered = people.filter(u => {
     if (status !== 'all' && u.status !== status) return false;
@@ -4514,10 +4527,10 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
     if (profile === 'incomplete' && u.profile_completion?.required_complete) return false;
     if (!needle) return true;
     const haystack = [u.name, u.email, u.phone, u.address, u.city, u.postal_code, u.area,
-      u.username, u.worker_code].filter(Boolean).join(' ').toLocaleLowerCase('sv-SE');
+      u.username, u.worker_code].filter(Boolean).join(' ').toLocaleLowerCase(locale());
     return haystack.includes(needle) || (digits.length >= 3 && String(u.phone || '').replace(/\D/g, '').includes(digits));
   }).sort((a, b) => sort === 'name'
-    ? String(a.name || '').localeCompare(String(b.name || ''), 'sv-SE') || b.id - a.id
+    ? String(a.name || '').localeCompare(String(b.name || ''), locale()) || b.id - a.id
     : b.id - a.id);
   const requestCompletion = (u) => {
     const message = window.prompt(`Vad behöver ${u.name} komplettera?`, '');
