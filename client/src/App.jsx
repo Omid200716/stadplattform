@@ -1319,7 +1319,7 @@ export default function App() {
       <header className="top">
         <div className="top-inner">
           <Logo onClick={() => user?.role === 'admin' ? (setAdminTab('planning'), setView('admin')) : setView('home')} />
-          <nav>
+          <nav className="top-nav">
             {user?.role === 'admin' ? (<>
               <button className="nav-link" onClick={() => { setAdminTab('planning'); setView('admin'); }}>Planering</button>
               <button className="nav-link" onClick={() => { setAdminTab('live-map'); setView('admin'); }}>Live-karta</button>
@@ -1344,7 +1344,7 @@ export default function App() {
                 <button className="nav-link" onClick={() => user.role === 'admin' ? setView('admin') : goPanel('home')}>
                   {user.role === 'admin' ? 'Planering' : user.role === 'worker' ? 'Arbetarpanel' : 'Mina bokningar'}
                 </button>
-                <span style={{ position: 'relative' }}>
+                <span className="top-bell-wrap" style={{ position: 'relative' }}>
                   <button className="bell" onClick={openNotif} aria-label="Notifikationer"><Icon name="bell" size={21} />
                     {unread > 0 && <span className="dot">{unread}</span>}
                   </button>
@@ -1367,7 +1367,7 @@ export default function App() {
             ) : (
               <>
                 <button className="nav-link" onClick={() => setView('login')}>Logga in</button>
-                <button className="btn small" onClick={() => setView('register-customer')}>Boka städning</button>
+                <button className="btn small top-book-btn" onClick={() => setView('register-customer')}>Boka städning</button>
               </>
             )}
           </nav>

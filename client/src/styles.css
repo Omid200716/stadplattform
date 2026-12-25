@@ -896,3 +896,27 @@ img, svg, video { max-width:100%; }
   .booking-submit{position:sticky;bottom:calc(88px + env(safe-area-inset-bottom));z-index:55;min-height:58px;font-size:16.5px;box-shadow:var(--shadow-lg)}
   .mode-cards{grid-template-columns:1fr !important}
 }
+
+/* Mobil-header: bara logotyp, (notisklocka inloggad), SV/EN, A+ och hjälp.
+   Logga in/Boka ligger i bottenmenyn, så inget klipps av språkväxlaren. */
+@media (max-width:760px){
+  .top-inner{width:100%;max-width:100%;padding:10px;gap:6px;flex-wrap:nowrap;justify-content:flex-start}
+  .top-inner .logo{flex:0 1 auto;min-width:0;font-size:19px;gap:6px}
+  .top-inner .logo-img{width:34px;height:34px;flex:none}
+  .top nav.top-nav{margin-left:auto;flex:0 0 auto;flex-wrap:nowrap;overflow:visible;gap:0}
+  .top nav.top-nav .nav-link,
+  .top nav.top-nav .top-book-btn,
+  .top nav.top-nav .avatar,
+  .top-user-name,
+  .top-logout{display:none !important}
+  .top-bell-wrap{flex:none}
+  .top-inner .lang-switch{flex:none;padding:2px 3px}
+  .top-inner .lang-switch button{padding:5px}
+  .top-inner .a11y-tools{flex:none;gap:4px}
+  .top-inner .a11y-btn{min-width:40px;min-height:40px;padding:4px}
+}
+@media (max-width:430px){
+  .top-inner{padding:10px 8px;gap:5px}
+  .top-inner .logo{font-size:18px}
+  .top-inner .logo-img{width:32px;height:32px}
+}
