@@ -749,6 +749,14 @@ const EN = {
   'Beskriv vad som inte blev bra (minst 10 tecken)': 'Describe what was not good (at least 10 characters)',
   'Dricksen måste vara mellan 10 och 2 000 kr': 'The tip must be between SEK 10 and 2,000',
   // Adminplanering, adressplats & live-plats
+  'Live-karta': 'Live map', 'Live-karta – alla aktiva arbetare': 'Live map – all active workers',
+  'Aktiva live': 'Active live', 'Lediga': 'Available', 'Gamla': 'Stale', 'Av': 'Off', 'Alla arbetare': 'All workers',
+  'Aktiva live nu': 'Active live now', 'På väg / uppdrag / paus / SOS': 'On the way / on job / paused / SOS',
+  'Gammal position': 'Stale position', 'Live-plats av': 'Live location off', 'Uppdatera nu': 'Refresh now',
+  'Hämtar live-positioner…': 'Loading live positions…', 'Inga arbetare i detta filter just nu.': 'No workers in this filter right now.',
+  'Inget aktuellt uppdrag': 'No current job', 'Delar inte live-plats – ingen exakt position visas.': 'Not sharing live location – no exact position is shown.',
+  'Positionen är gammal och kan ha ändrats.': 'The position is stale and may have changed.',
+  'OpenStreetMap – Google Maps kopplas med API-nyckel': 'OpenStreetMap – Google Maps connects with an API key',
   'Planering': 'Planning', 'Admin – planering': 'Admin – planning',
   'Planera bokningar med närmaste arbetare, granska ansökningar, följ live-uppdrag och betalningar.':
     'Plan bookings with the nearest workers, review applications, follow live jobs and payments.',

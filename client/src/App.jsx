@@ -8,6 +8,7 @@ import {
 import BookingChat from './Chat.jsx';
 import NavigationModal from './Navigation.jsx';
 import BankIdAuth from './BankIdAuth.jsx';
+import AdminLiveMap from './AdminLiveMap.jsx';
 import Icon from './Icon.jsx';
 import { getLang, setLang, locale, translateText, applyLanguage, installLanguageObserver } from './i18n.js';
 
@@ -1113,8 +1114,8 @@ export default function App() {
     { key: 'register', icon: 'plus', label: 'Boka', active: view === 'register-customer', onClick: () => goView('register-customer') },
   ] : user.role === 'admin' ? [
     { key: 'planning', icon: 'pin', label: 'Planering', active: adminTab === 'planning', onClick: () => { setAdminTab('planning'); goView('admin'); } },
+    { key: 'live-map', icon: 'pin', label: 'Live-karta', active: adminTab === 'live-map', onClick: () => { setAdminTab('live-map'); goView('admin'); } },
     { key: 'bookings', icon: 'calendar', label: 'Bokningar', active: adminTab === 'bookings', onClick: () => { setAdminTab('bookings'); goView('admin'); } },
-    { key: 'customers', icon: 'users', label: 'Kunder', active: adminTab === 'customers', onClick: () => { setAdminTab('customers'); goView('admin'); } },
     { key: 'workers', icon: 'briefcase', label: 'Arbetare', active: adminTab === 'workers', onClick: () => { setAdminTab('workers'); goView('admin'); } },
     { key: 'notiser', icon: 'bell', label: 'Notiser', active: showNotif, badge: unread, onClick: openNotif },
   ] : [
@@ -1150,6 +1151,7 @@ export default function App() {
           <nav>
             {user?.role === 'admin' ? (<>
               <button className="nav-link" onClick={() => { setAdminTab('planning'); setView('admin'); }}>Planering</button>
+              <button className="nav-link" onClick={() => { setAdminTab('live-map'); setView('admin'); }}>Live-karta</button>
               <button className="nav-link" onClick={() => { setAdminTab('bookings'); setView('admin'); }}>Bokningar</button>
               <button className="nav-link" onClick={() => { setAdminTab('customers'); setView('admin'); }}>Kunder</button>
               <button className="nav-link" onClick={() => { setAdminTab('workers'); setView('admin'); }}>Arbetare</button>
@@ -5353,6 +5355,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
 
   const tabs = [
     ['planning', 'Planering'],
+    ['live-map', 'Live-karta'],
     ['overview', 'Översikt'],
     ['applications', `Ansökningar${applications.length ? ` (${applications.length})` : ''}`],
     ['customers', `Kunder (${users.filter(u => u.role === 'customer').length})`],
@@ -5376,6 +5379,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp }) {
       </div>
 
       {tab === 'planning' && <AdminPlanning showToast={showToast} reloadAll={load} />}
+      {tab === 'live-map' && <AdminLiveMap showToast={showToast} />}
 
       {tab === 'overview' && (stats ? (
         <>
