@@ -326,6 +326,74 @@ function LevelBadge({ level, showNext = false }) {
   );
 }
 
+function VisibilityExplain({ visibility, compact = false }) {
+  if (!visibility) return null;
+  const factors = Array.isArray(visibility.factors) ? visibility.factors : [];
+  return (
+    <div className="visibility-box">
+      <div className="visibility-head">
+        <div>
+          <strong>Synlighet i Rekommenderade</strong>
+          <p className="muted small-text">{visibility.explanation}</p>
+        </div>
+        <div className="visibility-score">{visibility.score}<span>/100</span></div>
+      </div>
+      <div className="visibility-bar" aria-hidden="true">
+        <span style={{ width: `${Math.max(0, Math.min(100, visibility.score || 0))}%` }} />
+      </div>
+      {visibility.is_new && <p className="muted small-text">Ny arbetare: introduktionspoäng och daglig rotation hjälper dig få första jobben.</p>}
+      {!compact && factors.length > 0 && (
+        <div className="visibility-factors">
+          {factors.map(f => (
+            <div className="visibility-factor" key={f.key}>
+              <span><strong>{f.label}</strong><small className="muted">{f.detail}</small></span>
+              <strong>{f.points}/{f.max}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="muted small-text">Tips: bra feedback, slutförda jobb, snabb accept, pålitlighet och att vara tillgänglig höjer poängen. Avståndet räknas per kund.</p>
+    </div>
+  );
+}
+
+function PaymentBreakdownCard({ item, upcoming = false }) {
+  const b = item?.breakdown;
+  if (!b) return null;
+  const status = item.payout_status || item.status;
+  return (
+    <div className="card payment-card">
+      <div className="payment-card-head">
+        <div>
+          <strong>{item.service_name || 'Städning'}</strong>
+          <div className="muted small-text">{fmtDate(item.date)}{item.time ? ` kl ${item.time}` : ''}
+            {item.customer_name ? ` · ${item.customer_name}` : ''} · #{item.id}</div>
+        </div>
+        {status && <span className={'badge ' + status}>{paymentStatusLabel(status)}</span>}
+      </div>
+      <div className="worker-gross">
+        <span>{upcoming ? 'Du får före skatt (beräknat)' : 'Du får före skatt'}</span>
+        <strong>{kr(b.worker_total_gross)}</strong>
+      </div>
+      <div className="breakdown-rows">
+        <div className="price-row"><span>Kunden betalade</span><span>{kr(b.customer_paid)}</span></div>
+        <div className="price-row"><span>Arbetspris</span><span>{kr(b.work_price)}</span></div>
+        <div className="price-row"><span>Material</span><span>{kr(b.material_amount)}</span></div>
+        <div className="price-row"><span>Dclean serviceavgift</span><span>-{kr(b.service_fee)}</span></div>
+        {b.refund_amount > 0 && <div className="price-row"><span>Återbetalt till kunden</span><span>-{kr(b.refund_amount)}</span></div>}
+        {b.tip_amount > 0 && <div className="price-row"><span>Dricks (oavkortat till dig)</span><span>+{kr(b.tip_amount)}</span></div>}
+        <div className="price-row total"><span>Din bruttoinkomst</span><span>{kr(b.worker_total_gross)}</span></div>
+        <div className="price-row"><span>Uppskattad skatt ({b.estimated_tax_pct} %)</span><span>-{kr(b.estimated_tax)}</span></div>
+        <div className="price-row total"><span>Uppskattat kvar efter skatt</span><span>{kr(b.estimated_net)}</span></div>
+      </div>
+      <p className="muted small-text">Skatten är bara en uppskattning för din planering och dras inte av Dclean.
+        {item.auto_payout_date && status === 'awaiting_confirmation'
+          ? ` Automatisk utbetalning ${fmtDate(item.auto_payout_date)} om kunden inte reklamerar.` : ''}
+        {item.payout_date && status !== 'awaiting_confirmation' ? ` Utbetalningsdatum ${fmtDate(item.payout_date)}.` : ''}</p>
+    </div>
+  );
+}
+
 function Heart({ active, onClick }) {
   return (
     <button type="button" className={'heart' + (active ? ' on' : '')} aria-label={active ? 'Ta bort favorit' : 'Spara som favorit'}
@@ -594,6 +662,9 @@ function WorkerCard({ w, user, onOpen, onBook, onFavoriteChange, showToast, setV
         {skills.map(s => <span className="chip" key={s}>{s}</span>)}
         <span className="chip teal">{suppliesChip(w)}</span>
         {w.availability_on_date && <span className="chip teal"><Icon name="calendar" size={13} /> Ledig {w.availability_on_date.date}</span>}
+        {w.is_new_worker && <span className="chip teal">Ny – introduktion</span>}
+        {w.reliability_pct != null && <span className="chip">{w.reliability_pct} % pålitlighet</span>}
+        {w.avg_response_minutes != null && <span className="chip">Svarar ca {w.avg_response_minutes} min</span>}
       </div>
 
       <div className="worker-foot">
@@ -1655,11 +1726,11 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
   const [workers, setWorkers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [filters, setFilters] = useState({ postal: user?.postal_code || '', q: '', sort: 'level', serviceId: '', date: '', time: '10:00', hours: 2 });
+  const [filters, setFilters] = useState({ postal: user?.postal_code || '', q: '', sort: 'recommended', serviceId: '', date: '', time: '10:00', hours: 2 });
   const [showMap, setShowMap] = useState(false);
   const { pos, locating, locate } = useMyPosition(showToast);
   useEffect(() => {
-    if (pos) { setFilters(f => ({ ...f, sort: 'distance' })); setShowMap(true); }
+    if (pos) { setFilters(f => ({ ...f, sort: 'nearest' })); setShowMap(true); }
   }, [pos]); // eslint-disable-line
   // Mjuka in-animationer när sektioner scrollas fram
   useEffect(() => {
@@ -1688,7 +1759,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
   const setF = (k) => (e) => setFilters(f => ({ ...f, [k]: e.target.value }));
   const search = (e) => {
     e?.preventDefault();
-    if (filters.postal && filters.sort === 'level') setFilters(f => ({ ...f, sort: 'distance' }));
+    if (filters.postal && filters.sort === 'recommended') loadWorkers();
     else loadWorkers();
     document.getElementById('stadare')?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -1745,7 +1816,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
       <RutCalculator services={services} />
 
       <h2 className="section reveal" id="stadare">Våra städare{pos ? ' nära dig' : ''}</h2>
-      <p className="muted"> Städarna har nivåer efter slutförda jobb och betyg: <strong><Icon name="award" size={14} /> Guld</strong> (50+ jobb, betyg 4,7+) visas först, sedan <strong><Icon name="award" size={14} /> Silver</strong> (20+ jobb, betyg 4,5+) och <strong><Icon name="award" size={14} /> Brons</strong>.</p>
+      <p className="muted">Rekommenderade sorteras rättvist efter feedback, slutförda jobb, pålitlighet, svarstid, nivå, avstånd och tillgänglighet. Nya städare får introduktionspoäng och rotation så de kan få sina första jobb. Du kan också välja billigast, bäst betyg eller närmast.</p>
       <p className="muted">Alla städare är granskade och godkända av admin innan de får ta uppdrag. Klicka på ett kort för profil, jobbgalleri och recensioner – eller snabboka så skickas uppdraget automatiskt till närmaste lediga.</p>
 
       <form className="filters" onSubmit={search}>
@@ -1779,10 +1850,10 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
         <div className="f">
           <label>Sortera</label>
           <select value={filters.sort} onChange={setF('sort')}>
-            <option value="level"> Nivå – Guld först</option>
-            <option value="distance">Närmast först</option>
-            <option value="rating">Bäst betyg</option>
-            <option value="price">Lägsta pris</option>
+            <option value="recommended">Rekommenderade</option>
+            <option value="cheapest">Billigast</option>
+            <option value="best_rated">Bäst betyg</option>
+            <option value="nearest">Närmast</option>
           </select>
         </div>
         <button className="btn" type="submit">Sök städare</button>
@@ -1794,9 +1865,9 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
         </button>
         {(filters.q || filters.serviceId || filters.postal || filters.date) && (
           <button className="btn ghost" type="button" onClick={() => {
-            const cleared = { postal: '', q: '', sort: 'level', serviceId: '', date: '', time: '10:00', hours: 2 };
+            const cleared = { postal: '', q: '', sort: 'recommended', serviceId: '', date: '', time: '10:00', hours: 2 };
             setFilters(cleared);
-            if (filters.sort === 'level' && !filters.serviceId) loadWorkers(cleared); else loadWorkers(cleared);
+            loadWorkers(cleared);
           }}>
             Rensa
           </button>
@@ -3960,7 +4031,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
   const [tipFor, setTipFor] = useState(null);
   const [tipAmount, setTipAmount] = useState(100);
   const [workers, setWorkers] = useState([]);
-  const [workerSort, setWorkerSort] = useState('level');
+  const [workerSort, setWorkerSort] = useState('recommended');
   const [showMap, setShowMap] = useState(false);
   const { pos, locating, locate } = useMyPosition(showToast);
   const [selectedWorker, setSelectedWorker] = useState(null);
@@ -4599,10 +4670,10 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                 {form.mode === 'manual' && (<>
                   <div className="wizard-worker-tools">
                     <select value={workerSort} onChange={e => setWorkerSort(e.target.value)} aria-label="Sortera städare">
-                      <option value="level">Nivå – Guld först</option>
-                      <option value="distance">Närmast först</option>
-                      <option value="rating">Bäst betyg</option>
-                      <option value="price">Lägsta pris</option>
+                      <option value="recommended">Rekommenderade</option>
+                      <option value="cheapest">Billigast</option>
+                      <option value="best_rated">Bäst betyg</option>
+                      <option value="nearest">Närmast</option>
                     </select>
                     <button type="button" className="btn soft" onClick={locate} disabled={locating}>
                       {locating ? 'Hittar…' : pos ? 'Position aktiv' : 'Använd min position'}
@@ -5012,6 +5083,10 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
   const [available, setAvailableJobs] = useState([]);
   const [mine, setMine] = useState([]);
   const [income, setIncome] = useState(null);
+  const [taxPct, setTaxPct] = useState(() => {
+    const saved = Number(localStorage.getItem('dclean-estimated-tax-pct'));
+    return Number.isFinite(saved) && saved >= 0 && saved <= 60 ? saved : 30;
+  });
   const [docs, setDocs] = useState([]);
   const [isAvailable, setIsAvailable] = useState(!!user.available);
 
@@ -5020,7 +5095,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
     if (user.status === 'approved') {
       api('/api/bookings/available').then(d => setAvailableJobs(Array.isArray(d) ? d : [])).catch(() => {});
       api('/api/bookings').then(d => setMine(Array.isArray(d) ? d : [])).catch(() => {});
-      api('/api/worker/income').then(setIncome).catch(() => {});
+      api(`/api/worker/income?tax_pct=${taxPct}`).then(setIncome).catch(() => {});
     }
     loadDocs();
   };
@@ -5058,7 +5133,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       { key: 'price', icon: 'wallet', label: 'Pris & material', hint: 'Timpris och materialval', onClick: () => setTab('price') },
       { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
       ...(user.status === 'approved' ? [
-        { key: 'income', icon: 'wallet', label: 'Saldo & utbetalningar', onClick: () => setTab('income') },
+        { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', onClick: () => setTab('income') },
         { key: 'reviews', icon: 'star', label: 'Recensioner', onClick: () => setTab('reviews') },
       ] : []),
       { key: 'idcard', icon: 'id', label: 'Mitt ID-kort', hint: 'Visa för kunden vid dörren', onClick: () => setTab('idcard') },
@@ -5153,7 +5228,9 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
   const balancePending = income?.balance_pending ?? 0;
   const totalEarned = income?.total_earned ?? income?.total ?? 0;
   const upcoming = income?.upcoming_payouts || [];
-  const incomeBookings = income?.bookings || [];
+  const incomeBookings = income?.history || income?.bookings || [];
+  const monthlySummary = income?.monthly_summary || [];
+  const upcomingJobs = income?.upcoming_jobs || [];
   const reviews = income?.reviews || [];
 
 
@@ -5185,7 +5262,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           { key: 'mine', icon: 'calendar', label: 'Mina uppdrag', hint: `${mine.length} uppdrag`, onClick: () => setTab('mine') },
           { key: 'messages', icon: 'message', label: 'Meddelanden', hint: 'Skriv eller ring kunden i appen', badge: unreadChats, onClick: () => setTab('messages') },
           { key: 'calendar', icon: 'calendar', label: 'Kalender', hint: 'Arbetsdagar och blockerade dagar', onClick: () => setTab('calendar') },
-          { key: 'income', icon: 'wallet', label: 'Saldo', hint: `${kr(balanceAvailable)} tillgängligt`, onClick: () => setTab('income') },
+          { key: 'income', icon: 'wallet', label: 'Saldo & inkomster', hint: `${kr(balanceAvailable)} tillgängligt`, onClick: () => setTab('income') },
           { key: 'support', icon: 'sparkles', label: 'AI-assistent & hjälp', hint: 'Fråga direkt eller skapa supportärende', onClick: () => setTab('support') },
           { key: 'account', icon: 'user', label: 'Konto', hint: 'Profil, pris, ID och inställningar', onClick: () => setTab('account') },
         ]} />
@@ -5222,7 +5299,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
         action={<button type="button" className="btn small" onClick={() => setTab('available')}>Lediga ({available.length})</button>} />}
       {tab === 'detail' && <PageHeader title="Uppdrag" subtitle={selectedBooking ? `${fmtDate(selectedBooking.date)} kl ${selectedBooking.time}` : ''} onBack={() => setTab(selectedBooking?.worker_id === user.id ? 'mine' : 'available')} />}
       {tab === 'calendar' && <PageHeader title="Kalender" subtitle="Välj arbetsdagar och blockera dagar." onBack={() => setTab('home')} />}
-      {tab === 'income' && <PageHeader title="Saldo & utbetalningar" onBack={() => setTab('account')} />}
+      {tab === 'income' && <PageHeader title="Saldo & inkomster" subtitle="Tillgängligt, väntande och historik per uppdrag." onBack={() => setTab('account')} />}
       {tab === 'reviews' && <PageHeader title="Recensioner" onBack={() => setTab('account')} />}
 
       {tab === 'calendar' && <WorkerCalendarPanel user={{ ...user, available: isAvailable }} showToast={showToast} />}
@@ -5260,59 +5337,82 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
 
       {tab === 'income' && (
         <>
-          <div className="stats">
+          <div className="stats income-stats">
             <div className="stat highlight"><div className="num">{kr(balanceAvailable)}</div><div className="muted">Tillgängligt saldo</div></div>
-            <div className="stat"><div className="num">{kr(balancePending)}</div><div className="muted">Väntande</div></div>
-            <div className="stat"><div className="num">{kr(totalEarned)}</div><div className="muted">Totalt intjänat</div></div>
-            <div className="stat"><div className="num">{upcoming.length}</div><div className="muted">Kommande utbetalningar</div></div>
+            <div className="stat"><div className="num">{kr(balancePending)}</div><div className="muted">Väntar automatisk utbetalning</div></div>
+            <div className="stat"><div className="num">{kr(totalEarned)}</div><div className="muted">Totalt intjänat före skatt</div></div>
+            <div className="stat"><div className="num">{kr(income?.total_paid_out || 0)}</div><div className="muted">Utbetalt totalt</div></div>
+            <div className="stat"><div className="num">{kr(income?.upcoming_jobs_amount || 0)}</div><div className="muted">Kommande uppdrag</div></div>
+            <div className="stat"><div className="num">{kr(income?.estimated_net_total || 0)}</div><div className="muted">Uppskattat kvar efter skatt</div></div>
           </div>
+
+          <div className="card tax-card">
+            <label htmlFor="estimated-tax"><strong>Uppskattad skatt: {taxPct} %</strong></label>
+            <input id="estimated-tax" type="range" min="0" max="60" step="1" value={taxPct}
+              onChange={e => {
+                const v = Number(e.target.value); setTaxPct(v);
+                localStorage.setItem('dclean-estimated-tax-pct', String(v));
+                api(`/api/worker/income?tax_pct=${v}`).then(setIncome).catch(() => {});
+              }} />
+            <p className="muted small-text">Endast en uppskattning för din egen planering. Skatten dras inte av Dclean och den riktiga skatten beror på din företagsform och inkomst.</p>
+          </div>
+
+          <VisibilityExplain visibility={income?.visibility} />
+
           <div className="info-box">
-             <strong>Så funkar utbetalning:</strong> kunden godkänner och reserverar betalningen vid bokning.
+            <strong>Så funkar utbetalning:</strong> kunden godkänner och reserverar betalningen vid bokning.
             När du markerat arbetet klart släpps pengarna automatiskt efter 48 timmars reklamationsfönster – kunden behöver inte bekräfta.
             Vid reklamation fryses utbetalningen tills admin beslutat.
-            {income?.balance_awaiting_confirmation > 0 && <> <strong>{kr(income.balance_awaiting_confirmation)}</strong> väntar på automatisk utbetalning (se datum nedan).</>}
             {income?.balance_frozen_dispute > 0 && <> <strong>{kr(income.balance_frozen_dispute)}</strong> är fryst på grund av reklamation.</>}
-            {income?.tips_total > 0 && <> Dricks totalt: <strong>{kr(income.tips_total)}</strong> (går oavkortat till dig).</>}
-            {income?.cancellation_compensation_total > 0 && <> Sen avbokningsersättning totalt: <strong>{kr(income.cancellation_compensation_total)}</strong>.</>}
             {income?.bank_masked && <> Utbetalningskonto: <strong>{income.bank_masked}</strong>.</>}
             {income?.swish_masked && <> Swish: <strong>{income.swish_masked}</strong>.</>}
             {!income?.bank_masked && !income?.swish_masked
               && <> Du har varken bankkonto eller Swish sparat – lägg till under Konto → Betalning.</>}
             {' '}(Testläge – inga riktiga överföringar ännu.)
           </div>
-          <h3 style={{ fontSize: 20, marginTop: 8 }}>Kommande utbetalningar</h3>
+
+          <h3 className="page-section-title">Väntar automatisk utbetalning</h3>
           {upcoming.length === 0
-            ? <p className="muted" style={{ marginTop: 8 }}>Inga kommande utbetalningar just nu.</p>
-            : (
-              <div className="table-wrap"><table>
-                <thead><tr><th>Bokning</th><th>Belopp</th><th>Utbetalningsdatum</th><th>Status</th></tr></thead>
-                <tbody>
-                  {upcoming.map((p, i) => (
-                    <tr key={p.booking_id ?? i}>
-                      <td>#{p.booking_id}</td><td><strong>{kr(p.amount)}</strong></td>
-                      <td>{fmtDate(p.payout_date)}</td>
-                      <td><span className={'badge ' + p.status}>{paymentStatusLabel(p.status)}</span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
-            )}
-          <h3 style={{ fontSize: 20, marginTop: 28 }}>Slutförda uppdrag</h3>
-          {incomeBookings.length === 0 && <p className="muted" style={{ marginTop: 8 }}>Inga slutförda uppdrag ännu.</p>}
-          {incomeBookings.map(b => (
-            <div className="card list-card" key={b.id}>
-              <strong>{b.service_name || 'Städning'}</strong> · {fmtDate(b.date)} · Du fick <strong>{kr(b.worker_amount)}</strong>
-              {b.status === 'cancelled'
-                ? <span className="muted"> (sen avbokning – ersättning för reserverad tid, avgift {kr(b.cancellation_fee)})</span>
-                : <span className="muted"> (kund betalade {kr(b.price)}, serviceavgift {kr(b.commission_amount)})</span>}
-              {b.tip_amount > 0 && <span className="muted"> ·  dricks {kr(b.tip_amount)}</span>}
-              {(b.payment_status || b.payout_status) &&
-                <> <span className={'badge ' + (b.payment_status || b.payout_status)}>{paymentStatusLabel(b.payment_status || b.payout_status)}</span></>}
-            </div>
-          ))}
+            ? <p className="muted">Inga väntande utbetalningar just nu.</p>
+            : upcoming.map((pay, i) => (
+              <div className="card list-card payout-row" key={pay.booking_id ?? i}>
+                <span><strong>{kr(pay.amount)}</strong> före skatt<br />
+                  <small className="muted">Bokning #{pay.booking_id} · automatiskt {fmtDate(pay.auto_payout_date || pay.payout_date)}</small></span>
+                <span className={'badge ' + pay.status}>{paymentStatusLabel(pay.status)}</span>
+              </div>
+            ))}
+
+          <h3 className="page-section-title">Kommande uppdrag</h3>
+          {upcomingJobs.length === 0
+            ? <p className="muted">Inga accepterade kommande uppdrag just nu.</p>
+            : upcomingJobs.map(b => <PaymentBreakdownCard key={b.id} item={b} upcoming />)}
+
+          <h3 className="page-section-title">Månadssammanfattning</h3>
+          {monthlySummary.length === 0
+            ? <p className="muted">Ingen inkomst att sammanfatta ännu.</p>
+            : monthlySummary.map(m => (
+              <div className="card month-card" key={m.month}>
+                <div className="payment-card-head">
+                  <strong>{new Date(m.month + '-02T12:00:00').toLocaleDateString(locale(), { month: 'long', year: 'numeric' })}</strong>
+                  <span className="badge approved">{m.jobs} uppdrag</span>
+                </div>
+                <div className="breakdown-rows">
+                  <div className="price-row"><span>Kunder betalade</span><span>{kr(m.customer_paid)}</span></div>
+                  <div className="price-row"><span>Dclean serviceavgift</span><span>-{kr(m.service_fee)}</span></div>
+                  {m.refund_amount > 0 && <div className="price-row"><span>Återbetalt</span><span>-{kr(m.refund_amount)}</span></div>}
+                  <div className="price-row total"><span>Din bruttoinkomst</span><span>{kr(m.worker_total_gross)}</span></div>
+                  <div className="price-row"><span>Uppskattad skatt</span><span>-{kr(m.estimated_tax)}</span></div>
+                  <div className="price-row total"><span>Uppskattat kvar</span><span>{kr(m.estimated_net)}</span></div>
+                  <div className="price-row"><span>Utbetalt / väntar</span><span>{kr(m.paid_out)} / {kr(m.pending_amount)}</span></div>
+                </div>
+              </div>
+            ))}
+
+          <h3 className="page-section-title">Historik per uppdrag</h3>
+          {incomeBookings.length === 0 && <p className="muted">Inga slutförda uppdrag ännu.</p>}
+          {incomeBookings.map(b => <PaymentBreakdownCard key={b.id} item={b} />)}
         </>
       )}
-
 
       {tab === 'reviews' && (reviews.length === 0
         ? <Empty icon="star" title="Inga recensioner ännu" text="Efter ditt första slutförda uppdrag kan kunden betygsätta dig." />
@@ -7113,6 +7213,12 @@ function AdminUserDetail({ userId, fallbackUser = null, onBack, showToast, onCha
             </p>
           ))}
       </DetailSection>
+
+      {isWorker && data?.visibility && (
+        <DetailSection title="Synlighet & rankning" icon="star">
+          <VisibilityExplain visibility={data.visibility} />
+        </DetailSection>
+      )}
 
       <DetailSection title={isWorker ? 'Intäkter & utbetalningar' : 'Betalningar'} icon="wallet">
         <div className="stats detail-stats">
