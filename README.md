@@ -738,26 +738,40 @@ Konfiguration i `server/.env`: `SWISH_*` och `BANKID_*` (se `.env.example`).
 Sätt `SWISH_TEST_MODE=0` / `BANKID_TEST_MODE=0` först när avtal och
 nycklar/certifikat är på plats – tills dess vägrar servern låtsas vara skarp.
 
-## Position & karta (Google Maps)
+## Adminplanering, adressplats & live-plats (Google Maps)
 
-Kartvyn och avståndssorteringen fungerar **utan API-nyckel**: kundens
-position hämtas med webbläsarens geolocation (kräver kundens tillstånd och
-HTTPS i skarp drift), städaren sparar sitt arbetsområde i profilen, och
-avstånd räknas med haversine. Utan position faller systemet tillbaka på
-postnummeruppskattning.
+Admin landar direkt i **Planering** (ingen kund-/arbetarhemsida i adminvyn):
+karta + lista med bokningar, kunder och arbetare, förslag på närmaste
+lediga arbetare (kalender kontrolleras) med avstånd/restidsuppskattning och
+**Tilldela**-knapp.
 
-Vill ni senare ha riktig karta med gator, vägbeskrivning och adress-sök
-kopplas **Google Maps Platform** in:
+- **Adressplats sparas samtidigt:** när kund/arbetare/admin sparar
+  adress/postnummer/stad (profil, adressbok, adminredigering, bokning)
+  geokodas platsen och sparas med lat/lng, källa och tid. Med
+  `GOOGLE_MAPS_API_KEY` används Google Geocoding, annars svensk
+  postnummer/stad-fallback (ungefärlig, källan visas). Användaren kan
+  bekräfta platsen med webbläsarens position ("Bekräfta plats").
+- **Live-plats (frivillig):** arbetare aktiverar med knappen
+  **Aktivera live-plats**; appen påminner (banner + snooze 2 h) när
+  live-plats är av/gammal (>30 min) medan arbetaren är tillgänglig,
+  inför kommande uppdrag och vid stadsbyte. Ingen tvångsspårning:
+  stopp raderar koordinaterna. Kund delar endast under pågående bokning.
+  Exakt liveposition visas bara för admin och accepterade bokningsparter
+  (kunden ser ungefärlig plats). Admin ser vem som har live-plats
+  av/gammal. Närmaste-bokning/planering använder färsk live-plats först,
+  annars sparad adress – så stadsbyte slår igenom direkt.
+- **Karta:** med `VITE_GOOGLE_MAPS_API_KEY` (client/.env eller Render
+  build-env) visas Google Maps i planeringen; annars inbyggd nålkarta.
 
-1. Skapa projekt i Google Cloud Console och aktivera *Maps JavaScript API*,
-   *Geocoding API* och ev. *Places API* (kräver faktureringskonto).
-2. Skapa en API-nyckel och begränsa den till er domän (HTTP referrers).
-3. Sätt `GOOGLE_MAPS_API_KEY` i `server/.env` (se `.env.example`) och ladda
-   Maps JS i frontend med nyckeln; byt då den enkla nålkartan mot Google
-   Maps-markörer och använd Geocoding för att översätta adress/postnummer
-   till koordinater vid bokning.
-4. Behåll integritetsregeln: visa bara ungefärligt område för städare,
-   aldrig exakt hemadress, före bekräftad bokning.
+Google-nycklar som behövs (Google Cloud Console, faktureringskonto krävs):
+
+1. Aktivera **Geocoding API** + **Maps JavaScript API**.
+2. Servernyckel -> `GOOGLE_MAPS_API_KEY` i `server/.env` / Render env.
+   Begränsa till Geocoding API (och serverns IP om möjligt).
+3. Klientnyckel -> `VITE_GOOGLE_MAPS_API_KEY` i `client/.env` / Render
+   build-env. Begränsa till Maps JavaScript API + er domän (HTTP referrers).
+4. Behåll integritetsregeln: exakt hemadress/liveposition visas aldrig
+   publikt eller före bekräftad bokning.
 
 ## Firebase (valfritt)
 
