@@ -47,6 +47,44 @@ const serviceIconName = (s) => {
   if (n.includes('stor') || n.includes('flytt')) return 'sparkles';
   return 'home';
 };
+/* Äldre databaser/notiser kan innehålla emoji i textfält. Visa aldrig dem:
+   badges/status får klassisk SVG-ikon eller CSS-punkt + vanlig text. */
+const cleanUiText = (v) => String(v ?? '')
+  .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{23E9}-\u{23FA}\u{25B6}\u{FE0F}]/gu, '')
+  .replace(/\s+/g, ' ').trim();
+const badgeIconName = (badge, label) => {
+  if (badge && typeof badge === 'object' && badge.icon && badge.icon !== 'dot') return badge.icon;
+  const text = label.toLowerCase();
+  if (text.includes('topprankad')) return 'trophy';
+  if (text.includes('omtyckt')) return 'star';
+  if (text.includes('erfaren proffs')) return 'briefcase';
+  if (text.includes('erfarenhet')) return 'graduation';
+  if (text.includes('ny städare')) return 'sparkles';
+  if (text.includes('guld') || text.includes('silver') || text.includes('brons')) return 'award';
+  return null;
+};
+function BadgeChip({ badge }) {
+  const label = cleanUiText(badge && typeof badge === 'object' ? badge.label : badge);
+  if (!label) return null;
+  const isAvailable = (badge && typeof badge === 'object' && badge.icon === 'dot') || label.toLowerCase().includes('tillgänglig nu');
+  const icon = badgeIconName(badge, label);
+  return (
+    <span className="chip amber">
+      {isAvailable ? <span className="avail-dot on" aria-hidden="true" /> : icon ? <Icon name={icon} size={13} /> : null}
+      {label}
+    </span>
+  );
+}
+function Stars({ value = 0, size = 16 }) {
+  const filled = Math.max(0, Math.min(5, Math.round(Number(value) || 0)));
+  return (
+    <span className="stars-row" aria-label={`${filled} av 5 stjärnor`}>
+      {[1, 2, 3, 4, 5].map(n => (
+        <span key={n} className={n <= filled ? 'star-on' : 'star-off'}><Icon name="star" size={size} filled={n <= filled} /></span>
+      ))}
+    </span>
+  );
+}
 /* Insläpp: hemma (ID vid dörren), nyckel/kodlåda (hemliga instruktioner,
    bara accepterad städare) eller fjärrverifiering (position + foto). */
 const ENTRY_MODE_LABEL = {
@@ -97,7 +135,7 @@ function LevelBadge({ level, showNext = false }) {
   if (!level) return null;
   return (
     <span className={'level-badge level-' + level.key} title={
-      level.next_level ? `Nästa nivå ${level.next_level.label}: ${level.next_level.text}` : 'Högsta nivån'}>
+      level.next_level ? `Nästa nivå ${cleanUiText(level.next_level.label || level.next_level.name)}: ${level.next_level.text}` : 'Högsta nivån'}>
       <Icon name="award" size={14} /> {level.name}
       {showNext && level.next_level && <span className="level-next"> · nästa {level.next_level.name}: {level.next_level.text}</span>}
     </span>
@@ -366,9 +404,9 @@ function WorkerCard({ w, user, onOpen, onBook, onFavoriteChange, showToast, setV
       {w.bio && <p className="muted" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{w.bio}</p>}
 
       <div className="chips">
-        {w.completed_jobs > 0 && <span className="chip teal">✓ {w.completed_jobs} slutförda jobb</span>}
+        {w.completed_jobs > 0 && <span className="chip teal"><Icon name="check" size={13} /> {w.completed_jobs} slutförda jobb</span>}
         {w.experience_years > 0 && <span className="chip">{w.experience_years} års erfarenhet</span>}
-        {badges.map(b => <span className="chip amber" key={b}> {b}</span>)}
+        {badges.map((b, i) => <BadgeChip badge={b} key={(b && b.key) || cleanUiText(b?.label || b) || i} />)}
         {skills.map(s => <span className="chip" key={s}>{s}</span>)}
         <span className="chip teal">{suppliesChip(w)}</span>
         {w.availability_on_date && <span className="chip teal"><Icon name="calendar" size={13} /> Ledig {w.availability_on_date.date}</span>}
@@ -385,7 +423,7 @@ function WorkerCard({ w, user, onOpen, onBook, onFavoriteChange, showToast, setV
           </div>
         </div>
         {selectable
-          ? <span className={'badge ' + (selected ? 'approved' : 'pending')}>{selected ? '✓ Vald' : 'Välj'}</span>
+          ? <span className={'badge ' + (selected ? 'approved' : 'pending')}>{selected ? <><Icon name="check" size={13} /> Vald</> : 'Välj'}</span>
           : onBook && (
             <button type="button" className="btn small" onClick={(e) => { e.stopPropagation(); onBook(w); }}>
               Boka
@@ -553,7 +591,7 @@ function ProfileCompletion({ user, setUser, onGoProfile }) {
       <ul className="checklist">
         {(pc.items || []).map(item => (
           <li key={item.key}>
-            <span className={item.done ? 'ok' : 'miss'}>{item.done ? '✓' : '✗'}</span>
+            <span className={item.done ? 'ok' : 'miss'}><Icon name={item.done ? 'check' : 'x'} size={15} /></span>
             <span style={item.done ? {} : { fontWeight: 600 }}>
               {item.label}{item.done ? '' : ' – saknas'}
               {!item.done && item.hint && <span className="muted" style={{ fontWeight: 400 }}> · {item.hint}</span>}
@@ -563,7 +601,7 @@ function ProfileCompletion({ user, setUser, onGoProfile }) {
       </ul>
       {onGoProfile && (
         <button type="button" className="btn" style={{ marginTop: 10 }} onClick={onGoProfile}>
-          Komplettera nu →
+          Komplettera nu <Icon name="arrowRight" size={14} />
         </button>
       )}
     </div>
@@ -654,7 +692,7 @@ class ViewErrorBoundary extends Component {
         </p>
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', marginTop: 18 }}>
           <button type="button" className="btn" onClick={this.props.onHome}> Till startsidan</button>
-          <button type="button" className="btn ghost" onClick={() => window.location.reload()}>↻ Ladda om sidan</button>
+          <button type="button" className="btn ghost" onClick={() => window.location.reload()}><Icon name="refresh" size={15} /> Ladda om sidan</button>
         </div>
       </div>
     );
@@ -673,7 +711,7 @@ export default function App() {
   const [bookingPreset, setBookingPreset] = useState(null); // {workerId, workerName}
   const toastTimer = useRef(null);
 
-  const showToast = (msg) => {
+  const showToast = (msg) => { msg = cleanUiText(msg);
     setToast(msg);
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(''), 5000);
@@ -773,8 +811,8 @@ export default function App() {
                       {notifications.length === 0 && <div className="notif muted">Inga notifikationer ännu.</div>}
                       {notifications.map(n => (
                         <div key={n.id} className={'notif' + (n.is_read ? '' : ' unread')}>
-                          <strong>{n.title}</strong>
-                          <div className="muted">{n.body}</div>
+                          <strong>{cleanUiText(n.title)}</strong>
+                          <div className="muted">{cleanUiText(n.body)}</div>
                         </div>
                       ))}
                     </div>
@@ -874,9 +912,9 @@ function RutCalculator({ services }) {
       </div>
       <div className="rut-result">
         <div className="price-row"><span>Pris före RUT</span><span>{kr(gross)}</span></div>
-        <div className="price-row rut-save"><span>RUT-avdrag (50 %)</span><span>−{kr(rut)}</span></div>
+        <div className="price-row rut-save"><span>RUT-avdrag (50 %)</span><span>-{kr(rut)}</span></div>
         <div className="price-row total"><span>Du betalar</span><span>{kr(net)}</span></div>
-        <p className="muted small-text">≈ {kr(Math.round(net / hours))}/tim efter RUT ·
+        <p className="muted small-text">Cirka {kr(Math.round(net / hours))}/tim efter RUT ·
           {' '}{kr(net * perMonth)}/månad vid {perMonth} tillfälle{perMonth > 1 ? 'n' : ''}</p>
         <p className="rut-note"> Återkommande bokning ger dessutom 3–10 % rabatt.</p>
       </div>
@@ -960,7 +998,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
           </button>
         </div>
         <div className="hero-points">
-          <span>✓ Granskade &amp; godkända städare</span><span>✓ Hem, kontor &amp; lokal</span><span>✓ Betyg från riktiga kunder</span><span>✓ Betalning släpps efter slutfört jobb</span>
+          <span><Icon name="check" size={14} /> Granskade &amp; godkända städare</span><span><Icon name="check" size={14} /> Hem, kontor &amp; lokal</span><span><Icon name="check" size={14} /> Betyg från riktiga kunder</span><span><Icon name="check" size={14} /> Betalning släpps efter slutfört jobb</span>
         </div>
       </section>
 
@@ -983,7 +1021,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
       <RutCalculator services={services} />
 
       <h2 className="section reveal" id="stadare">Våra städare{pos ? ' nära dig' : ''}</h2>
-      <p className="muted"> Städarna har nivåer efter slutförda jobb och betyg: <strong> Guld</strong> (50+ jobb, 4,7★+) visas först, sedan <strong> Silver</strong> (20+ jobb, 4,5★+) och <strong> Brons</strong>.</p>
+      <p className="muted"> Städarna har nivåer efter slutförda jobb och betyg: <strong><Icon name="award" size={14} /> Guld</strong> (50+ jobb, betyg 4,7+) visas först, sedan <strong><Icon name="award" size={14} /> Silver</strong> (20+ jobb, betyg 4,5+) och <strong><Icon name="award" size={14} /> Brons</strong>.</p>
       <p className="muted">Alla städare är granskade och godkända av admin innan de får ta uppdrag. Klicka på ett kort för profil, jobbgalleri och recensioner – eller snabboka så skickas uppdraget automatiskt till närmaste lediga.</p>
 
       <form className="filters" onSubmit={search}>
@@ -1070,9 +1108,9 @@ function Home({ user, setView, onOpenWorker, onBookWorker, showToast }) {
           <h2>Jobba hos Dclean – tjäna pengar på dina villkor</h2>
           <p>Så enkelt är det att börja: skapa konto, fyll i din profil och ladda upp CV. När admin har granskat och godkänt dig blir kontot aktivt och du kan ta emot uppdrag nära dig. Du bestämmer själv dina tider, sätter ditt timpris med hjälp av vårt prisförslag och får betalt efter varje slutfört jobb – direkt till ditt bankkonto.</p>
           <ul className="checklist light">
-            <li><span className="ok">✓</span> Bestäm själv när och var du jobbar</li>
-            <li><span className="ok">✓</span> Sätt ditt eget pris – vi föreslår ett rimligt spann</li>
-            <li><span className="ok">✓</span> Följ saldo och utbetalningar i appen</li>
+            <li><span className="ok"><Icon name="check" size={15} /></span> Bestäm själv när och var du jobbar</li>
+            <li><span className="ok"><Icon name="check" size={15} /></span> Sätt ditt eget pris – vi föreslår ett rimligt spann</li>
+            <li><span className="ok"><Icon name="check" size={15} /></span> Följ saldo och utbetalningar i appen</li>
           </ul>
         </div>
         <button className="btn coral" onClick={() => setView('register')}>Ansök som städare</button>
@@ -1098,7 +1136,7 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
     api(`/api/workers/${workerId}`).then(d => setW(d.worker || d)).catch(err => setError(err.message));
   }, [workerId]);
 
-  if (error) return <><button className="btn ghost small" onClick={onBack}>← Tillbaka</button><div className="error">{error}</div></>;
+  if (error) return <><button className="btn ghost small" onClick={onBack}><Icon name="arrowLeft" size={15} /> Tillbaka</button><div className="error">{error}</div></>;
   if (!w) return <p className="muted">Hämtar profil…</p>;
 
   const rate = workerRate(w);
@@ -1113,7 +1151,7 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
 
   return (
     <>
-      <button className="btn ghost small" onClick={onBack}>← Alla städare</button>
+      <button className="btn ghost small" onClick={onBack}><Icon name="arrowLeft" size={15} /> Alla städare</button>
       <div className="two-col">
         <div>
           <div className="card profile-card">
@@ -1137,7 +1175,7 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
               </div>
             </div>
             <div className="profile-stats">
-              <div><strong>{w.rating_count ? Number(w.rating_avg || 0).toFixed(1).replace('.', ',') + ' ★' : 'Ny'}</strong><span>Betyg</span></div>
+              <div><strong>{w.rating_count ? <><Icon name="star" size={16} filled /> {Number(w.rating_avg || 0).toFixed(1).replace('.', ',')}</> : 'Ny'}</strong><span>Betyg</span></div>
               <div><strong>{w.completed_jobs || 0}</strong><span>Slutförda jobb</span></div>
               <div><strong>{w.experience_years > 0 ? w.experience_years + ' år' : '–'}</strong><span>Erfarenhet</span></div>
               <div><strong>{w.rating_count || 0}</strong><span>Recensioner</span></div>
@@ -1147,13 +1185,13 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
                 <strong>{w.level.name}-städare</strong>
                 <span className="muted"> · {w.level.completed_jobs} slutförda jobb · {w.level.rating_count} recensioner
                   {w.level.next_level
-                    ? <> · Nästa nivå {w.level.next_level.label}: {w.level.next_level.text}</>
+                    ? <> · Nästa nivå {cleanUiText(w.level.next_level.label || w.level.next_level.name)}: {w.level.next_level.text}</>
                     : ' · Högsta nivån – visas först i katalogen'}</span>
               </div>
             )}
             {w.bio && <p style={{ marginTop: 18 }}>{w.bio}</p>}
             <div className="chips" style={{ marginTop: 16 }}>
-              {toList(w.badges).map(b => <span className="chip amber" key={b}> {b}</span>)}
+              {toList(w.badges).map((b, i) => <BadgeChip badge={b} key={(b && b.key) || cleanUiText(b?.label || b) || i} />)}
               {w.bankid_verified && <span className="chip teal"> BankID-verifierad</span>}
               {w.phone_verified && <span className="chip teal"> SMS-verifierad</span>}
             </div>
@@ -1206,14 +1244,14 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
           )}
 
           <div className="card" style={{ marginTop: 20 }}>
-            <h3> Feedback från kunder {w.rating_count ? `· ★ ${Number(w.rating_avg || 0).toFixed(1).replace('.', ',')} (${w.rating_count})` : ''}</h3>
+            <h3> Feedback från kunder {w.rating_count ? `· betyg ${Number(w.rating_avg || 0).toFixed(1).replace('.', ',')} av 5 (${w.rating_count})` : ''}</h3>
             {w.rating_count > 0 && (
               <div style={{ margin: '14px 0 6px', maxWidth: 420 }}>
                 {[5, 4, 3, 2, 1].map(n => {
                   const count = Number(breakdown[n] || breakdown[String(n)] || 0);
                   return (
                     <div className="breakdown-row" key={n}>
-                      <span style={{ width: 34 }}>{n} ★</span>
+                      <span style={{ width: 42 }}><Icon name="star" size={13} filled /> {n}</span>
                       <div className="bar"><div className="fill" style={{ width: `${(count / maxBar) * 100}%` }} /></div>
                       <span className="muted" style={{ width: 28 }}>{count}</span>
                     </div>
@@ -1231,7 +1269,7 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
                       <strong>{r.customer_name || 'Kund'}</strong>
                       <div className="muted small-text">{fmtDate(r.created_at)}</div>
                     </div>
-                    <span style={{ marginLeft: 'auto' }}>{'★'.repeat(r.stars)}<span style={{ color: '#ddd' }}>{'★'.repeat(Math.max(0, 5 - r.stars))}</span></span>
+                    <span style={{ marginLeft: 'auto' }}><Stars value={r.stars} /></span>
                   </div>
                   {r.text && <p style={{ marginTop: 10 }}>{r.text}</p>}
                 </div>
@@ -1252,7 +1290,7 @@ function WorkerProfile({ workerId, user, setView, onBack, onBookWorker, showToas
               <Icon name="heart" size={16} filled={!!w.is_favorite} /> {w.is_favorite ? 'Sparad som favorit' : 'Spara som favorit'}
             </button>
           )}
-          <p className="muted small-text" style={{ marginTop: 14 }}>✓ Granskad och godkänd av admin</p>
+          <p className="muted small-text" style={{ marginTop: 14 }}><Icon name="check" size={14} /> Granskad och godkänd av admin</p>
           <p className="muted small-text">{suppliesChip(w)}</p>
           {w.calendar && (
             <div style={{ marginTop: 18 }}>
@@ -1674,7 +1712,7 @@ function WorkerIdCard({ user, showToast }) {
         <div>
           <h3 style={{ fontSize: 24 }}>{card.name}</h3>
           <div className="worker-code">{card.worker_code}</div>
-          <p className="muted">{card.area || ''}{card.rating_count ? ` · ★ ${Number(card.rating_avg).toFixed(1)} (${card.rating_count})` : ''}</p>
+          <p className="muted">{card.area || ''}{card.rating_count ? ` · betyg ${Number(card.rating_avg).toFixed(1).replace('.', ',')} av 5 (${card.rating_count})` : ''}</p>
           <p className="muted small-text">
             {card.bankid_verified ? 'BankID-verifierad · ' : ''}{card.account_activated ? (card.email_verified ? 'E-post aktiverad' : 'SMS-verifierad') : 'Ej aktiverad'}
           </p>
@@ -1688,7 +1726,7 @@ function WorkerIdCard({ user, showToast }) {
             <span>Engångskod till kunden:</span>
             <strong>{card.one_time_code}</strong>
             <span className="muted">ny kod om {seconds ?? '–'} s</span>
-            <button type="button" className="btn ghost small" onClick={load}>↻ Ny kod</button>
+            <button type="button" className="btn ghost small" onClick={load}><Icon name="refresh" size={15} /> Ny kod</button>
           </div>
         )}
       <p className="muted small-text" style={{ marginTop: 10 }}>
@@ -2291,7 +2329,7 @@ function LiveTracker({ b: initial, user, reload, showToast }) {
           {phase === 'in_progress' && (<>
             <button className="btn ghost small" disabled={busy} onClick={() => setShowPause(v => !v)}> Pausa – hinder på plats</button>
             <button className="btn small" disabled={busy}
-              onClick={() => act('complete', {}, 'Klart! Kunden har 48h att bekräfta eller reklamera.')}>✓ Avsluta uppdraget</button>
+              onClick={() => act('complete', {}, 'Klart! Kunden har 48h att bekräfta eller reklamera.')}><Icon name="check" size={15} /> Avsluta uppdraget</button>
           </>)}
           {phase === 'paused' &&
             <button className="btn small" disabled={busy} onClick={() => act('resume', {}, ' Uppdraget återupptaget')}> Återuppta städningen</button>}
@@ -2578,12 +2616,12 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
     <div className="card list-card">
       <div className="booking">
         <div style={{ minWidth: 240, flex: 1 }}>
-          <h3>{b.service_icon || ''} {b.service_name || 'Städning'}{' '}
+          <h3><Icon name={serviceIconName({ icon: b.service_icon, name: b.service_name })} size={18} /> {b.service_name || 'Städning'}{' '}
             <span className={'badge ' + b.status}>{STATUS_LABEL[b.status] || b.status}</span>{' '}
             {b.live && ['on_the_way','arrived','paused'].includes(b.live.phase) &&
               <><span className={'badge live-' + b.live.phase}>{b.live.phase === 'paused' ? ' Pausad' : b.live.phase === 'on_the_way' ? 'På väg' : 'På plats'}</span>{' '}</>}
             {b.mode && <span className="badge">{b.mode === 'manual' ? 'Vald städare' : 'Snabbval'}</span>}{' '}
-            {b.is_recurring && <span className="badge recurring"> Återkommande{b.discount_pct ? ` −${b.discount_pct} %` : ''}</span>}
+            {b.is_recurring && <span className="badge recurring"> Återkommande{b.discount_pct ? ` -${b.discount_pct} %` : ''}</span>}
           </h3>
           <p className="muted" style={{ marginTop: 5 }}>
              {fmtDate(b.date)} kl {b.time} · {b.hours} tim
@@ -2660,7 +2698,7 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
           {b.dispute_status === 'open' && <p><span className="badge disputed"> Reklamation öppen – utbetalningen är fryst</span></p>}
           <p style={{ marginTop: 8 }}>
             <strong>{kr(b.price)}</strong>
-            {b.discount_amount > 0 && <span className="muted"> (ordinarie arbete {kr(b.base_price)}, återkommande-rabatt −{kr(b.discount_amount)})</span>}
+            {b.discount_amount > 0 && <span className="muted"> (ordinarie arbete {kr(b.base_price)}, återkommande-rabatt -{kr(b.discount_amount)})</span>}
             {sup.fee > 0 && <span className="muted"> · inkl. materialtillägg {kr(sup.fee)}</span>}
             <span className="muted"> · varav serviceavgift {kr(b.commission_amount)} · städaren får {kr(b.worker_amount)}</span>
             {b.tip_amount > 0 && <span className="muted"> ·  dricks {kr(b.tip_amount)}</span>}
@@ -3338,7 +3376,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                 )}
                 {discountAmount > 0 && (
                   <div className="price-row rut-save">
-                    <span> Återkommande-rabatt ({recurringDiscountPct} %)</span><span>−{kr(discountAmount)}</span>
+                    <span> Återkommande-rabatt ({recurringDiscountPct} %)</span><span>-{kr(discountAmount)}</span>
                   </div>
                 )}
                 <div className="price-row muted">
@@ -3423,7 +3461,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
               </div>
               {showMap && (
                 <WorkerMap workers={workers} center={pos} selectedId={selectedWorker?.id}
-                  onSelect={(w) => { setSelectedWorker(w); showToast(`✓ ${w.name} vald`); }} />
+                  onSelect={(w) => { setSelectedWorker(w); showToast(`${w.name} vald`); }} />
               )}
               {workers.length === 0
                 ? <div style={{ marginTop: 16 }}><Empty title="Inga städare hittades" text="Prova ”Snabbast möjligt” så hittar vi en ledig städare åt dig." /></div>
@@ -3433,7 +3471,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                       ? [selectedWorker, ...workers] : workers).map(w => (
                       <WorkerCard key={w.id} w={w} user={user} selectable
                         selected={selectedWorker?.id === w.id}
-                        onSelect={(sel) => { setSelectedWorker(sel); showToast(`✓ ${sel.name} vald – ${kr(workerRate(sel) || hourly)}/tim`); }}
+                        onSelect={(sel) => { setSelectedWorker(sel); showToast(`${sel.name} vald – ${kr(workerRate(sel) || hourly)}/tim`); }}
                         onFavoriteChange={favChanged} showToast={showToast} setView={() => {}} />
                     ))}
                   </div>
@@ -3454,7 +3492,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
               {['pending', 'accepted'].includes(b.status) &&
                 <button className="btn ghost small" onClick={() => cancelBooking(b)}>Avboka</button>}
               {['completed', 'reviewed'].includes(b.status) && (<>
-                <button className="btn soft small" onClick={() => rebook(b.id)}>↻ Boka igen</button>
+                <button className="btn soft small" onClick={() => rebook(b.id)}><Icon name="refresh" size={15} /> Boka igen</button>
                 {!b.tip_amount && (
                   <button className="btn ghost small" onClick={() => { setTipFor(tipFor === b.id ? null : b.id); setTipAmount(100); }}> Ge dricks</button>
                 )}
@@ -3495,7 +3533,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                 <h3>Hur var städningen{b.worker_name ? ` med ${b.worker_name}` : ''}?</h3>
                 <div className="stars">
                   {[1, 2, 3, 4, 5].map(n => (
-                    <button key={n} type="button" className={n <= stars ? 'on' : ''} onClick={() => setStars(n)}>★</button>
+                    <button key={n} type="button" className={n <= stars ? 'on' : ''} onClick={() => setStars(n)} aria-label={`${n} av 5 stjärnor`}><Icon name="star" size={30} filled={n <= stars} /></button>
                   ))}
                 </div>
                 <label>Recension</label>
@@ -3528,11 +3566,11 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           <div className="card list-card" key={r.id}>
             <div className="booking">
               <div style={{ minWidth: 240, flex: 1 }}>
-                <h3> {r.service_icon} {r.service_name} med {r.worker_name}{' '}
+                <h3><Icon name={serviceIconName({ icon: r.service_icon, name: r.service_name })} size={18} /> {r.service_name} med {r.worker_name}{' '}
                   <span className={'badge ' + (r.status === 'active' ? 'approved' : r.status === 'paused' ? 'pending' : 'cancelled')}>
                     {r.status === 'active' ? 'Aktiv' : r.status === 'paused' ? 'Pausad' : 'Avslutad'}
                   </span>{' '}
-                  <span className="badge recurring">{r.interval_label} · −{r.discount_pct} %</span>{' '}
+                  <span className="badge recurring">{r.interval_label} · -{r.discount_pct} %</span>{' '}
                   <span className="badge">{bookingSupplies(r).label}{bookingSupplies(r).fee > 0 ? ` (+${kr(bookingSupplies(r).fee)}/tillfälle)` : ''}</span>
                 </h3>
                 <p className="muted" style={{ marginTop: 5 }}>
@@ -3581,7 +3619,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                 {w.last_booking && (
                   <button className="btn soft block" style={{ marginTop: 10 }}
                     onClick={() => rebook(w.last_booking.id)}>
-                    ↻ Boka igen med ett tryck ({fmtDate(w.last_booking.date)} kl {w.last_booking.time}, {w.last_booking.hours} tim)
+                    <Icon name="refresh" size={15} /> Boka igen med ett tryck ({fmtDate(w.last_booking.date)} kl {w.last_booking.time}, {w.last_booking.hours} tim)
                   </button>
                 )}
               </div>
@@ -3819,12 +3857,12 @@ function WorkerPanel({ user, setUser, showToast }) {
             <strong>Din nivå: {income.level.name}</strong>
             <p className="muted">
               {income.level.completed_jobs} slutförda jobb · {income.level.rating_count} recensioner
-              {income.level.rating_avg ? ` · ★ ${Number(income.level.rating_avg).toFixed(1).replace('.', ',')}` : ''}
+              {income.level.rating_avg ? ` · betyg ${Number(income.level.rating_avg).toFixed(1).replace('.', ',')} av 5` : ''}
               {income.level.next_level
-                ? <> · Nästa nivå {income.level.next_level.label}: {income.level.next_level.text}</>
+                ? <> · Nästa nivå {cleanUiText(income.level.next_level.label || income.level.next_level.name)}: {income.level.next_level.text}</>
                 : ' · Högsta nivån – du visas först i katalogen!'}
             </p>
-            <p className="muted small-text"> Brons ·  Silver: 20+ jobb, 4,5★+, 10+ recensioner ·  Guld: 50+ jobb, 4,7★+, 25+ recensioner (visas först)</p>
+            <p className="muted small-text"><Icon name="award" size={13} /> Brons · <Icon name="award" size={13} /> Silver: 20+ jobb, betyg 4,5+, 10+ recensioner · <Icon name="award" size={13} /> Guld: 50+ jobb, betyg 4,7+, 25+ recensioner (visas först)</p>
           </div>
         </div>
       )}
@@ -3929,7 +3967,7 @@ function WorkerPanel({ user, setUser, showToast }) {
               <Avatar name={r.customer_name || 'Kund'} size="sm" />
               <div><strong>{r.customer_name || 'Kund'}</strong>
                 <div className="muted small-text">{fmtDate(r.created_at)}</div></div>
-              <span style={{ marginLeft: 'auto' }}>{'★'.repeat(r.stars)}<span style={{ color: '#ddd' }}>{'★'.repeat(Math.max(0, 5 - r.stars))}</span></span>
+              <span style={{ marginLeft: 'auto' }}><Stars value={r.stars} /></span>
             </div>
             {r.text && <p style={{ marginTop: 10 }}>{r.text}</p>}
           </div>
@@ -3997,7 +4035,7 @@ function PriceSettings({ user, setUser, showToast }) {
                   {suggestion.factors.map((f, i) => (
                     <li key={i}>
                       <span className={String(f.effect).trim().startsWith('-') ? 'miss' : 'ok'}>
-                        {String(f.effect).trim().startsWith('-') ? '▼' : '▲'}
+                        <Icon name={String(f.effect).trim().startsWith('-') ? 'arrowDown' : 'arrowUp'} size={13} />
                       </span>
                       <span>{f.label} <span className="muted">({f.effect})</span></span>
                     </li>
@@ -4147,7 +4185,7 @@ function ApplicationCard({ app, onDecide, onRequestCompletion }) {
           <label>Checklista</label>
           <ul className="checklist">
             {a.checklist.map((c, i) => (
-              <li key={i}><span className={c.ok ? 'ok' : 'miss'}>{c.ok ? '✓' : '✗'}</span><span>{c.label}</span></li>
+              <li key={i}><span className={c.ok ? 'ok' : 'miss'}><Icon name={c.ok ? 'check' : 'x'} size={15} /></span><span>{c.label}</span></li>
             ))}
           </ul>
         </>
@@ -4185,7 +4223,7 @@ function ApplicationCard({ app, onDecide, onRequestCompletion }) {
         {Object.entries(itemLabels).map(([k, label]) => (
           <button key={k} type="button" onClick={() => toggleItem(k)}
             className={'chip chip-btn' + (items.includes(k) ? ' selected' : '')}>
-            {items.includes(k) ? '✓ ' : ''}{label.split(' – ')[0]}
+            {items.includes(k) ? <><Icon name="check" size={13} /> </> : ''}{label.split(' – ')[0]}
           </button>
         ))}
       </div>
@@ -4237,7 +4275,7 @@ function ComplaintCard({ c, onDecide }) {
       </h3>
       <p className="muted" style={{ marginTop: 5 }}>
         {c.service_name} · {fmtDate(c.date)} kl {c.time} · {c.address}, {c.postal_code} {c.city}
-        <br />Kund: {c.customer_name} ({c.customer_phone || c.customer_email}) → Städare: {c.worker_name || '–'} ({c.worker_phone || c.worker_email || ''})
+        <br />Kund: {c.customer_name} ({c.customer_phone || c.customer_email}) · Städare: {c.worker_name || '–'} ({c.worker_phone || c.worker_email || ''})
         <br />Pris {kr(c.price)} · städaren skulle få {kr(c.worker_amount)} · serviceavgift {kr(c.commission_amount)}
         {c.refund_amount > 0 && <> · återbetalt {kr(c.refund_amount)}</>}
       </p>
@@ -4576,7 +4614,7 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
                 <p className="muted">{[u.address, u.postal_code, u.city, u.area].filter(Boolean).join(', ') || 'Adress saknas'}</p>
                 {isWorker && <p className="muted">
                   {u.worker_code && <span className="worker-code small">{u.worker_code} · </span>}
-                  {u.rating_count ? `★ ${Number(u.rating_avg).toFixed(1)} (${u.rating_count})` : 'Ny arbetare'}
+                  {u.rating_count ? <><Icon name="star" size={13} filled /> {Number(u.rating_avg).toFixed(1).replace('.', ',')} ({u.rating_count})</> : 'Ny arbetare'}
                   {u.hourly_rate ? ` · ${kr(u.hourly_rate)}/tim` : ''}
                   {` · ${u.available ? 'Tillgänglig' : 'Ej tillgänglig'}`}
                   {u.calendar_summary && <> · Kalender: {u.calendar_summary.available_days_next_30} lediga dagar / 30
@@ -4783,8 +4821,8 @@ function AdminPanel({ showToast }) {
       {tab === 'overview' && (stats ? (
         <>
           <div className="stats">
-            <button type="button" className="stat stat-link" onClick={() => setTab('customers')}><div className="num">{stats.customers ?? users.filter(u => u.role === 'customer').length}</div><div className="muted">Kunder – visa lista →</div></button>
-            <button type="button" className="stat stat-link" onClick={() => setTab('workers')}><div className="num">{users.filter(u => u.role === 'worker').length}</div><div className="muted">Arbetare ({stats.workers ?? 0} godkända) – visa lista →</div></button>
+            <button type="button" className="stat stat-link" onClick={() => setTab('customers')}><div className="num">{stats.customers ?? users.filter(u => u.role === 'customer').length}</div><div className="muted">Kunder – visa lista <Icon name="arrowRight" size={14} /></div></button>
+            <button type="button" className="stat stat-link" onClick={() => setTab('workers')}><div className="num">{users.filter(u => u.role === 'worker').length}</div><div className="muted">Arbetare ({stats.workers ?? 0} godkända) – visa lista <Icon name="arrowRight" size={14} /></div></button>
             <div className="stat"><div className="num">{stats.pendingWorkers ?? 0}</div><div className="muted">Arbetaransökningar att granska</div></div>
             <div className="stat"><div className="num">{stats.pendingCustomers ?? 0}</div><div className="muted">Kundansökningar att granska</div></div>
             <div className="stat"><div className="num">{stats.awaitingCompletion ?? 0}</div><div className="muted">Väntar på komplettering från personen</div></div>
@@ -4804,7 +4842,7 @@ function AdminPanel({ showToast }) {
             <div className="stat"><div className="num">{stats.blockedIdCards ?? 0}</div><div className="muted">Spärrade arbetar-ID</div></div>
             <div className="stat"><div className="num">{stats.identityChecks ?? 0}</div><div className="muted">ID-verifieringar vid dörren</div></div>
             <div className="stat"><div className="num">{stats.identityRejections ?? 0}</div><div className="muted">Nekade ID-verifieringar (fel person/kod)</div></div>
-            <div className="stat"><div className="num">★ {Number(stats.avgRating || 0).toFixed(1).replace('.', ',')}</div><div className="muted">Snittbetyg</div></div>
+            <div className="stat"><div className="num"><Icon name="star" size={22} filled /> {Number(stats.avgRating || 0).toFixed(1).replace('.', ',')}</div><div className="muted">Snittbetyg</div></div>
             <div className="stat"><div className="num">{stats.activeRecurring ?? 0}</div><div className="muted">Aktiva återkommande bokningar ({stats.pausedRecurring ?? 0} pausade)</div></div>
             <div className="stat"><div className="num">{kr(stats.tipsTotal)}</div><div className="muted">Dricks till städare totalt</div></div>
             <div className="stat"><div className="num">{kr(stats.cancellationFees)}</div><div className="muted">Sena avbokningsavgifter ({stats.lateCancellations ?? 0} st)</div></div>
@@ -4813,7 +4851,7 @@ function AdminPanel({ showToast }) {
           {applications.length > 0 && (
             <div className="warn-box">
                <strong>{applications.length} ansökan{applications.length === 1 ? '' : 'ar'} väntar på beslut.</strong>{' '}
-              <a href="#" onClick={(e) => { e.preventDefault(); setTab('applications'); }}>Granska med AI-analys →</a>
+              <a href="#" onClick={(e) => { e.preventDefault(); setTab('applications'); }}>Granska med AI-analys <Icon name="arrowRight" size={14} /></a>
             </div>
           )}
         </>
@@ -4893,9 +4931,9 @@ function AdminPanel({ showToast }) {
       {tab === 'payments' && (
         <>
           <p className="muted">
-            Flöde: <span className="badge held">Hållen</span> under uppdraget →{' '}
-            <span className="badge awaiting_confirmation">Väntar på kundbekräftelse (48h)</span> →{' '}
-            <span className="badge released">Släppt</span> vid nöjd kund eller efter 48h utan reklamation →{' '}
+            Flöde: <span className="badge held">Hållen</span> under uppdraget <Icon name="arrowRight" size={13} />{' '}
+            <span className="badge awaiting_confirmation">Väntar på kundbekräftelse (48h)</span> <Icon name="arrowRight" size={13} />{' '}
+            <span className="badge released">Släppt</span> vid nöjd kund eller efter 48h utan reklamation <Icon name="arrowRight" size={13} />{' '}
             <span className="badge paid">Utbetald</span> när du betalat arbetaren.
             Utbetalningar körs i <strong>testläge</strong> (banköverföring simuleras) tills riktigt bank-/betaltjänstavtal kopplats.
           </p>
@@ -4903,7 +4941,7 @@ function AdminPanel({ showToast }) {
             ? <div style={{ marginTop: 16 }}><Empty icon="wallet" title="Inga betalningar ännu" /></div>
             : (
               <div className="table-wrap"><table>
-                <thead><tr><th>Bokning</th><th>Kund → Städare</th><th>Datum</th><th>Belopp</th><th>Serviceavgift</th><th>Till arbetaren</th><th>Bankkonto</th><th>Metod</th><th>Status</th><th>Åtgärd</th></tr></thead>
+                <thead><tr><th>Bokning</th><th>Kund / Städare</th><th>Datum</th><th>Belopp</th><th>Serviceavgift</th><th>Till arbetaren</th><th>Bankkonto</th><th>Metod</th><th>Status</th><th>Åtgärd</th></tr></thead>
                 <tbody>
                   {payments.map(p => {
                     const st = p.payout_status || p.status;
@@ -4911,7 +4949,7 @@ function AdminPanel({ showToast }) {
                     return (
                       <tr key={p.id}>
                         <td>#{p.booking_id ?? p.id}</td>
-                        <td>{p.customer_name || '–'}{p.worker_name ? ` → ${p.worker_name}` : ''}</td>
+                        <td>{p.customer_name || '–'}{p.worker_name ? ` · ${p.worker_name}` : ''}</td>
                         <td>{fmtDate(p.date || p.created_at)}</td>
                         <td><strong>{kr(p.amount ?? p.price)}</strong></td>
                         <td>{kr(p.commission_amount)}</td>
@@ -4930,7 +4968,7 @@ function AdminPanel({ showToast }) {
                             {p.worker_has_bank && <button className="btn ghost small" onClick={() => markPaid(p, 'test_bank_transfer')}> Betala via bank</button>}
                             {!p.worker_has_swish && !p.worker_has_bank && <span className="muted">Arbetaren saknar utbetalningsuppgifter</span>}
                           </span>
-                        ) : <span className="muted">{st === 'paid' ? '✓ Klar'
+                        ) : <span className="muted">{st === 'paid' ? 'Klar'
                           : st === 'disputed' ? 'Fryst – reklamation'
                           : st === 'awaiting_confirmation' ? ' Väntar på kund (48h)'
                           : 'Väntar på slutförande'}</span>}</td>
@@ -4949,8 +4987,8 @@ function AdminPanel({ showToast }) {
           <div className="card list-card" key={r.id}>
             <div className="booking">
               <div>
-                <p>{'★'.repeat(r.stars)}<span style={{ color: '#ddd' }}>{'★'.repeat(Math.max(0, 5 - r.stars))}</span>{' '}
-                  <span className="muted">{r.customer_name} → {r.worker_name} · {fmtDate(r.created_at)}</span></p>
+                <p><Stars value={r.stars} />{' '}
+                  <span className="muted">{r.customer_name} · {r.worker_name} · {fmtDate(r.created_at)}</span></p>
                 <p style={{ marginTop: 5 }}>{r.text}</p>
               </div>
               <button className="btn danger small" onClick={async () => {

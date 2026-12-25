@@ -21,6 +21,13 @@ const fmtTime = (v) => {
   return Number.isNaN(d.getTime()) ? ''
     : d.toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 };
+const cleanSystemText = (m) => {
+  const body = String(m?.body || '');
+  const isSystem = !m?.sender_id || /^(dclean|system)$/i.test(String(m?.sender_name || ''));
+  return isSystem
+    ? body.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{23E9}-\u{23FA}\u{25B6}\u{FE0F}]/gu, '').replace(/\s+/g, ' ').trim()
+    : body;
+};
 const fmtCallDuration = (sec) => {
   const s = Math.max(0, Math.round(sec || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -400,7 +407,7 @@ export default function BookingChat({ b, user, showToast }) {
             <div key={m.id} className={'chat-bubble' + (m.sender_id === user.id ? ' mine' : '')}>
               <strong>{m.sender_id === user.id ? 'Du' : m.sender_name}</strong>
               <span className="muted small-text"> · {fmtTime(m.created_at)}</span>
-              {m.body && <p>{m.body}</p>}
+              {m.body && <p>{cleanSystemText(m)}</p>}
               {m.has_image && <ChatImage url={m.image_url} />}
             </div>
           ))}

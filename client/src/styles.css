@@ -623,3 +623,11 @@ main div[style] { min-width:0 !important; }
   .weekly-row .checkline { grid-column: 1 / -1; }
   .booking-calendar-box, .admin-calendar-box { padding: 12px; }
 }
+
+/* Classic badge/status icons (no emoji): SVG + CSS availability dot. */
+.chip { display:inline-flex; align-items:center; gap:5px; }
+.chip .avail-dot { margin-right:1px; flex:none; }
+.stars-row { display:inline-flex; align-items:center; gap:1px; vertical-align:-3px; }
+.stars-row .star-on { color:var(--amber); display:inline-flex; }
+.stars-row .star-off { color:#d1d5db; display:inline-flex; }
+.stars button { display:inline-flex; align-items:center; justify-content:center; }

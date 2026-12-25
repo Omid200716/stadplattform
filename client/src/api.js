@@ -77,7 +77,7 @@ export function fmtDate(d) {
 
 /** languages/skills/badges kan komma som array eller kommaseparerad sträng. */
 export function toList(v) {
-  if (Array.isArray(v)) return v.map(String).map(s => s.trim()).filter(Boolean);
+  if (Array.isArray(v)) return v.map(s => (s && typeof s === 'object' ? s : String(s).trim())).filter(Boolean);
   if (typeof v === 'string') {
     try { const p = JSON.parse(v); if (Array.isArray(p)) return toList(p); } catch { /* vanlig sträng */ }
     return v.split(',').map(s => s.trim()).filter(Boolean);
