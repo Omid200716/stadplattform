@@ -1098,3 +1098,13 @@ uppdrag; klick fokuserar arbetaren. Exakt position visas endast för admin och
 endast för arbetare som aktivt godkänt live-delning (`GET /api/admin/workers/live`).
 Google Maps JS används om `VITE_GOOGLE_MAPS_API_KEY` finns, annars
 OpenStreetMap/inbyggd karta tydligt markerad i gränssnittet.
+
+## Mobil app – separata sidor
+
+Kund och arbetare har app-liknande navigation med bottenmeny och en sak per sida:
+
+- Kund: Hem, Städare, Bokningar, Meddelanden, Konto. Konto delas upp i Profil, Adress, Sparade adresser, Betalning, Säkerhet/BankID och Inställningar.
+- Arbetare: Hem, Uppdrag, Meddelanden, Kalender, Konto. Konto delas upp i Profil, Pris & material, Kalender, Saldo, Recensioner, ID-kort, Dokument & galleri, Adress/live-plats, Betalning, Säkerhet/BankID och Inställningar.
+- Bokningslistor visar kort sammanfattning. Detaljsidan har stora knappar: **Skriv meddelande**, **Ring i appen** och för accepterad arbetare/admin **Öppna i Google Maps** (direkt vägbeskrivning) med Dcleans inbyggda karta som alternativ.
+- Chatt är en egen helskärmssida med prominent ringknapp, snabbmeddelanden, bildskick och fast skrivfält. Privata nummer visas aldrig.
+- Mobil först för 360–430 px: en kolumn, stora tryckytor, safe areas, fast åtgärdsrad på bokningsdetaljen och ingen horisontell sidscroll. Desktop behåller bredare layout.
