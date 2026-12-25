@@ -106,19 +106,26 @@ Registreringen sker i **två steg** för både kund och arbetare:
 - **Favoriter & boka igen:** hjärtat sparar favoriter; på favoriten och
   på slutförda bokningar finns **”↻ Boka igen”** som med ett tryck bokar
   samma städare, tjänst, adress och tid nästa samma veckodag.
-- **Dricks:** efter slutfört arbete kan kunden ge dricks (50/100/200 kr
-  eller eget belopp 10–2 000 kr) som går **oavkortat till städaren**.
+- **Feedback & dricks (valfritt):** efter städningen kan kunden lämna
+  enkel feedback 1–5 när det passar. Först därefter visas diskret
+  valfri dricks (50/100/200 kr eller eget belopp 10–2 000 kr) som går
+  **oavkortat till städaren**. Inget av detta blockerar utbetalningen.
 - **Avbokningsregler:** **gratis fram till 24 timmar före start** (och
   alltid om uppdraget ännu inte accepterats). Sen avbokning av ett
   accepterat uppdrag kostar **50 % av priset**; städaren får avgiften
   minus serviceavgift som ersättning och resten återbetalas. Appen visar
   exakt avgift/återbetalning innan kunden bekräftar avbokningen.
-- **Betalningsskydd:** pengarna hålls av Dclean under jobbet. Efter
-  slutfört arbete har kunden **48 timmar** att bekräfta att hen är nöjd
-  (pengarna släpps direkt) eller **reklamera** med beskrivning och bild
-  (utbetalningen fryses tills admin beslutat). Säger kunden inget på 48
-  timmar släpps betalningen automatiskt till städaren. Priset visas
-  uppdelat: timpris × timmar, varav serviceavgift.
+- **Automatisk betalning:** kunden godkänner och reserverar betalningen
+  vid bokning; pengarna hålls av Dclean under jobbet. Efter städningen
+  får kunden en lugn notis: *”Städningen är klar. Du behöver inte göra
+  något. Reklamera inom 48h om något är fel”*. Betalningen släpps
+  **automatiskt efter 48 timmar** utan kundbekräftelse (scheduler varje
+  minut, lazy vid bokningshämtning och admin
+  `POST /api/admin/payments/process-due`). Reklamation inom 48h fryser
+  utbetalningen tills admin beslutat. Valfritt **Allt bra** kan släppa
+  i förtid. Arbetarens sammanfattning/saldo visar automatiskt
+  utbetalningsdatum. Priset visas uppdelat: timpris × timmar, varav
+  serviceavgift.
 
 ## Arbetarpanel
 
@@ -149,7 +156,7 @@ Registreringen sker i **två steg** för både kund och arbetare:
   exakt vad som krävs för nästa (jobb/recensioner/betyg kvar).
 - **Saldo & utbetalningar:** tillgängligt saldo (inklusive släppt dricks
   och sen avbokningsersättning), belopp som väntar på
-  kundbekräftelse (48h), fryst belopp vid reklamation, totalt intjänat och
+  automatisk utbetalning efter 48h, fryst belopp vid reklamation, totalt intjänat och
   kommande utbetalningar till bankkontot (clearing/kontonr eller IBAN,
   alltid maskerat i gränssnittet). Serviceavgift standard 15 %.
 
@@ -598,8 +605,9 @@ kan fortfarande användas för SMS om man väljer det.
   → pris före RUT, RUT-belopp (50 %) och pris efter RUT. Priser i appen
   visas före RUT; kalkylatorn är en uppskattning – RUT kräver att
   kunden har rätt till avdraget och att företaget hanterar ansökan.
-- **Dricks:** `POST /api/bookings/:id/tip` efter slutfört arbete
-  (10–2 000 kr, en gång per bokning). Dricksen lagras i `tips` + som
+- **Dricks:** `POST /api/bookings/:id/tip` valfritt efter feedback
+  (10–2 000 kr, en gång per bokning; servern kräver `reviewed`).
+  Dricksen lagras i `tips` + som
   egen betalningsrad utan serviceavgift, syns i arbetarens saldo och
   betalas ut tillsammans med den ordinarie utbetalningen.
 - **Avbokningsregler:** gratis fram till **24 timmar** före start och
