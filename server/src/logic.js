@@ -255,6 +255,28 @@ function rutCalculation(hours, hourlyRate) {
 }
 
 
+// ---------- Ålder / 18-årsgräns ----------
+function ageFromDob(dob, now = new Date()) {
+  const m = String(dob || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const birth = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (Number.isNaN(birth.getTime()) || birth.toISOString().slice(0, 10) !== dob) return null;
+  let age = now.getUTCFullYear() - birth.getUTCFullYear();
+  const beforeBirthday = now.getUTCMonth() < birth.getUTCMonth()
+    || (now.getUTCMonth() === birth.getUTCMonth() && now.getUTCDate() < birth.getUTCDate());
+  if (beforeBirthday) age--;
+  return age;
+}
+const isAdultDob = (dob, now) => { const a = ageFromDob(dob, now); return a !== null && a >= 18; };
+// Vuxen = BankID-åldersverifierad 18+, eller befintligt undantaget konto.
+// Känd födelsedag under 18 blockerar alltid.
+function userIsAdult(user) {
+  if (!user || !['customer', 'worker'].includes(user.role)) return true;
+  const age = ageFromDob(user.date_of_birth);
+  if (age !== null) return age >= 18;
+  return Boolean(user.age_verified || user.onboarding_exempt);
+}
+
 // ---------- Tvåstegsregistrering: steg 2-checklista ----------
 // Steg 1 vid registrering är enkelt: namn, mobil, e-post, aktiveringskod (e-post/SMS), lösenord och
 // villkor. Efter inloggning kompletteras profilen (steg 2) med checklista
@@ -279,7 +301,7 @@ function profileCompletion(user) {
   const items = [];
   const add = (key, label, done, hint) => items.push({ key, label, done: !!done, required: true, hint });
   add('activation', 'Konto aktiverat med e-post- eller SMS-kod',
-    user.phone_verified || user.email_verified,
+    user.phone_verified || user.email_verified || user.bankid_verified,
     'Bekräfta den 6-siffriga koden som skickades till din e-post eller mobil. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare.');
   if (user.role === 'worker') {
     add('photo', 'Profilbild', user.photo, 'Ladda upp en tydlig profilbild – kunderna ser vem som kommer.');
@@ -304,8 +326,8 @@ function profileCompletion(user) {
     add('payment', 'Betalning/Swish sparad', hasSwish,
       'Spara ditt Swish-nummer för betalning i appen. Visas alltid maskerat.');
   }
-  add('bankid', 'Identitet verifierad med Mobilt BankID', user.bankid_verified,
-    'Verifiera dig med Mobilt BankID (testläge i demo).');
+  add('bankid', 'Identitet och ålder (18+) verifierade med Mobilt BankID', user.bankid_verified && userIsAdult(user) && (user.age_verified || user.onboarding_exempt),
+    'Verifiera dig med Mobilt BankID. Du måste vara minst 18 år för att boka eller arbeta via Dclean.');
   const doneCount = items.filter(i => i.done).length;
   const percent = Math.round(doneCount / items.length * 100);
   const complete = doneCount === items.length;
@@ -358,6 +380,8 @@ function analyzeApplication(user) {
     add('Betalning/Swish sparad', user.swish_number);
   }
   add('Mobilt BankID verifierat', user.bankid_verified);
+  add('Ålder 18+ verifierad', userIsAdult(user) && (user.age_verified || user.onboarding_exempt));
+  add('Adress bekräftad på karta', user.address_confirmed_at || (user.address && user.lat != null));
 
   const done = checklist.filter(c => c.ok).length;
   const completeness = Math.round(done / checklist.length * 100);
@@ -382,6 +406,26 @@ function analyzeApplication(user) {
   if (isWorker && user.hourly_rate && (user.hourly_rate < 180 || user.hourly_rate > 800)) {
     risk += 15; reasons.push(`Ovanligt timpris (${user.hourly_rate} kr) – kontrollera rimlighet.`);
   }
+  // Identitet/ålder/dubbletter/varningar/historik (automatisk riskgranskning)
+  const age = ageFromDob(user.date_of_birth);
+  if (age !== null && age < 18) { risk += 100; reasons.push(`UNDER 18 ÅR (${age} år) – kontot får inte boka eller arbeta.`); }
+  else if (!user.age_verified && !user.onboarding_exempt) { risk += 15; reasons.push('Ålder ännu inte BankID-verifierad (18-årsgräns).'); }
+  if (user.identity_hash) {
+    const dupId = db.prepare("SELECT COUNT(*) c FROM users WHERE identity_hash=? AND id<>?").get(user.identity_hash, user.id).c;
+    if (dupId > 0) { risk += 50; reasons.push('Samma BankID-identitet finns på ett annat konto – ett konto per person.'); }
+  } else if (!user.onboarding_exempt) { risk += 5; reasons.push('Ingen BankID-identitet kopplad ännu.'); }
+  const warnings = db.prepare('SELECT COUNT(*) c FROM contact_warnings WHERE user_id=?').get(user.id).c;
+  if (warnings > 0) { risk += Math.min(30, warnings * 10); reasons.push(`${warnings} stoppade försök att dela kontaktuppgifter utanför plattformen.`); }
+  const history = {
+    bookings_as_customer: db.prepare('SELECT COUNT(*) c FROM bookings WHERE customer_id=?').get(user.id).c,
+    bookings_as_worker: db.prepare('SELECT COUNT(*) c FROM bookings WHERE worker_id=?').get(user.id).c,
+    complaints: db.prepare('SELECT COUNT(*) c FROM complaints WHERE customer_id=? OR worker_id=?').get(user.id, user.id).c,
+    open_complaints: db.prepare("SELECT COUNT(*) c FROM complaints WHERE status='open' AND (customer_id=? OR worker_id=?)").get(user.id, user.id).c,
+    contact_warnings: warnings,
+    sos_alerts: (() => { try { return db.prepare('SELECT COUNT(*) c FROM sos_alerts WHERE worker_id=?').get(user.id).c; } catch { return 0; } })(),
+  };
+  if (history.open_complaints > 0) { risk += 20; reasons.push(`${history.open_complaints} öppen reklamation/trygghetsgarantiärende.`); }
+  if (history.sos_alerts > 0) reasons.push(`${history.sos_alerts} tidigare SOS-larm – kontrollera att ärendena är lösta.`);
   if (completeness === 100 && docs.length > 0) reasons.push('Komplett ansökan med dokument – redo för snabb granskning.');
   risk = Math.min(100, risk);
 
@@ -393,7 +437,7 @@ function analyzeApplication(user) {
   else if (recommendation === 'reject') reasons.unshift('Rekommendation: avslå eller begär komplettering – hög risk/ofullständig ansökan.');
   else reasons.unshift('Rekommendation: granska manuellt – vissa uppgifter saknas eller behöver kontrolleras.');
 
-  return { completeness, risk_score: risk, recommendation, reasons, checklist, documents: docs,
+  return { completeness, risk_score: risk, recommendation, reasons, checklist, documents: docs, age, adult: userIsAdult(user), history, risk_flags: reasons,
     profile_completion: profileCompletion(user) };
 }
 
@@ -512,7 +556,7 @@ const DELAY_OPTIONS = [10, 20, 30];     // snabbknappar "Jag blir X min sen"
 const EXTRA_TIME_OPTIONS = [30, 60, 90, 120];
 const EARLY_FINISH_MIN_BILLED_MINUTES = 60; // minst 1 timme debiteras vid klart tidigare
 
-const TERMS_VERSION = '2026-12-24.10';
+const TERMS_VERSION = '2026-12-25.1';
 const TERMS_TEXT = [
   'Registrering sker i två steg. Steg 1: namn, mobilnummer, e-post, aktiveringskod via e-post eller SMS, lösenord och godkända villkor. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare om kontot aktiverades via e-post. Steg 2 efter inloggning: komplettera profilen enligt checklistan i appen (arbetare: profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID; kund: adress, betalning/Swish och Mobilt BankID). Arbetaren syns inte i katalogen och kan inte ta uppdrag, och kunden kan inte boka, förrän de obligatoriska punkterna är klara. Dclean skickar påminnelser tills profilen är komplett.',
   'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader från första bokningen mellan kund och arbetare.',
@@ -533,6 +577,9 @@ const TERMS_TEXT = [
   'Kommer städaren inte in (kunden är inte hemma, fel kod/nyckel eller instruktioner saknas) trycker städaren på ”Kommer inte in” i appen. Då startar en timer på 20 minuter och kunden och admin notifieras direkt; parterna ska försöka lösa det via chatt/samtal i appen. Har städaren fortfarande inte kommit in efter 20 minuter (och tidigast 20 minuter efter bokad starttid) kan uppdraget avbrytas. Kunden betalar då en avgift på 50 % av arbetspriset för städarens reserverade tid och resa; städaren får avgiften minus Dcleans serviceavgift och resten, inklusive eventuellt materialtillägg, återbetalas till kunden. Beror hindret på städaren eller Dclean tas ingen avgift ut – kontakta admin.',
   'Försening: den som blir sen ska meddela det direkt i appen med snabbknapparna ”10/20/30 min sen” eller i chatten, och trycka ”Jag är framme” vid ankomst. All kommunikation sker i appen – privata nummer byts aldrig. Blir kunden försenad till insläppet gäller reglerna för ”kommer inte in” ovan.',
   'Klart tidigare och extra tid: blir städningen klar före bokad tid kan städaren trycka ”Klart tidigare”. Kunden bekräftar i appen och priset justeras då till faktisk arbetstid (avrundat uppåt till närmaste 15 minuter, minst 1 timme; paustid räknas inte), med samma timpris, rabatt och serviceavgift som bokningen. Skillnaden återbetalas till kunden och materialtillägget ändras inte. Behövs mer tid kan städaren eller kunden begära extra tid (30–120 minuter) i appen; den andra parten godkänner prisökningen innan extra tid läggs till och beloppet hålls av Dclean på samma sätt som resten av betalningen. Utan godkännande i appen debiteras ingen extra tid.',
+  'Åldersgräns och identitet: du måste vara minst 18 år för att boka städning eller arbeta via Dclean. Identitet och ålder verifieras med Mobilt BankID (i testläge simulerat). Ett konto per person – samma BankID-identitet får inte användas för flera kund- eller arbetarkonton. Personnummer lagras inte av Dclean; endast en skyddad identitetshash och födelsedatum för ålderskontroll sparas. Adressen bekräftas av användaren på karta (BankID ger namn och ålder, inte adress).',
+  'Trygghetsgaranti: är kunden inte nöjd ska reklamation göras i appen inom 48 timmar efter slutfört arbete, med beskrivning och gärna bild. Utbetalningen fryses då och Dclean admin granskar före/efter-bilder (om tillstånd givits) och beslutar om omstädning, prisavdrag eller full utbetalning. Vid akut fara ska alltid 112 ringas först; arbetarens SOS-knapp i appen larmar Dclean admin men ersätter inte nödnummer.',
+  'Påminnelser: Dclean skickar påminnelser i appen före bokad städning till kund och arbetare med tid, adress (till accepterad arbetare) och materialchecklista.',
   'RUT-avdrag: priser i appen visas före eventuellt RUT-avdrag. RUT kan ge 50 % av arbetskostnaden för hushållsnära tjänster om kunden har rätt till avdraget; kalkylatorn på startsidan är en uppskattning och ingen garanti.',
 ].join('\n');
 
@@ -579,4 +626,4 @@ module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, ap
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
   suggestPrice, effectiveRate, badgesFor, analyzeApplication,
-  TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING };
+  TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, ageFromDob, isAdultDob, userIsAdult };

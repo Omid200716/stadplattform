@@ -691,4 +691,52 @@ addColumn('bookings', 'location_updated_at', "TEXT DEFAULT ''");
 addColumn('recurring_bookings', 'location_source', "TEXT DEFAULT ''");
 addColumn('recurring_bookings', 'location_updated_at', "TEXT DEFAULT ''");
 
+
+// ---------- BankID-identitet, 18-årsgräns, SOS, påminnelser ----------
+// Personnummer lagras ALDRIG. Endast HMAC-hash av leverantörens
+// identitetsnyckel (testläge: simulerad testidentitet) + födelsedatum
+// för ålderskontroll. Ett konto per identitet via unikt index.
+addColumn('users', 'identity_hash', "TEXT DEFAULT ''");
+addColumn('users', 'identity_provider', "TEXT DEFAULT ''");
+addColumn('users', 'date_of_birth', "TEXT DEFAULT ''");
+addColumn('users', 'age_verified', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'age_verified_at', "TEXT DEFAULT ''");
+addColumn('users', 'address_confirmed_at', "TEXT DEFAULT ''");
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_identity_hash ON users(identity_hash) WHERE identity_hash <> ''");
+db.exec(`CREATE TABLE IF NOT EXISTS bankid_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reference TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL DEFAULT 'customer',
+  purpose TEXT NOT NULL DEFAULT 'login',
+  status TEXT NOT NULL DEFAULT 'pending',
+  identity_hash TEXT DEFAULT '',
+  identity_name TEXT DEFAULT '',
+  date_of_birth TEXT DEFAULT '',
+  user_id INTEGER REFERENCES users(id),
+  expires_at TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  completed_at TEXT DEFAULT ''
+)`);
+db.exec(`CREATE TABLE IF NOT EXISTS sos_alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id),
+  worker_id INTEGER NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved')),
+  note TEXT DEFAULT '',
+  lat REAL, lng REAL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT DEFAULT '',
+  resolved_by INTEGER REFERENCES users(id)
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_sos_status ON sos_alerts(status, id DESC)');
+db.exec(`CREATE TABLE IF NOT EXISTS booking_reminders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id),
+  recipient_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL,
+  sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(booking_id, recipient_id, kind)
+)`);
+addColumn('complaints', 'guarantee_outcome', "TEXT DEFAULT ''");
+
 module.exports = { db, getSetting, setSetting, assignWorkerCode, usingPostgres };
