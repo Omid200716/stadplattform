@@ -71,7 +71,68 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req('/api/admin/payments/process-due',{m:'POST',t:admin,b:{simulate_now:sim49}});ok('auto release after 48h no confirm',r.s===200&&r.j.released>=1,JSON.stringify(r.j));
  live1=(await req(`/api/bookings/${b1.id}/live`,{t:work.token})).j.booking;
  ok('payment released automatically',live1.payment_status==='released',JSON.stringify({s:live1.payment_status,auto:live1.payment_auto}));
- r=await req(`/api/admin/payouts/${b1.id}/pay`,{m:'POST',t:admin,b:{}});ok('payout after auto release',r.s===200&&r.j.amount>0,JSON.stringify(r.j).slice(0,160));
+ // Monthly salary 27th: cutoff 20th, weekend/bank-holiday adjustment
+ let cal=await req('/api/payroll/calendar?date=2026-12-20',{t:admin});
+ ok('payroll cutoff 20th same month',cal.j.period==='2026-12'&&cal.j.cutoff_date==='2026-12-20',JSON.stringify(cal.j));
+ ok('payroll 27th weekend+holiday -> previous weekday',cal.j.pay_date==='2026-12-23'&&cal.j.pay_date_adjusted===true,JSON.stringify(cal.j));
+ cal=await req('/api/payroll/calendar?date=2026-12-21',{t:admin});
+ ok('payroll after cutoff next month',cal.j.period==='2027-01'&&cal.j.pay_date==='2027-01-27',JSON.stringify(cal.j));
+ cal=await req('/api/payroll/calendar?period=2026-09',{t:admin});
+ ok('payroll Sunday 27th -> Friday 25th',cal.j.pay_date==='2026-09-25',JSON.stringify(cal.j));
+ const releaseDate=sim49.slice(0,10);
+ const payPeriod=Number(releaseDate.slice(8,10))<=20?releaseDate.slice(0,7)
+   :new Date(Date.UTC(+releaseDate.slice(0,4),+releaseDate.slice(5,7),1)).toISOString().slice(0,7);
+ cal=await req('/api/payroll/calendar?period='+payPeriod,{t:admin});
+ const payDate=cal.j.pay_date;
+ r=await req(`/api/admin/payouts/${b1.id}/pay`,{m:'POST',t:admin,b:{}});
+ ok('no single payout before payday 27th',payDate>new Date().toISOString().slice(0,10)
+   ?r.s===409&&r.j.code==='PAYROLL_NOT_DUE'&&r.j.pay_date===payDate:r.s===200,JSON.stringify(r.j).slice(0,200));
+ r=await req('/api/worker/payroll?tax_pct=30',{t:work.token});
+ ok('worker payroll summary next payday',r.s===200&&r.j.next_payday&&r.j.cutoff_day===20&&
+   r.j.current_totals&&r.j.next_totals&&Array.isArray(r.j.payslips),JSON.stringify(r.j).slice(0,300));
+ r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=30`,{t:work.token});
+ const slip1=r.j.payslip, se1=slip1?.entries?.find(e=>e.booking_id===b1.id);
+ ok('payslip entry + sums',r.s===200&&!!se1&&slip1.totals.sums_match&&
+   slip1.totals.worker_total_gross>=se1.breakdown.worker_total_gross&&
+   se1.breakdown.tip_amount===50&&se1.pay_date===payDate,JSON.stringify(slip1?.totals));
+ ok('payslip tax estimate not deducted',slip1.tax_is_estimate===true&&slip1.tax_deducted===false&&
+   slip1.totals.estimated_net===slip1.totals.worker_total_gross-slip1.totals.estimated_tax);
+ r=await req(`/api/admin/payroll?period=${payPeriod}`,{t:admin});
+ const adminWorker=r.j.workers?.find(w=>w.worker_id===work.user.id);
+ ok('admin payroll month totals',r.s===200&&r.j.pay_date===payDate&&!!adminWorker&&
+   r.j.totals.worker_total_gross>=adminWorker.totals.worker_total_gross&&r.j.totals.sums_match,
+   JSON.stringify(r.j.totals));
+ const dayBeforePay=new Date(payDate+'T12:00:00Z');dayBeforePay.setUTCDate(dayBeforePay.getUTCDate()-1);
+ r=await req(`/api/admin/payroll/${payPeriod}/workers/${work.user.id}/mark-paid`,
+   {m:'POST',t:admin,b:{simulate_now:dayBeforePay.toISOString()}});
+ ok('mark paid before payday blocked',r.s===409&&r.j.code==='PAYROLL_NOT_DUE',JSON.stringify(r.j).slice(0,200));
+ r=await req('/api/admin/payroll/process-due',{m:'POST',t:admin,
+   b:{simulate_now:payDate+'T12:00:00.000Z'}});
+ ok('payroll process due on payday',r.s===200&&r.j.paid_total>=se1.breakdown.worker_total_gross&&
+   r.j.paid.some(p=>p.worker_id===work.user.id&&p.period===payPeriod),JSON.stringify(r.j).slice(0,300));
+ r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=30`,{t:work.token});
+ ok('payslip paid after payroll run',r.j.payslip.status==='paid'&&
+   r.j.payslip.entries.find(e=>e.booking_id===b1.id)?.status==='paid',JSON.stringify(r.j.payslip).slice(0,240));
+ r=await req(`/api/worker/schedule?view=day&date=${future}`,{t:work.token});
+ ok('completed hours + released fee in balance summary',
+   r.j.booked_hours_summary?.day.completed_jobs===1&&
+   r.j.booked_hours_summary.day.completed_hours===2&&
+   r.j.booked_hours_summary.day.balance_fee===se1.breakdown.worker_total_gross&&
+   r.j.booked_hours_summary.day.pending_release_fee===0,
+   JSON.stringify(r.j.booked_hours_summary?.day));
+ r=await req(`/api/admin/payroll/${payPeriod}/export.csv`,{t:admin});
+ ok('payroll CSV export',r.s===200&&String(r.j.raw||'').includes('Löneperiod')&&
+   String(r.j.raw||'').includes('E2E Arbetare')&&String(r.j.raw||'').includes('TOTALT'),
+   String(r.j.raw||'').slice(0,200));
+ notifs=(await req('/api/notifications',{t:work.token})).j;
+ const payNotifs=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
+ ok('payslip ready + salary paid notifications',
+   payNotifs.some(n=>/Lönespecifikation klar/.test(n.title||''))&&
+   payNotifs.some(n=>/Lön utbetald/.test(n.title||'')),JSON.stringify(payNotifs.slice(0,4)).slice(0,300));
+ r=await req('/api/admin/scheduling',{t:admin});
+ ok('payslip ready email queued',r.j.email_outbox?.some(m=>m.kind==='payslip_ready'&&
+   /serviceavgift/i.test(m.body)&&/beräknad skatt/i.test(m.body)),
+   JSON.stringify((r.j.email_outbox||[]).filter(m=>m.kind==='payslip_ready')).slice(0,300));
 
  // Visibility ranking + income breakdown
  for(const sort of['recommended','cheapest','best_rated','nearest']){
@@ -190,6 +251,25 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('schedule week',r.s===200&&r.j.days.length===7&&r.j.totals.job_count>=3&&r.j.totals.earnings>=dayView.earnings,JSON.stringify(r.j.totals));
  r=await req(`/api/worker/schedule?view=month&date=${schedDay}`,{t:work.token});
  ok('schedule month weeks',r.s===200&&r.j.days.length>=28&&r.j.weeks?.length>=4&&r.j.totals.job_count>=3,JSON.stringify(r.j.totals));
+ const bookedSummary=r.j.booked_hours_summary;
+ ok('booked hours day/week/month upcoming fee not balance',!!bookedSummary&&
+   bookedSummary.day.booked_jobs===3&&bookedSummary.day.booked_hours===4&&
+   bookedSummary.day.completed_jobs===0&&bookedSummary.day.completed_hours===0&&
+   bookedSummary.day.estimated_fee_upcoming===sj1.worker_amount+sj2.worker_amount+sj3.worker_amount&&
+   bookedSummary.day.balance_fee===0&&bookedSummary.day.released_fee===0&&
+   bookedSummary.week.booked_jobs>=3&&bookedSummary.week.booked_hours>=4&&
+   bookedSummary.month.booked_jobs>=3&&bookedSummary.month.booked_hours>=4&&
+   bookedSummary.month.estimated_fee_upcoming>=bookedSummary.day.estimated_fee_upcoming&&
+   bookedSummary.day.fee_in_balance_only_when_completed_released===true,
+   JSON.stringify(bookedSummary));
+ r=await req('/api/worker/income?tax_pct=30',{t:work.token});
+ ok('saldo booked hours summary day/week/month',r.s===200&&
+   ['day','week','month'].every(k=>r.j.booked_hours_summary?.[k]&&
+     typeof r.j.booked_hours_summary[k].booked_hours==='number'&&
+     typeof r.j.booked_hours_summary[k].completed_hours==='number'&&
+     typeof r.j.booked_hours_summary[k].estimated_fee_upcoming==='number'&&
+     typeof r.j.booked_hours_summary[k].balance_fee==='number'),
+   JSON.stringify(r.j.booked_hours_summary));
  // tight quick offer: exact address, priority to free worker, Nej declines
  const tightDay=dk(12);
  x=await bk({date:tightDay,time:'09:00',hours:2,mode:'manual',workerId:work.user.id});
