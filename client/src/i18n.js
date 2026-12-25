@@ -39,8 +39,7 @@ const EN = {
   'Hej! Jag är på väg.': 'Hi! I am on my way.', 'Jag är framme nu.': 'I have arrived now.',
   'Jag blir lite sen.': 'I will be a little late.', 'Välkommen!': 'Welcome!',
   'Jag är hemma.': 'I am at home.', 'Tack så mycket!': 'Thank you very much!',
-  'Språk': 'Language', 'Text och knappar': 'Text and buttons',
-  'Större text och knappar': 'Larger text and buttons',
+  'Språk': 'Language',
   'Hjälp – så fungerar Dclean': 'Help – how Dclean works',
   'Öppna': 'Open', 'Visa': 'View', 'Ny': 'New', 'Spara': 'Save', 'Admin': 'Admin', 'Adminpanel': 'Admin panel', 'Arbetarpanel': 'Worker panel',
   'Mina bokningar': 'My bookings', 'Notifikationer': 'Notifications',
@@ -905,8 +904,9 @@ const EN = {
   'Inga tilldelade uppdrag den valda dagen ännu.': 'No assigned jobs on the selected day yet.',
   'Hjälp': 'Help',
   'Hjälp – så fungerar Dclean': 'Help – how Dclean works',
-  'Större text och knappar': 'Larger text and buttons',
-  'Tillgänglighet': 'Accessibility',
+  'Språk och påminnelser': 'Language and reminders',
+  'Byt språk med SV | EN. Du får påminnelser i appen före bokningen med tid och materialchecklista.':
+    'Change language with SV | EN. You get reminders in the app before the booking with the time and material checklist.',
   'Säkerhet': 'Safety',
   'Du måste vara minst 18 år för att boka städning eller arbeta via Dclean.':
     'You must be at least 18 to book cleaning or work via Dclean.',

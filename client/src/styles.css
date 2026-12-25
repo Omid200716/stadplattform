@@ -741,16 +741,9 @@ body.nav-open{overflow:hidden}
 .sos-admin{border:2px solid #c62828;margin-bottom:16px}
 .sos-admin-row{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px}
 .route-stops{margin:12px 0 8px 22px;display:grid;gap:8px}
-.a11y-tools{display:flex;gap:6px;align-items:center}
-.a11y-btn{min-width:44px;min-height:44px;border:1px solid var(--border,#d7e0ea);background:var(--surface,#fff);border-radius:10px;font-weight:700;cursor:pointer;color:inherit}
-.a11y-btn.active{background:#0b2a5b;color:#fff}
 .modal-backdrop{position:fixed;inset:0;z-index:130;background:rgba(8,20,35,.58);display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;overflow-y:auto}
 .modal-card{background:var(--surface,#fff);color:inherit;border-radius:18px;padding:24px;max-width:640px;width:100%}
 .help-card h3{margin:18px 0 6px}
-body.large-text{font-size:19px}
-body.large-text .btn,body.large-text button{min-height:52px;font-size:1.05rem}
-body.large-text input,body.large-text select,body.large-text textarea{font-size:1.05rem;padding:14px}
-body.large-text .muted,body.large-text .small-text{font-size:1rem}
 :focus-visible{outline:3px solid #f5b301;outline-offset:2px}
 @media (max-width:640px){.guarantee-card{flex-direction:column;padding:18px}.sos-btn{width:100%}}
 
@@ -825,7 +818,6 @@ img, svg, video { max-width:100%; }
 .segmented button { min-height:52px; border:0; border-radius:12px; background:transparent;
   font-weight:800; color:var(--muted); }
 .segmented button.active { background:var(--teal-dark); color:#fff; }
-.settings-switch { width:100%; justify-content:space-between; min-height:56px; margin-top:10px; }
 .sticky-save { min-height:56px; margin-top:20px; font-size:16px; }
 .availability-switch { width:100%; justify-content:space-between; min-height:60px; margin:14px 0; font-size:16px; }
 .worker-home-meta { margin:-6px 0 12px; }
@@ -854,8 +846,6 @@ img, svg, video { max-width:100%; }
   .logo-img { width:36px; height:36px; }
   .top nav { gap:2px; }
   .top-logout { display:none; }
-  .a11y-tools { gap:4px; }
-  .a11y-btn { min-width:40px; min-height:40px; padding:4px; }
   .lang-switch { padding:2px 4px; }
   .lang-switch button { padding:5px 6px; }
   h2.page-title { font-size:27px; line-height:1.15; }
@@ -931,7 +921,7 @@ img, svg, video { max-width:100%; }
   .mode-cards{grid-template-columns:1fr !important}
 }
 
-/* Mobil-header: bara logotyp, (notisklocka inloggad), SV/EN, A+ och hjälp.
+/* Mobil-header: bara logotyp, (notisklocka inloggad), SV/EN och hjälp.
    Logga in/Boka ligger i bottenmenyn, så inget klipps av språkväxlaren. */
 @media (max-width:760px){
   .top-inner{width:100%;max-width:100%;padding:10px;gap:6px;flex-wrap:nowrap;justify-content:flex-start}
@@ -946,8 +936,6 @@ img, svg, video { max-width:100%; }
   .top-bell-wrap{flex:none}
   .top-inner .lang-switch{flex:none;padding:2px 3px}
   .top-inner .lang-switch button{padding:5px}
-  .top-inner .a11y-tools{flex:none;gap:4px}
-  .top-inner .a11y-btn{min-width:40px;min-height:40px;padding:4px}
 }
 @media (max-width:430px){
   .top-inner{padding:10px 8px;gap:5px}
@@ -1200,4 +1188,32 @@ img, svg, video { max-width:100%; }
  .worker-gross{align-items:flex-start;flex-direction:column}.worker-gross strong{font-size:34px}
  .payment-card,.month-card,.tax-card,.visibility-box{padding:15px}
  .income-stats{grid-template-columns:1fr 1fr}
+}
+
+/* ---------- kompakt header: en rad ---------- */
+header.top .top-inner{flex-wrap:nowrap}
+header.top .top-nav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;min-width:0}
+header.top .top-nav::-webkit-scrollbar{display:none}
+header.top .nav-link,header.top .top-book-btn,header.top .top-logout{white-space:nowrap;flex:none}
+.header-help-btn{flex:none;width:40px;height:40px;min-width:40px;min-height:40px;padding:0;
+  display:inline-grid;place-items:center;border:1px solid var(--border);border-radius:50%;
+  background:#fff;color:var(--teal-dark);cursor:pointer}
+.header-help-btn:hover{background:var(--teal-soft)}
+@media (max-width:760px){
+  header.top .top-inner{height:56px;min-height:56px;padding:8px 12px;gap:8px;
+    flex-wrap:nowrap;align-items:center;justify-content:flex-start}
+  header.top .logo{flex:0 1 auto;min-width:0;font-size:19px;gap:7px}
+  header.top .logo-img{width:32px;height:32px;flex:none;border-radius:9px}
+  header.top .top-nav{margin-left:auto;flex:0 0 auto;gap:0;overflow:visible}
+  header.top .top-nav .nav-link,header.top .top-nav .top-book-btn,
+  header.top .top-nav .avatar,header.top .top-user-name,header.top .top-logout{display:none !important}
+  header.top .top-bell-wrap{flex:none}
+  header.top .bell{width:40px;height:40px;min-height:40px;padding:0;display:inline-grid;place-items:center}
+  header.top .lang-switch{flex:none;padding:2px 3px;font-size:12px}
+  header.top .lang-switch button{padding:4px 6px;min-height:28px;font-size:12px}
+}
+@media (max-width:380px){
+  header.top .top-inner{padding:8px 10px;gap:6px}
+  header.top .logo{font-size:18px}
+  header.top .logo-accent{display:none}
 }

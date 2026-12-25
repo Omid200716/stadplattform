@@ -115,7 +115,7 @@ function Logo({ onClick }) {
   return (
     <div className="logo" onClick={onClick} role="button" aria-label="Dclean – startsida">
       <img className="logo-img" src="/dclean-icon.jpg" alt="" aria-hidden="true" />
-      <span>Dclean<span className="logo-accent">.se</span></span>
+      <span className="logo-word">Dclean<span className="logo-accent">.se</span></span>
     </div>
   );
 }
@@ -267,7 +267,7 @@ function ConversationList({ bookings, user, onOpenChat }) {
   );
 }
 
-function SettingsPage({ lang, changeLang, largeText, setLargeText, onHelp, onLogout, onSupport, showToast }) {
+function SettingsPage({ lang, changeLang, onHelp, onLogout, onSupport, showToast }) {
   const [showPassword, setShowPassword] = useState(false);
   return (
     <div className="card app-page-card">
@@ -276,11 +276,6 @@ function SettingsPage({ lang, changeLang, largeText, setLargeText, onHelp, onLog
         <button type="button" className={lang === 'sv' ? 'active' : ''} onClick={() => changeLang('sv')}>Svenska</button>
         <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => changeLang('en')}>English</button>
       </div>
-      <h3 style={{ marginTop: 24 }}>Text och knappar</h3>
-      <label className="switch settings-switch">
-        <input type="checkbox" checked={largeText} onChange={e => setLargeText(e.target.checked)} />
-        Större text och knappar
-      </label>
       {onSupport && (
         <button type="button" className="btn block" style={{ marginTop: 18 }} onClick={onSupport}>
           <Icon name="sparkles" size={18} /> AI-assistent & support
@@ -1403,12 +1398,7 @@ export default function App() {
   const [adminTab, setAdminTab] = useState('planning');
   const [panelPage, setPanelPage] = useState('home');
   const [lang, setLangState] = useState(getLang());
-  const [largeText, setLargeText] = useState(() => localStorage.getItem('dclean-a11y') === 'large');
   const [showHelp, setShowHelp] = useState(false);
-  useEffect(() => {
-    document.body.classList.toggle('large-text', largeText);
-    localStorage.setItem('dclean-a11y', largeText ? 'large' : 'normal');
-  }, [largeText]);
   const changeLang = (next) => { setLang(next); setLangState(next); applyLanguage(next); };
   useEffect(() => { installLanguageObserver(); }, []);
   useEffect(() => { applyLanguage(lang); }, [lang, view, user?.id]);
@@ -1571,13 +1561,8 @@ export default function App() {
             <span aria-hidden="true">|</span>
             <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => changeLang('en')}>EN</button>
           </div>
-          <div className="a11y-tools">
-            <button type="button" className={'a11y-btn' + (largeText ? ' active' : '')}
-              aria-pressed={largeText} aria-label="Större text och knappar"
-              title="Större text och knappar" onClick={() => setLargeText(!largeText)}>A+</button>
-            <button type="button" className="a11y-btn" aria-label="Hjälp"
-              title="Hjälp" onClick={() => setShowHelp(true)}>?</button>
-          </div>
+          <button type="button" className="header-help-btn" aria-label="Hjälp"
+            title="Hjälp" onClick={() => setShowHelp(true)}><Icon name="info" size={20} /></button>
         </div>
       </header>
 
@@ -1594,17 +1579,17 @@ export default function App() {
           {view === 'customer' && user?.role === 'customer' && (
             <CustomerPanel user={user} setUser={setUser} showToast={showToast}
               page={panelPage} setPage={setPanelPage}
-              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout, onSupport: () => goPanel('support'), showToast }}
+              settings={{ lang, changeLang, onHelp: () => setShowHelp(true), onLogout: logout, onSupport: () => goPanel('support'), showToast }}
               preset={bookingPreset} clearPreset={() => setBookingPreset(null)} onOpenWorker={openWorker} />
           )}
           {view === 'worker' && user?.role === 'worker' && (
             <WorkerPanel user={user} setUser={setUser} showToast={showToast}
               page={panelPage} setPage={setPanelPage}
-              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true), onLogout: logout, onSupport: () => goPanel('support'), showToast }} />
+              settings={{ lang, changeLang, onHelp: () => setShowHelp(true), onLogout: logout, onSupport: () => goPanel('support'), showToast }} />
           )}
           {view === 'admin' && user?.role === 'admin' && (
             <AdminPanel showToast={showToast} tab={adminTab} setTab={setAdminTab} user={user} onLogout={logout}
-              settings={{ lang, changeLang, largeText, setLargeText, onHelp: () => setShowHelp(true),
+              settings={{ lang, changeLang, onHelp: () => setShowHelp(true),
                 onLogout: logout, onSupport: () => { setAdminTab('support'); setView('admin'); }, showToast }} />
           )}
         </ViewErrorBoundary>
@@ -1650,9 +1635,9 @@ export default function App() {
             <h3>Säkerhet</h3>
             <p>All kommunikation sker i appen – privata telefonnummer byts aldrig.
               Arbetaren har SOS-knapp under uppdraget. Vid akut fara ring alltid 112.</p>
-            <h3>Tillgänglighet</h3>
-            <p>Tryck på A+ för större text och knappar. Byt språk med SV | EN.
-              Du får påminnelser i appen före bokningen med tid och materialchecklista.</p>
+            <h3>Språk och påminnelser</h3>
+            <p>Byt språk med SV | EN. Du får påminnelser i appen före bokningen
+              med tid och materialchecklista.</p>
              {user && user.role !== 'admin' && (
               <button type="button" className="btn block" style={{ marginTop: 18 }}
                 onClick={() => { setShowHelp(false); goPanel('support'); }}>
