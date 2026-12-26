@@ -858,6 +858,7 @@ addColumn('users', 'reliability_penalty_points', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'late_skip_count', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'skip_count', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'monthly_income_goal', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'is_test_account', 'INTEGER NOT NULL DEFAULT 0'); // admin-testkonto (kund/arbetare), stängs av vid skarp lansering
 db.exec(`CREATE TABLE IF NOT EXISTS booking_offers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   booking_id INTEGER NOT NULL REFERENCES bookings(id),

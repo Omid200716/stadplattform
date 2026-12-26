@@ -1,5 +1,7 @@
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { db } = require('./db');
 
 // DEMO-DATA ENDAST FÖR TEST. Ta bort/byt alla demo-konton innan riktig lansering.
@@ -165,6 +167,126 @@ function ensureAdmin() {
   }
 }
 
+// ---------- Admin-testkonton: Testa som kund / Testa som arbetare ----------
+// Ett komplett kundkonto + ett komplett godkänt arbetarkonto så admin kan
+// testa hela flödet kund -> arbetare -> admin med ett tryck, utan lösenord.
+// Kontona har slumpmässigt lösenord som ingen känner till; inloggning sker
+// bara via admin-endpointen (impersonation-token med återväg till admin).
+// Vid skarp lansering: sätt DCLEAN_TEST_ACCOUNTS=0 (eller
+// DCLEAN_LAUNCH_MODE=real) – då spärras kontona och knapparna försvinner.
+function testAccountsEnabled() {
+  if (String(process.env.DCLEAN_TEST_ACCOUNTS || '').trim() === '0') return false;
+  if (String(process.env.DCLEAN_LAUNCH_MODE || '').trim().toLowerCase() === 'real') return false;
+  return true;
+}
+const TEST_ACCOUNTS = {
+  customer: { username: 'testkund', email: 'testkund@dclean.local',
+    name: 'Testkund (test)', phone: '070-000 00 01', swish: '0700000001' },
+  worker: { username: 'testarbetare', email: 'testarbetare@dclean.local',
+    name: 'Testarbetare (test)', phone: '070-000 00 02', swish: '0700000002' },
+};
+function ensureTestAccountFiles() {
+  // Profilbild + CV så arbetarprofilen är genuint 100 % komplett.
+  try {
+    const photoDir = path.join(__dirname, '..', 'uploads', 'photos');
+    fs.mkdirSync(photoDir, { recursive: true });
+    const photoPath = path.join(photoDir, 'test-worker.jpg');
+    const iconPath = path.join(__dirname, '..', '..', 'client', 'public', 'dclean-icon.jpg');
+    if (!fs.existsSync(photoPath) && fs.existsSync(iconPath)) fs.copyFileSync(iconPath, photoPath);
+    const uploadDir = path.join(__dirname, '..', 'uploads');
+    fs.mkdirSync(uploadDir, { recursive: true });
+    const cvPath = path.join(uploadDir, 'test-worker-cv.pdf');
+    if (!fs.existsSync(cvPath))
+      fs.writeFileSync(cvPath, '%PDF-1.4\n% Dclean testarbetare CV (testkonto)\n');
+  } catch (e) { console.warn('Testkonto-filer:', e.message); }
+}
+function ensureTestAccounts() {
+  if (!testAccountsEnabled()) {
+    // Skarp lansering: spärra testkontona och ogiltigförklara sessioner.
+    try {
+      db.prepare(`UPDATE users SET account_blocked=1,
+          account_blocked_at=datetime('now'),
+          account_block_reason='Testkonto avstängt vid lansering',
+          auth_version=COALESCE(auth_version,0)+1
+        WHERE COALESCE(is_test_account,0)=1 AND COALESCE(account_blocked,0)=0`).run();
+    } catch {}
+    return null;
+  }
+  ensureTestAccountFiles();
+  const weekly = JSON.stringify(Object.fromEntries([0,1,2,3,4,5,6]
+    .map(d => [String(d), { enabled: true, start: '00:00', end: '23:59' }])));
+  const out = {};
+  for (const [role, spec] of Object.entries(TEST_ACCOUNTS)) {
+    let user = db.prepare('SELECT * FROM users WHERE LOWER(email)=LOWER(?) OR LOWER(username)=LOWER(?) ORDER BY id')
+      .get(spec.email, spec.username);
+    if (!user) {
+      const id = db.prepare(`INSERT INTO users(name,email,username,password_hash,role,status,phone,address,bio,available,
+          city,postal_code,area,experience_years,languages,skills,hourly_rate,headline,is_test_account)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`)
+        .run(spec.name, spec.email, spec.username,
+          bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10), role, 'approved',
+          spec.phone, 'Testgatan 1', role === 'worker'
+            ? 'Testarbetare för Dclean: noggrann hemstädning i Malmö med eget material eller kundens, enligt bokningen.'
+            : 'Testkund för Dclean.',
+          role === 'worker' ? 1 : 0, 'Malmö', '21134', 'Malmö',
+          role === 'worker' ? 5 : 0, 'Svenska, Engelska',
+          role === 'worker' ? 'Hemstädning, Kök, Badrum, Fönsterputs' : '',
+          role === 'worker' ? 350 : 0,
+          role === 'worker' ? 'Hemstädning i Malmö (testkonto)' : '').lastInsertRowid;
+      user = db.prepare('SELECT * FROM users WHERE id=?').get(id);
+    }
+    // Återställ alltid till komplett/godkänt/aktivt läge vid start och vid
+    // varje testinloggning, så testflödet aldrig fastnar på profilkrav,
+    // pausad tillgänglighet eller blockerad kalender.
+    db.prepare(`UPDATE users SET name=?, email=?, username=?, role=?, status='approved',
+        phone=?, address='Testgatan 1', city='Malmö', postal_code='21134', area='Malmö',
+        available=?, is_test_account=1, account_blocked=0, account_blocked_at='',
+        account_block_reason='', must_change_password=0,
+        phone_verified=1, phone_verified_at=COALESCE(NULLIF(phone_verified_at,''), datetime('now')),
+        phone_verified_number=?, email_verified=1,
+        email_verified_at=COALESCE(NULLIF(email_verified_at,''), datetime('now')),
+        email_verified_address=?, bankid_verified=1,
+        bankid_verified_at=COALESCE(NULLIF(bankid_verified_at,''), datetime('now')),
+        age_verified=1, age_verified_at=COALESCE(NULLIF(age_verified_at,''), datetime('now')),
+        date_of_birth='1990-01-01', onboarding_exempt=1,
+        profile_completed_at=COALESCE(NULLIF(profile_completed_at,''), datetime('now')),
+        address_confirmed_at=COALESCE(NULLIF(address_confirmed_at,''), datetime('now')),
+        swish_number=?, lat=55.6050, lng=13.0038, location_source='test',
+        location_updated_at=datetime('now'),
+        terms_accepted_at=COALESCE(NULLIF(terms_accepted_at,''), datetime('now'))
+      WHERE id=?`)
+      .run(spec.name, spec.email, spec.username, role, spec.phone,
+        role === 'worker' ? 1 : 0, spec.swish, spec.email, spec.swish, user.id);
+    if (role === 'worker') {
+      db.prepare(`UPDATE users SET bio=?, experience_years=5,
+          languages='Svenska, Engelska', skills='Hemstädning, Kök, Badrum, Fönsterputs',
+          hourly_rate=350, headline='Hemstädning i Malmö (testkonto)',
+          photo='test-worker.jpg', supplies_mode='both', supplies_fee=49,
+          supplies_note='Tar med egna medel eller använder kundens – enligt bokningen.',
+          weekly_schedule=?, id_card_status='active', id_card_blocked_at='',
+          id_card_block_reason='', rating_avg=CASE WHEN rating_count>0 THEN rating_avg ELSE 5.0 END
+        WHERE id=?`)
+        .run('Testarbetare för Dclean: noggrann hemstädning i Malmö med eget material eller kundens, enligt bokningen.',
+          weekly, user.id);
+      db.prepare('DELETE FROM worker_availability_exceptions WHERE worker_id=?').run(user.id);
+      if (!db.prepare("SELECT id FROM documents WHERE user_id=? AND doc_type='cv'").get(user.id)) {
+        db.prepare(`INSERT INTO documents(user_id,filename,original_name,mime,size,doc_type)
+          VALUES(?,?,?,?,?, 'cv')`)
+          .run(user.id, 'test-worker-cv.pdf', 'Testarbetare CV.pdf', 'application/pdf', 64);
+      }
+    }
+    if (!db.prepare('SELECT id FROM addresses WHERE user_id=?').get(user.id)) {
+      db.prepare(`INSERT INTO addresses(user_id,label,street,postal_code,city,is_default,lat,lng,location_source)
+        VALUES(?,'Hem','Testgatan 1','21134','Malmö',1,55.6050,13.0038,'test')`).run(user.id);
+    } else {
+      db.prepare(`UPDATE addresses SET street='Testgatan 1', postal_code='21134', city='Malmö',
+          is_default=1, lat=55.6050, lng=13.0038 WHERE user_id=?`).run(user.id);
+    }
+    out[role] = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+  }
+  return out;
+}
+
 // Se till att bastjänsterna finns även i en äldre databas.
 function ensureServices() {
   const base = [
@@ -177,5 +299,5 @@ function ensureServices() {
     if (!db.prepare('SELECT id FROM services WHERE name=?').get(name)) ins.run(name, desc, price, icon);
   });
 }
-if (require.main === module) { seed(); ensureServices(); ensureAdmin(); }
-module.exports = { seed, ensureAdmin, ensureServices };
+if (require.main === module) { seed(); ensureServices(); ensureAdmin(); ensureTestAccounts(); }
+module.exports = { seed, ensureAdmin, ensureServices, testAccountsEnabled, ensureTestAccounts, TEST_ACCOUNTS };
