@@ -25,6 +25,9 @@ function distanceKm(postalA, postalB) {
 // Riktig avståndsberäkning när position finns (kundens geolocation +
 // arbetarens arbetsområde). Faller tillbaka på postnummeruppskattning.
 function haversineKm(lat1, lng1, lat2, lng2) {
+  // null/'' får aldrig bli 0,0 (Gulf of Guinea) – det gav 6293 km
+  // "avstånd" och stängde ute arbetare vid bokningar utan plats.
+  if ([lat1, lng1, lat2, lng2].some(v => v === null || v === undefined || v === '')) return null;
   const nums = [lat1, lng1, lat2, lng2].map(Number);
   if (nums.some(n => !Number.isFinite(n))) return null;
   const [a1, o1, a2, o2] = nums;
@@ -43,6 +46,7 @@ function distanceBetween(from, to) {
 }
 // Avrunda position till ~1 km innan den visas publikt (integritet).
 function approxCoord(v) {
+  if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
@@ -509,10 +513,10 @@ function profileCompletion(user) {
       legacy_exempt: false, items: [], missing: [], missing_labels: [], next_step: null,
       completed_at: user?.profile_completed_at || '' };
   }
-  const docs = db.prepare('SELECT doc_type FROM documents WHERE user_id=?').all(user.id);
+  const docs = user.id ? db.prepare('SELECT doc_type FROM documents WHERE user_id=?').all(user.id) : [];
   const savedAddress = db.prepare(
     "SELECT COUNT(*) c FROM addresses WHERE user_id=? AND TRIM(street)<>'' AND TRIM(postal_code)<>'' AND TRIM(city)<>''"
-  ).get(user.id).c > 0;
+  ).get(user.id || 0).c > 0;
   const profileAddress = Boolean(String(user.address || '').trim() &&
     normalizePostal(user.postal_code) && String(user.city || '').trim());
   const hasBank = Boolean((user.bank_clearing && user.bank_account) || user.iban);
