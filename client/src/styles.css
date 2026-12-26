@@ -1328,3 +1328,11 @@ header.top .nav-link,header.top .top-book-btn,header.top .top-logout{white-space
 .saldo-next strong{font-size:32px;line-height:1.1;color:var(--teal-dark)}
 .saldo-next small{color:var(--muted)}
 .saldo-month{margin:0;text-align:center;font-size:15px}
+
+/* Profilordning: Kommande / Klara eller Gjorda av dig / Avbokade */
+.booking-groups { display:grid; gap:8px; }
+.booking-group-title { display:flex; align-items:center; gap:8px; }
+.booking-group-count { display:inline-flex; align-items:center; justify-content:center;
+  min-width:26px; height:26px; padding:0 8px; border-radius:999px;
+  background:var(--teal-soft, #e6f4f1); color:var(--teal-dark); font-size:14px; }
+.booking-group-empty { margin:0 0 6px; }

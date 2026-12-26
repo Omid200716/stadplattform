@@ -266,7 +266,7 @@ function OfferPage({ b, onAccept, onDecline, busy }) {
 
 /* Smart dagsplanering: rutt, luckor, förslag som fyller luckor. */
 function DayPlanPage({ showToast, onOpenJob, onOpenOffer }) {
-  const [date, setDate] = useState(() => dateKey(new Date()));
+  const [date, setDate] = useState(() => todayKey());
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const load = () => api(`/api/worker/day-plan?date=${date}`)
@@ -278,7 +278,7 @@ function DayPlanPage({ showToast, onOpenJob, onOpenOffer }) {
         <button type="button" className="btn ghost small icon-btn" aria-label="Föregående dag"
           onClick={() => setDate(d => addDaysKey(d, -1))}><Icon name="chevronLeft" size={18} /></button>
         <strong>{dayLabel(date)}</strong>
-        <button type="button" className="btn ghost small" onClick={() => setDate(dateKey(new Date()))}>Idag</button>
+        <button type="button" className="btn ghost small" onClick={() => setDate(todayKey())}>Idag</button>
         <button type="button" className="btn ghost small icon-btn" aria-label="Nästa dag"
           onClick={() => setDate(d => addDaysKey(d, 1))}><Icon name="chevronRight" size={18} /></button>
       </div>
@@ -434,7 +434,11 @@ function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
       <span className="booking-summary-main">
         <span className="booking-summary-top">
           <strong>{b.service_name || 'Städning'}</strong>
-          <span className={'badge ' + b.status}>{STATUS_LABEL[b.status] || b.status}</span>
+          <span className={'badge ' + (b.viewer_group === 'completed' ? 'completed'
+            : b.viewer_group === 'cancelled' ? 'cancelled' : b.status)}>
+            {b.viewer_group_label && b.viewer_group !== 'upcoming'
+              ? b.viewer_group_label : STATUS_LABEL[b.status] || b.status}
+          </span>
           {b.chat_unread > 0 && <span className="menu-badge">{b.chat_unread}</span>}
         </span>
         <span className="muted">{fmtDate(b.date)} · kl {b.time} · {b.hours} tim</span>
@@ -464,6 +468,44 @@ function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
         <span>{actionLabel} <Icon name="chevronRight" size={17} /></span>
       </span>
     </button>
+  );
+}
+
+/* Enkel ordning i profilerna: Kommande / Klara eller Gjorda av dig /
+   Avbokade. Kommande närmast först, klara och avbokade senaste först. */
+function BookingGroups({ bookings, user, onOpen }) {
+  const groupOf = (b) => b.viewer_group
+    || (b.status === 'cancelled' ? 'cancelled'
+      : ['completed', 'reviewed'].includes(b.status) ? 'completed' : 'upcoming');
+  const sorted = (list, asc) => [...list].sort((a, b) => {
+    const cmp = `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`);
+    return asc ? cmp : -cmp;
+  });
+  const sections = user?.role === 'worker'
+    ? [['upcoming', 'Kommande', 'Inga kommande uppdrag.'],
+       ['completed', 'Gjorda av dig', 'Inga gjorda uppdrag ännu.'],
+       ['cancelled', 'Avbokade / skip', 'Inga avbokade eller skippade uppdrag.']]
+    : [['upcoming', 'Kommande', 'Inga kommande bokningar.'],
+       ['completed', 'Klara', 'Inga klara bokningar ännu.'],
+       ['cancelled', 'Avbokade', 'Inga avbokade bokningar.']];
+  return (
+    <div className="booking-groups">
+      {sections.map(([key, title, emptyText]) => {
+        const items = sorted(bookings.filter(b => groupOf(b) === key), key === 'upcoming');
+        return (
+          <section key={key} className="booking-group" aria-label={translateText(title)}>
+            <h3 className="page-section-title booking-group-title">
+              {title} <span className="booking-group-count">{items.length}</span>
+            </h3>
+            {items.length === 0
+              ? <p className="muted booking-group-empty">{emptyText}</p>
+              : <div className="booking-list">{items.map(b => (
+                  <BookingSummaryCard key={b.id} b={b} user={user} onOpen={onOpen} />
+                ))}</div>}
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -900,6 +942,30 @@ async function toggleFavoriteApi(workerId) {
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 const WEEKDAY_NAMES = { 0: 'Söndag', 1: 'Måndag', 2: 'Tisdag', 3: 'Onsdag', 4: 'Torsdag', 5: 'Fredag', 6: 'Lördag' };
 const dateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/* Bokningar följer alltid svensk tid (Europe/Stockholm), även om
+   mobilen står på en annan tidszon. Idag = bara framtida tider. */
+const stockholmNow = () => {
+  const parts = {};
+  new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm', year: 'numeric',
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date()).forEach(x => { parts[x.type] = x.value; });
+  return { date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}`,
+    minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+};
+const todayKey = () => stockholmNow().date;
+const isPastSlot = (date, time) => {
+  if (!date || !time) return false;
+  const now = stockholmNow();
+  if (date !== now.date) return date < now.date;
+  const [h, m] = String(time).split(':').map(Number);
+  return (h * 60 + m) <= now.minutes;
+};
+const nextFutureTime = () => {
+  const now = stockholmNow();
+  const mins = Math.min(23 * 60 + 30, Math.ceil((now.minutes + 31) / 30) * 30);
+  return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+};
 const parseDateKey = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
 const addDaysKey = (s, n) => { const d = parseDateKey(s); d.setDate(d.getDate() + n); return dateKey(d); };
 const monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -910,7 +976,7 @@ const defaultWeeklySchedule = () => Object.fromEntries([0, 1, 2, 3, 4, 5, 6]
 
 function AvailabilityCalendar({ calendar, selectedDate, onSelectDate, editable = false,
   rangeStart, rangeEnd, onDayPress, compact = false }) {
-  const today = dateKey(new Date());
+  const today = todayKey();
   const [month, setMonth] = useState(() => {
     const base = selectedDate || calendar?.from || today;
     const d = parseDateKey(base); return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -933,7 +999,8 @@ function AvailabilityCalendar({ calendar, selectedDate, onSelectDate, editable =
   return (
     <div className={'availability-calendar' + (compact ? ' compact' : '')}>
       <div className="calendar-head">
-        <button type="button" className="btn ghost small icon-btn" aria-label="Föregående månad" onClick={() => move(-1)}>
+        <button type="button" className="btn ghost small icon-btn" aria-label="Föregående månad"
+          disabled={monthKey(month) <= today.slice(0, 7)} onClick={() => move(-1)}>
           <Icon name="chevronLeft" size={18} />
         </button>
         <strong>{monthLabel(month)}</strong>
@@ -952,7 +1019,7 @@ function AvailabilityCalendar({ calendar, selectedDate, onSelectDate, editable =
           const selected = date === selectedDate || date === rangeStart || date === rangeEnd;
           const blocked = info.status === 'blocked';
           const booked = info.status === 'booked';
-          const disabled = info.is_past || date < today || (!editable && blocked);
+          const disabled = info.is_past || info.is_past_time || date < today || (!editable && blocked);
           const title = `${dayLabel(date)}: ${booked ? 'bokad ' + (info.bookings || []).map(b => b.time).join(', ')
             : blocked ? 'blockerad' : info.window_start ? `ledig ${info.window_start}-${info.window_end}` : info.status}`;
           return (
@@ -1048,7 +1115,7 @@ function BookedHoursSummary({ summary, title = 'Bokade timmar' }) {
    inräknad) och inkomst. Tryck på uppdrag öppnar stegflödet. */
 function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
   const [view, setView] = useState('week');
-  const [date, setDate] = useState(() => dateKey(new Date()));
+  const [date, setDate] = useState(() => todayKey());
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const load = () => {
@@ -1083,7 +1150,7 @@ function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
           <Icon name="chevronLeft" size={18} />
         </button>
         <strong>{title}</strong>
-        <button type="button" className="btn ghost small" onClick={() => setDate(dateKey(new Date()))}>Idag</button>
+        <button type="button" className="btn ghost small" onClick={() => setDate(todayKey())}>Idag</button>
         <button type="button" className="btn ghost small icon-btn" aria-label="Nästa" onClick={() => move(1)}>
           <Icon name="chevronRight" size={18} />
         </button>
@@ -1135,7 +1202,8 @@ function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
                       {job.job_flow ? ` · Steg ${job.job_flow.current_step} av 8` : ''}</small>
                   </span>
                   <span className="schedule-job-pay"><strong>{kr(job.worker_amount)}</strong>
-                    <small>{STATUS_LABEL[job.status] || job.status}</small></span>
+                    <small>{['completed', 'reviewed'].includes(job.status)
+                      ? 'Gjort av dig' : STATUS_LABEL[job.status] || job.status}</small></span>
                 </button>
               ))}
               {day.gaps?.filter(g => g.minutes >= 60).length > 0 && (
@@ -1315,7 +1383,7 @@ function AdminScheduling({ showToast }) {
 }
 
 function WorkerCalendarPanel({ user, showToast, onMasterChange }) {
-  const today = dateKey(new Date());
+  const today = todayKey();
   const [calendar, setCalendar] = useState(null);
   const [weekly, setWeekly] = useState(defaultWeeklySchedule());
   const [range, setRange] = useState({ start: '', end: '' });
@@ -2626,7 +2694,11 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
   // Ladda om vid sortering/tjänstbyte direkt; text/postnummer via Sök-knappen.
   useEffect(() => { loadWorkers(); }, [filters.sort, filters.serviceId, pos]); // eslint-disable-line
 
-  const setF = (k) => (e) => setFilters(f => ({ ...f, [k]: e.target.value }));
+  const setF = (k) => (e) => setFilters(f => {
+    const next = { ...f, [k]: e.target.value };
+    if (k === 'date' && isPastSlot(next.date, next.time)) next.time = nextFutureTime();
+    return next;
+  });
   const search = (e) => {
     e?.preventDefault();
     if (filters.postal && filters.sort === 'recommended') loadWorkers();
@@ -2707,11 +2779,12 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
         </div>
         <div className="f">
           <label>Datum (ledig i kalender)</label>
-          <input type="date" min={dateKey(new Date())} value={filters.date} onChange={setF('date')} />
+          <input type="date" min={todayKey()} value={filters.date} onChange={setF('date')} />
         </div>
         <div className="f">
           <label>Tid</label>
-          <input type="time" value={filters.time} onChange={setF('time')} disabled={!filters.date} />
+          <input type="time" value={filters.time} onChange={setF('time')} disabled={!filters.date}
+            min={filters.date === todayKey() ? nextFutureTime() : undefined} />
         </div>
         <div className="f">
           <label>Timmar</label>
@@ -4943,7 +5016,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
   const [complaintPhoto, setComplaintPhoto] = useState(null);
   const [stars, setStars] = useState(5);
   const [reviewText, setReviewText] = useState('');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayKey();
   const [form, setForm] = useState({
     mode: 'auto', serviceId: '', date: '', time: '10:00', hours: 2,
     addressId: '', address: user.address || '', postal_code: user.postal_code || '',
@@ -5019,7 +5092,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
   // Vald städares kalender: kunden ser lediga/blockerade/bokade dagar.
   useEffect(() => {
     if (!selectedWorker?.id) { setWorkerCalendar(null); return; }
-    const from = dateKey(new Date());
+    const from = todayKey();
     api(`/api/workers/${selectedWorker.id}/availability?from=${from}&to=${addDaysKey(from, 89)}` +
       (form.date ? `&date=${form.date}&time=${form.time}&hours=${form.hours}` : ''))
       .then(setWorkerCalendar).catch(() => setWorkerCalendar(null));
@@ -5070,8 +5143,10 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
     if (step === 1 && !form.serviceId) return 'Välj en tjänst för att fortsätta.';
     if (step === 2) {
       if (!form.date) return 'Välj datum för städningen.';
-      if (form.date < today) return 'Datumet har redan passerat. Välj ett nytt datum.';
+      if (form.date < today) return 'Datumet har redan passerat. Välj idag eller ett senare datum.';
       if (!form.time) return 'Välj tid för städningen.';
+      if (isPastSlot(form.date, form.time))
+        return 'Tiden har redan passerat idag. Välj en senare tid.';
       if (!(hours >= 1 && hours <= 12)) return 'Välj mellan 1 och 12 timmar.';
       if (calendarBlocked) return calendarMessage;
     }
@@ -5429,7 +5504,8 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
                   <p className="muted small-text">Tryck på en ledig dag. Blockerade dagar går inte att välja.</p>
                   {workerCalendar
                     ? <AvailabilityCalendar calendar={workerCalendar} selectedDate={form.date}
-                        onSelectDate={(date) => setForm(f => ({ ...f, date }))} compact />
+                        onSelectDate={(date) => setForm(f => ({ ...f, date,
+                          time: isPastSlot(date, f.time) ? nextFutureTime() : f.time }))} compact />
                     : <p className="muted">Hämtar kalender…</p>}
                   {form.date && selectedDay && (
                     <p className={calendarBlocked ? 'alert error' : 'muted small-text'}>
@@ -5441,9 +5517,11 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
               <div className="form-grid">
                 <div><label>Datum</label>
                   <input type="date" min={today} value={form.date}
-                    onChange={e => setForm(f => ({ ...f, date: e.target.value }))} /></div>
+                    onChange={e => setForm(f => ({ ...f, date: e.target.value,
+                      time: isPastSlot(e.target.value, f.time) ? nextFutureTime() : f.time }))} /></div>
                 <div><label>Tid</label>
                   <input type="time" value={form.time}
+                    min={form.date === today ? nextFutureTime() : undefined}
                     onChange={e => setForm(f => ({ ...f, time: e.target.value }))} /></div>
               </div>
               <label>Antal timmar</label>
@@ -5455,6 +5533,9 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
               </div>
               <input type="number" min="1" max="12" step="0.5" value={form.hours} aria-label="Antal timmar"
                 onChange={e => setForm(f => ({ ...f, hours: e.target.value }))} />
+              {form.date === today && (
+                <p className="muted small-text">Idag går det bara att boka tider som ligger framför oss (svensk tid).</p>
+              )}
               {form.mode === 'auto' && form.date && (
                 <p className="muted small-text">Snabbokningen skickas bara till städare som är lediga {form.date} kl {form.time}.</p>
               )}
@@ -5693,9 +5774,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
       {tab === 'mine' && (bookings.length === 0
         ? <><Empty icon="calendar" title="Inga bokningar ännu" text="Din första städning är bara några klick bort." />
             <button type="button" className="btn block big-cta" onClick={() => startBooking()}>Boka städning</button></>
-        : <div className="booking-list">{bookings.map(b => (
-            <BookingSummaryCard key={b.id} b={b} user={user} onOpen={openBooking} />
-          ))}</div>)}
+        : <BookingGroups bookings={bookings} user={user} onOpen={openBooking} />)}
 
       {tab === 'detail' && (!selectedBooking
         ? <Empty icon="calendar" title="Bokningen hittades inte" text="Gå tillbaka till Mina bokningar." />
@@ -6266,14 +6345,19 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       {tab === 'mine' && (mine.length === 0
         ? <><Empty icon="calendar" title="Inga uppdrag ännu" text="Acceptera ett ledigt uppdrag eller vänta på att en kund väljer dig." />
             <button type="button" className="btn block big-cta" onClick={() => setTab('available')}>Se lediga uppdrag</button></>
-        : <div className="booking-list">{mine.map(b => (
-            <BookingSummaryCard key={b.id} b={b} user={user} onOpen={openBooking} />
-          ))}</div>)}
+        : <BookingGroups bookings={mine} user={user} onOpen={openBooking} />)}
 
       {tab === 'detail' && (!selectedBooking
         ? <Empty icon="briefcase" title="Uppdraget hittades inte" text="Gå tillbaka till Uppdrag." />
         : (
           <div>
+            {selectedBooking.skipped_by_me && selectedBooking.worker_id !== user.id && (
+              <div className="card app-page-card">
+                <h3>Skippad av dig</h3>
+                <p className="muted">{selectedBooking.service_name || 'Städning'} · {fmtDate(selectedBooking.date)} kl {selectedBooking.time}</p>
+                <p className="muted">Du släppte det här uppdraget, så det gick vidare till andra arbetare.</p>
+              </div>
+            )}
             {selectedBooking.worker_id === user.id && selectedBooking.status === 'accepted' && (
               <SkipJobBox b={selectedBooking} user={user} reload={load} showToast={showToast}
                 onDone={() => setTab('available')} />
@@ -6282,7 +6366,9 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
               ['accepted', 'in_progress', 'completed', 'reviewed'].includes(selectedBooking.status)
               ? <LiveTracker b={selectedBooking} user={user} reload={load} showToast={showToast}
                   onOpenChat={(b) => openChat(b)} onCall={(b) => openChat(b, true)} />
-              : selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id
+              : selectedBooking.skipped_by_me && selectedBooking.worker_id !== user.id
+                ? null
+                : selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id
                 ? <OfferPage b={selectedBooking}
                     onAccept={async () => {
                       const ok = await act(selectedBooking.id, 'accept', 'Uppdraget är ditt! Det ligger nu i ditt schema.',
@@ -6984,7 +7070,7 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
     if (calendarFor === u.id) { setCalendarFor(null); setAdminCalendar(null); return; }
     setCalendarFor(u.id); setAdminCalendar(null);
     try {
-      const from = dateKey(new Date());
+      const from = todayKey();
       const data = await api(`/api/admin/workers/${u.id}/calendar?from=${from}&to=${addDaysKey(from, 89)}`);
       setAdminCalendar(data);
     } catch (err) { showToast(err.message); }

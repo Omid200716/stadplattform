@@ -39,6 +39,21 @@ const EN = {
   'Bokade timmar': 'Booked hours',
   'Denna vecka': 'This week', 'Denna månad': 'This month',
   'Kommande': 'Upcoming', 'Klart': 'Completed',
+  'Klara': 'Completed', 'Gjorda av dig': 'Done by you', 'Gjort av dig': 'Done by you',
+  'Avbokade': 'Cancelled', 'Avbokade / skip': 'Cancelled / skipped',
+  'Avbokad': 'Cancelled', 'Skippad av dig': 'Skipped by you',
+  'Inga kommande bokningar.': 'No upcoming bookings.',
+  'Inga klara bokningar ännu.': 'No completed bookings yet.',
+  'Inga avbokade bokningar.': 'No cancelled bookings.',
+  'Inga kommande uppdrag.': 'No upcoming jobs.',
+  'Inga gjorda uppdrag ännu.': 'No completed jobs yet.',
+  'Inga avbokade eller skippade uppdrag.': 'No cancelled or skipped jobs.',
+  'Datumet har redan passerat. Välj idag eller ett senare datum.':
+    'That date has already passed. Choose today or a later date.',
+  'Tiden har redan passerat idag. Välj en senare tid.':
+    'That time has already passed today. Choose a later time.',
+  'Idag går det bara att boka tider som ligger framför oss (svensk tid).':
+    'Today you can only book times that are still ahead (Swedish time).',
   'Beräknat arvode kommande': 'Estimated upcoming fee',
   'Arvode i saldo': 'Fee in balance',
   'Klart, väntar släppning': 'Completed, awaiting release',
