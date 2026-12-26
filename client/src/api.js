@@ -2,8 +2,31 @@ import { locale, translateText } from './i18n.js';
 
 const BASE = import.meta.env.VITE_API_URL || '';
 
-export function getToken() { const t = localStorage.getItem('token'); return t ? t.trim() : null; }
-export function setToken(t) { const v = t ? String(t).trim() : ''; v ? localStorage.setItem('token', v) : localStorage.removeItem('token'); }
+/* Session: kund/arbetare sparas i localStorage (kvar efter omstart).
+   Admin och testinloggning sparas bara i sessionStorage, så appen
+   aldrig loggar in som admin av sig själv när den öppnas igen.
+   Utloggning/utgången session rensar båda + bokningsutkast. */
+const SESSION_TOKEN_KEY = 'dclean-session-token';
+export function getToken() {
+  try {
+    const s = sessionStorage.getItem(SESSION_TOKEN_KEY);
+    if (s && s.trim()) return s.trim();
+  } catch { /* privat läge */ }
+  const t = localStorage.getItem('token');
+  return t ? t.trim() : null;
+}
+export function setToken(t, { session = false } = {}) {
+  const v = t ? String(t).trim() : '';
+  try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch { /* privat läge */ }
+  localStorage.removeItem('token');
+  if (!v) return;
+  if (session) { try { sessionStorage.setItem(SESSION_TOKEN_KEY, v); } catch { localStorage.setItem('token', v); } }
+  else localStorage.setItem('token', v);
+}
+export function clearSession() {
+  setToken(null);
+  try { sessionStorage.removeItem('dclean-booking-draft'); } catch { /* privat läge */ }
+}
 
 export async function api(path, options = {}) {
   const res = await fetch(BASE + path, {
@@ -17,7 +40,14 @@ export async function api(path, options = {}) {
       ? JSON.stringify(options.body) : options.body,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) { const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.')); e.status = res.status; e.code = data.code || ''; e.data = data; throw e; }
+  if (!res.ok) {
+    // Utgången/ogiltig session: rensa allt och låt appen gå till inloggning.
+    if (res.status === 401 && getToken() && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+      clearSession();
+      try { window.dispatchEvent(new Event('dclean:session-expired')); } catch { /* ingen window */ }
+    }
+    const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.')); e.status = res.status; e.code = data.code || ''; e.data = data; throw e;
+  }
   return data;
 }
 

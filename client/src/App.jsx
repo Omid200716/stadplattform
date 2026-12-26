@@ -2,7 +2,7 @@ import { Component, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import qrcode from 'qrcode-generator';
 import {
-  api, apiUpload, getToken, setToken, qs, kr, fmtDate, toList, initials, avatarColor,
+  api, apiUpload, getToken, setToken, clearSession, qs, kr, fmtDate, toList, initials, avatarColor,
   STATUS_LABEL, paymentStatusLabel,
 } from './api.js';
 import BookingChat from './Chat.jsx';
@@ -286,7 +286,7 @@ function DayPlanPage({ showToast, onOpenJob, onOpenOffer }) {
   const [error, setError] = useState('');
   const load = () => api(`/api/worker/day-plan?date=${date}`)
     .then(d => { setData(adminObject(d)); setError(''); }).catch(e => setError(e.message));
-  useEffect(load, [date]); // eslint-disable-line
+  useEffect(() => { load(); }, [date]); // eslint-disable-line
   return (
     <div>
       <div className="calendar-head schedule-head">
@@ -356,7 +356,7 @@ function IncomeGoalPage({ showToast }) {
   const load = () => api('/api/worker/income-goal').then(d => {
     setData(d); setGoal(d.goal ? String(d.goal) : '');
   }).catch(e => showToast(e.message));
-  useEffect(load, []); // eslint-disable-line
+  useEffect(() => { load(); }, []); // eslint-disable-line
   const save = async () => {
     setBusy(true);
     try {
@@ -1153,7 +1153,7 @@ function WorkerSchedulePage({ showToast, onOpenJob, onOpenCalendar }) {
       .then(d => { setData(d); setError(''); })
       .catch(err => setError(err.message));
   };
-  useEffect(load, [view, date]); // eslint-disable-line
+  useEffect(() => { load(); }, [view, date]); // eslint-disable-line
   const move = (dir) => {
     if (view === 'day') setDate(d => addDaysKey(d, dir));
     else if (view === 'week') setDate(d => addDaysKey(d, dir * 7));
@@ -1328,7 +1328,7 @@ function AdminScheduling({ showToast }) {
   const load = () => api('/api/admin/scheduling')
     .then(d => { setData(d); setError(''); })
     .catch(err => setError(err.message));
-  useEffect(load, []); // eslint-disable-line
+  useEffect(() => { load(); }, []); // eslint-disable-line
   if (error) return <div className="alert error">{error}</div>;
   if (!data) return <p className="muted">Hämtar schemaläggning…</p>;
   const offerLabel = { sent: 'Skickat', seen: 'Läst (reserverar inget)', accepted: 'Accepterat',
@@ -2345,6 +2345,11 @@ export default function App() {
   const [testAccountsEnabled, setTestAccountsEnabled] = useState(false);
   const changeLang = (next) => { setLang(next); setLangState(next); applyLanguage(next); };
   useEffect(() => { installLanguageObserver(); }, []);
+  useEffect(() => {
+    const onExpired = () => { setUser(null); setImpersonation(null); setJobOffer(null); setNotifications([]); setView('login'); showToast('Sessionen har gått ut. Logga in igen.'); };
+    window.addEventListener('dclean:session-expired', onExpired);
+    return () => window.removeEventListener('dclean:session-expired', onExpired);
+  }, []); // eslint-disable-line
   useEffect(() => { applyLanguage(lang); }, [lang, view, user?.id]);
   const toastTimer = useRef(null);
 
@@ -2361,7 +2366,7 @@ export default function App() {
       if (d.test_accounts_enabled !== undefined) setTestAccountsEnabled(Boolean(d.test_accounts_enabled));
       if (u?.role === 'admin') { setAdminTab('problems'); setView('admin'); }
       else if (u?.role) setView(panelView(u));
-    }).catch((e) => { if (e.status === 401) setToken(null); });
+    }).catch((e) => { if (e.status === 401) { clearSession(); setUser(null); setImpersonation(null); setView('login'); showToast('Sessionen har gått ut. Logga in igen.'); } });
   }, []);
 
   useEffect(() => {
@@ -2385,9 +2390,9 @@ export default function App() {
   useEffect(() => {
     if (user?.role === 'admin' && view !== 'admin') setView('admin');
   }, [user?.role, view]);
-  const logout = () => { setToken(null); setUser(null); setImpersonation(null); setView('home'); setPanelPage('home'); setAdminTab('problems'); setNotifications([]); setBookingPreset(null); setShowHelp(false); setShowNotif(false); };
+  const logout = () => { clearSession(); setUser(null); setImpersonation(null); setJobOffer(null); setView('home'); setPanelPage('home'); setAdminTab('problems'); setNotifications([]); setBookingPreset(null); setShowHelp(false); setShowNotif(false); };
   const applySession = (data, page = 'home') => {
-    setToken(data.token); setUser(data.user);
+    setToken(data.token, { session: data.user.role === 'admin' || Boolean(data.impersonation) }); setUser(data.user);
     setImpersonation(data.impersonation || null);
     setNotifications([]); setJobOffer(null); setBookingPreset(null);
     setPanelPage(page);
@@ -2533,6 +2538,7 @@ export default function App() {
               </span>
               <Avatar name={user.name} size="sm" photoUrl={user.photo_url} />
               <span className="muted top-user-name" style={{ fontWeight: 600 }}>{user.name}</span>
+              <span className="chip green" title="Inloggad roll">{impersonation ? 'Testläge · ' : 'Inloggad som '}{user.role === 'admin' ? 'Admin' : user.role === 'worker' ? 'Arbetare' : 'Kund'}</span>
               <button className="btn ghost small top-logout" onClick={logout}><Icon name="logout" size={16} /> Logga ut</button>
             </>)}
           </nav>
@@ -2558,7 +2564,7 @@ export default function App() {
       )}
 
       <main>
-        <ViewErrorBoundary resetKey={view} onHome={() => goView('home')}>
+        <ViewErrorBoundary resetKey={`${view}:${adminTab}:${panelPage}:${user?.id || ''}`} onHome={() => goView('home')}>
           {view === 'home' && <Home user={user} setView={setView} onOpenWorker={openWorker} onBookWorker={bookWorker} onQuickBook={bookQuick} showToast={showToast} />}
           {view === 'worker-profile' && profileWorkerId && (
             <WorkerProfile workerId={profileWorkerId} user={user} setView={setView}
@@ -3422,8 +3428,10 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
       }
       const data = await api(mode === 'login' ? '/api/auth/login' : '/api/auth/register', { method: 'POST', body });
       if (!data.token) throw new Error('Ogiltig eller saknad inloggning. Logga in igen.');
-      setToken(data.token); // sparas i localStorage, skickas som Bearer till verifieringen
       const user = data.user;
+      // Admin sparas bara för fliken (sessionStorage) – ingen auto-admin vid omstart.
+      setToken(data.token, { session: user.role === 'admin' });
+
       if (mode === 'register' && !user.account_activated) {
         setPendingSms({ user, sms: data.sms_verification, email: data.email_verification,
           method: data.activation_method || activationMethod });
@@ -7483,6 +7491,9 @@ function ChangePasswordForm({ showToast, onDone = null, forced = false }) {
         method: 'POST',
         body: { current_password: form.current, old_password: form.current, new_password: form.next, password: form.next },
       });
+      // Servern roterar sessionen vid lösenordsbyte – spara nya token,
+      // annars loggas man ut direkt av nästa 401.
+      if (data.token) setToken(data.token, { session: data.user?.role === 'admin' });
       setForm({ current: '', next: '', confirm: '' });
       showToast?.('Lösenordet är bytt');
       onDone?.(data);
@@ -8467,7 +8478,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
     api('/api/services').then(d => setServices(adminRows(d))).catch(() => {});
     api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {});
   };
-  useEffect(load, []); // eslint-disable-line
+  useEffect(() => { load(); }, []); // eslint-disable-line
   useEffect(() => {
     if (tab !== 'live' && tab !== 'planning') return undefined;
     const t = setInterval(() => api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {}), 15000);
