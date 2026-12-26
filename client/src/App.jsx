@@ -229,9 +229,8 @@ function OfferPayBox({ breakdown, workerAmount }) {
         <span>Du får efter skatt</span><strong>{kr(b.estimated_net)}</strong>
       </div>
       <div className="breakdown-rows">
-        <div className="price-row"><span>Kunden betalar</span><span>{kr(b.customer_paid)}</span></div>
-        <div className="price-row"><span>Dclean serviceavgift</span><span>-{kr(b.service_fee)}</span></div>
-        {b.material_amount > 0 && <div className="price-row"><span>Materialtillägg till dig</span><span>+{kr(b.material_amount)}</span></div>}
+        <div className="price-row"><span>Din del före skatt</span><span>{kr(b.worker_total_gross)}</span></div>
+        <div className="price-row"><span>Serviceavgift</span><span>Redan dragen</span></div>
         <div className="price-row"><span>Skatt ({b.estimated_tax_pct} %)</span><span>-{kr(b.estimated_tax)}</span></div>
         <div className="price-row total"><span>Du får efter skatt</span><span>{kr(b.estimated_net)}</span></div>
       </div>
@@ -458,7 +457,10 @@ function BookingSummaryCard({ b, user, onOpen, actionLabel = 'Öppna' }) {
         )}
       </span>
       <span className="booking-summary-side">
-        <strong>{kr(b.price)}</strong>
+        <strong>{user?.role === 'worker'
+          ? kr(b.pay_breakdown?.estimated_net ?? Math.round((b.worker_amount || 0) * 0.68))
+          : kr(b.price)}</strong>
+        {user?.role === 'worker' && <span>efter skatt</span>}
         <span>{actionLabel} <Icon name="chevronRight" size={17} /></span>
       </span>
     </button>
@@ -687,13 +689,8 @@ function PayslipDetailPage({ period, user }) {
       <div className="card">
         <div className="breakdown-rows">
           <div className="price-row"><span>Uppdrag</span><span>{t.jobs || 0}</span></div>
-          <div className="price-row"><span>Kunder betalade</span><span>{kr(t.customer_paid)}</span></div>
-          <div className="price-row"><span>Arbetspris</span><span>{kr(t.work_price)}</span></div>
-          <div className="price-row"><span>Material</span><span>{kr(t.material_amount)}</span></div>
-          <div className="price-row"><span>Dclean serviceavgift</span><span>-{kr(t.service_fee)}</span></div>
-          {t.refund_amount > 0 && <div className="price-row"><span>Återbetalt till kund</span><span>-{kr(t.refund_amount)}</span></div>}
-          {t.tip_amount > 0 && <div className="price-row"><span>Dricks</span><span>+{kr(t.tip_amount)}</span></div>}
-          <div className="price-row total"><span>Brutto före skatt</span><span>{kr(t.worker_total_gross)}</span></div>
+          <div className="price-row total"><span>Din del före skatt</span><span>{kr(t.worker_total_gross)}</span></div>
+          <div className="price-row"><span>Serviceavgift för månaden (redan dragen)</span><span>{kr(t.service_fee)}</span></div>
           <div className="price-row"><span>Skatt ({p.estimated_tax_pct ?? 32} %)</span><span>-{kr(t.estimated_tax)}</span></div>
           <div className="price-row total"><span>Du får efter skatt</span><span>{kr(t.estimated_net)}</span></div>
           {t.awaiting_jobs > 0 && (
@@ -708,20 +705,14 @@ function PayslipDetailPage({ period, user }) {
         : (
           <div className="table-wrap"><table className="payslip-table">
             <thead><tr>
-              <th>Datum</th><th>Uppdrag</th><th>Kund betalade</th><th>Serviceavgift</th>
-              <th>Material</th><th>Dricks</th><th>Återbetalt</th><th>Du får</th><th>Status</th>
+              <th>Datum</th><th>Uppdrag</th><th>Du får efter skatt</th><th>Status</th>
             </tr></thead>
             <tbody>
               {entries.map(e => (
                 <tr key={`${e.booking_id}-${e.period}`}>
                   <td>{fmtDate(e.date)}{e.time ? ` kl ${e.time}` : ''}</td>
                   <td>{e.service_name} · {e.customer_name} · #{e.booking_id}</td>
-                  <td>{kr(e.breakdown.customer_paid)}</td>
-                  <td>-{kr(e.breakdown.service_fee)}</td>
-                  <td>{kr(e.breakdown.material_amount)}</td>
-                  <td>{e.breakdown.tip_amount ? `+${kr(e.breakdown.tip_amount)}` : '–'}</td>
-                  <td>{e.breakdown.refund_amount ? `-${kr(e.breakdown.refund_amount)}` : '–'}</td>
-                  <td><strong>{kr(e.breakdown.worker_total_gross)}</strong></td>
+                  <td><strong>{kr(e.breakdown.estimated_net)}</strong></td>
                   <td><span className={'badge ' + e.status}>
                     {e.status === 'paid' ? 'Utbetald'
                       : e.status === 'pending' ? 'Med i lönen'
@@ -874,13 +865,8 @@ function PaymentBreakdownCard({ item, upcoming = false }) {
         <strong>{kr(b.estimated_net)}</strong>
       </div>
       <div className="breakdown-rows">
-        <div className="price-row"><span>Kunden betalade</span><span>{kr(b.customer_paid)}</span></div>
-        <div className="price-row"><span>Arbetspris</span><span>{kr(b.work_price)}</span></div>
-        <div className="price-row"><span>Material</span><span>{kr(b.material_amount)}</span></div>
-        <div className="price-row"><span>Dclean serviceavgift</span><span>-{kr(b.service_fee)}</span></div>
-        {b.refund_amount > 0 && <div className="price-row"><span>Återbetalt till kunden</span><span>-{kr(b.refund_amount)}</span></div>}
-        {b.tip_amount > 0 && <div className="price-row"><span>Dricks (oavkortat till dig)</span><span>+{kr(b.tip_amount)}</span></div>}
-        <div className="price-row total"><span>Din bruttoinkomst</span><span>{kr(b.worker_total_gross)}</span></div>
+        <div className="price-row total"><span>Din del före skatt</span><span>{kr(b.worker_total_gross)}</span></div>
+        <div className="price-row"><span>Serviceavgift</span><span>Redan dragen</span></div>
         <div className="price-row"><span>Skatt ({b.estimated_tax_pct} %)</span><span>-{kr(b.estimated_tax)}</span></div>
         <div className="price-row total"><span>Du får efter skatt</span><span>{kr(b.estimated_net)}</span></div>
       </div>
@@ -3843,7 +3829,9 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
       <div><span>Adress</span><strong>{b.address || 'Adress visas för accepterad städare'}</strong></div>
       <div><span>Insläpp</span><strong>{entry.label}</strong></div>
       <div><span>Material</span><strong>{materialLabel}</strong></div>
-      <div><span>Pris</span><strong>{money(b.price)} totalt · {money(b.worker_amount)} till städaren</strong></div>
+      {isWorker
+        ? <div><span>Din del</span><strong>{money(b.worker_amount)} före skatt · serviceavgift redan dragen</strong></div>
+        : <div><span>Pris</span><strong>{money(b.price)} totalt · {money(b.worker_amount)} till städaren</strong></div>}
       {b.notes && <div><span>Önskemål</span><strong>{b.notes}</strong></div>}
     </div>
   );
@@ -3859,10 +3847,14 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
         ? 'Klart tidigare – kunden ska bekräfta prisjusteringen'
         : `Extra tid ${tr.minutes} min väntar på godkännande`}</strong>
       <p className="muted small-text">
-        {tr.type === 'early_finish'
-          ? <>Arbetad tid {fmtDuration(tr.actual_minutes || workedMinutes)} · debiteras {fmtDuration(tr.billed_minutes || 0)}.
-              Nytt pris {money(tr.new_price)} (åter {money(tr.refund_amount)} till kunden).</>
-          : <>Nytt pris {money(tr.new_price)} (+{money(tr.price_delta)}).</>}
+        {isWorker
+          ? (tr.type === 'early_finish'
+            ? <>Arbetad tid {fmtDuration(tr.actual_minutes || workedMinutes)} · debiteras {fmtDuration(tr.billed_minutes || 0)}.</>
+            : <>Extra tid {tr.minutes} min. Din del uppdateras när förfrågan godkänns.</>)
+          : (tr.type === 'early_finish'
+            ? <>Arbetad tid {fmtDuration(tr.actual_minutes || workedMinutes)} · debiteras {fmtDuration(tr.billed_minutes || 0)}.
+                Nytt pris {money(tr.new_price)} (åter {money(tr.refund_amount)} till kunden).</>
+            : <>Nytt pris {money(tr.new_price)} (+{money(tr.price_delta)}).</>)}
       </p>
       <div className="btn-row">
         {((isCustomer && tr.requested_by_role === 'worker') ||
@@ -4270,14 +4262,16 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
         <div><span>Arbetad tid</span><strong>{fmtDuration(early?.actual_minutes ?? workedMinutes)}</strong></div>
         {early && <>
           <div><span>Debiterad tid</span><strong>{fmtDuration(early.billed_minutes)}</strong></div>
-          <div><span>Pris före</span><strong>{money(early.current_price)}</strong></div>
-          <div><span>Nytt pris</span><strong>{money(early.new_price)}</strong></div>
-          <div><span>Tillbaka till kunden</span><strong>{money(early.refund_amount)}</strong></div>
-          <div><span>Till städaren</span><strong>{money(early.worker_amount)}</strong></div>
+          {!isWorker && <>
+            <div><span>Pris före</span><strong>{money(early.current_price)}</strong></div>
+            <div><span>Nytt pris</span><strong>{money(early.new_price)}</strong></div>
+            <div><span>Tillbaka till kunden</span><strong>{money(early.refund_amount)}</strong></div>
+          </>}
+          <div><span>{isWorker ? 'Din del före skatt' : 'Till städaren'}</span><strong>{money(early.worker_amount)}</strong></div>
         </>}
         {!early && <>
-          <div><span>Pris</span><strong>{money(b.price)}</strong></div>
-          <div><span>Till städaren</span><strong>{money(b.worker_amount)}</strong></div>
+          {!isWorker && <div><span>Pris</span><strong>{money(b.price)}</strong></div>}
+          <div><span>{isWorker ? 'Din del före skatt' : 'Till städaren'}</span><strong>{money(b.worker_amount)}</strong></div>
         </>}
         <div><span>Bilder</span>
           <strong>{b.photo_counts?.before || 0} före · {b.photo_counts?.after || 0} efter</strong></div>
@@ -4289,7 +4283,7 @@ function LiveTracker({ user, b: initial, reload, showToast, onOpenChat, onCall }
               Avsluta till ordinarie pris i stället
             </button>
           : <div className="warn-box">
-              <strong>Avsluta till ordinarie pris {money(b.price)}?</strong>
+              <strong>Avsluta till ordinarie tid?</strong>
               <p className="muted small-text">Kunden får då ingen prisjustering för den kortare tiden.</p>
               <div className="btn-row">
                 <button className="btn" disabled={busy}
@@ -4588,7 +4582,7 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
             {b.live && ['on_the_way','arrived','paused'].includes(b.live.phase) &&
               <><span className={'badge live-' + b.live.phase}>{b.live.phase === 'paused' ? ' Pausad' : b.live.phase === 'on_the_way' ? 'På väg' : 'På plats'}</span>{' '}</>}
             {b.mode && <span className="badge">{b.mode === 'manual' ? 'Vald städare' : 'Snabbval'}</span>}{' '}
-            {b.is_recurring && <span className="badge recurring"> Återkommande{b.discount_pct ? ` -${b.discount_pct} %` : ''}</span>}
+            {b.is_recurring && <span className="badge recurring"> Återkommande{user?.role !== 'worker' && b.discount_pct ? ` -${b.discount_pct} %` : ''}</span>}
           </h3>
           <p className="muted" style={{ marginTop: 5 }}>
              {fmtDate(b.date)} kl {b.time} · {b.hours} tim
@@ -4666,22 +4660,35 @@ function BookingCard({ b, children, showCustomer = true, user = null, reload = n
             <p className="muted"> Du behöver inte göra något. Betalningen släpps automatiskt {fmtDate(b.confirmation_deadline)} om ingen reklamation görs.</p>
           )}
           {b.dispute_status === 'open' && <p><span className="badge disputed"> Reklamation öppen – utbetalningen är fryst</span></p>}
-          <p style={{ marginTop: 8 }}>
-            <strong>{kr(b.price)}</strong>
-            {b.discount_amount > 0 && <span className="muted"> (ordinarie arbete {kr(b.base_price)}, återkommande-rabatt -{kr(b.discount_amount)})</span>}
-            {sup.fee > 0 && <span className="muted"> · inkl. materialtillägg {kr(sup.fee)}</span>}
-            <span className="muted"> · varav serviceavgift {kr(b.commission_amount)} · städaren får {kr(b.worker_amount)}</span>
-            {b.tip_amount > 0 && <span className="muted"> ·  dricks {kr(b.tip_amount)}</span>}
-          </p>
+          {user?.role === 'worker' ? (
+            <p style={{ marginTop: 8 }}>
+              <strong>Din del: {kr(b.worker_amount)} före skatt</strong>
+              <span className="muted"> · serviceavgift redan dragen · {kr(b.pay_breakdown?.estimated_net ?? Math.round((b.worker_amount || 0) * 0.68))} efter skatt</span>
+            </p>
+          ) : (
+            <p style={{ marginTop: 8 }}>
+              <strong>{kr(b.price)}</strong>
+              {b.discount_amount > 0 && <span className="muted"> (ordinarie arbete {kr(b.base_price)}, återkommande-rabatt -{kr(b.discount_amount)})</span>}
+              {sup.fee > 0 && <span className="muted"> · inkl. materialtillägg {kr(sup.fee)}</span>}
+              <span className="muted"> · varav serviceavgift {kr(b.commission_amount)} · städaren får {kr(b.worker_amount)}</span>
+              {b.tip_amount > 0 && <span className="muted"> ·  dricks {kr(b.tip_amount)}</span>}
+            </p>
+          )}
           {b.status === 'cancelled' && (
-            <p className="muted">{b.cancellation_fee > 0
-              ? <>Sen avbokning: avgift {kr(b.cancellation_fee)} · städaren fick {kr(b.cancellation_worker_amount)} i ersättning · {kr(b.cancellation_refund)} återbetalades</>
-              : <>Avbokad utan avgift{b.cancellation_refund ? ` · ${kr(b.cancellation_refund)} återbetalades` : ''}</>}</p>
+            <p className="muted">{user?.role === 'worker'
+              ? (b.cancellation_worker_amount > 0
+                ? <>Sen avbokning: du fick {kr(b.cancellation_worker_amount)} i ersättning</>
+                : <>Avbokad utan ersättning</>)
+              : (b.cancellation_fee > 0
+                ? <>Sen avbokning: avgift {kr(b.cancellation_fee)} · städaren fick {kr(b.cancellation_worker_amount)} i ersättning · {kr(b.cancellation_refund)} återbetalades</>
+                : <>Avbokad utan avgift{b.cancellation_refund ? ` · ${kr(b.cancellation_refund)} återbetalades` : ''}</>)}</p>
           )}
           {['pending', 'accepted'].includes(b.status) && b.cancellation && (
             <p className="muted small-text">Avbokning: gratis fram till 24 timmar före start
               {b.cancellation.is_late
-                ? <> ·  <strong>Sen avbokning nu: {kr(b.cancellation.fee_if_cancel_now)} i avgift</strong> (städaren får {kr(b.cancellation.worker_compensation_if_cancel_now)}), {kr(b.cancellation.refund_if_cancel_now)} återbetalas</>
+                ? (user?.role === 'worker'
+                  ? <> ·  <strong>Sen avbokning nu ger dig {kr(b.cancellation.worker_compensation_if_cancel_now)} i ersättning</strong></>
+                  : <> ·  <strong>Sen avbokning nu: {kr(b.cancellation.fee_if_cancel_now)} i avgift</strong> (städaren får {kr(b.cancellation.worker_compensation_if_cancel_now)}), {kr(b.cancellation.refund_if_cancel_now)} återbetalas</>)
                 : ' · just nu gratis att avboka'}</p>
           )}
           {payStatus && <p style={{ marginTop: 6 }}><span className={'badge ' + payStatus}>Betalning: {paymentStatusLabel(payStatus)}</span></p>}
@@ -6297,29 +6304,19 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           <section className="saldo-hero" aria-label="Tjänat efter skatt">
             <span>Tjänat efter skatt</span>
             <strong>{kr(income?.estimated_net_total || 0)}</strong>
-            <small>{income?.completed_jobs || 0} klara uppdrag</small>
           </section>
-          <div className="saldo-grid">
-            <section className="card saldo-card">
-              <span className="saldo-label">Nästa lön · {fmtDate(income?.payroll?.next_payday)}</span>
-              <strong>{kr(income?.payroll?.current_totals?.estimated_net || 0)}</strong>
-              <small>efter skatt · {income?.payroll?.current_totals?.jobs || 0} uppdrag</small>
-            </section>
-            <section className="card saldo-card">
-              <span className="saldo-label">Bokade timmar</span>
-              <strong>{formatBookedHours(income?.booked_hours_summary?.week?.hours)}</strong>
-              <small>denna vecka · {formatBookedHours(income?.booked_hours_summary?.month?.hours)} denna månad</small>
-            </section>
-            <section className="card saldo-card">
-              <span className="saldo-label">Kommande arvode</span>
-              <strong>{kr(upcomingJobs.reduce((sum, b) => sum + (b.breakdown?.estimated_net || 0), 0))}</strong>
-              <small>efter skatt · {upcomingJobs.length} accepterade uppdrag</small>
-            </section>
-          </div>
+          <section className="card saldo-next">
+            <span className="saldo-label">Nästa lön · {fmtDate(income?.payroll?.next_payday)}</span>
+            <strong>{kr(income?.payroll?.current_totals?.estimated_net || 0)}</strong>
+            <small>efter skatt</small>
+          </section>
+          <p className="saldo-month muted">
+            Denna månad: {income?.booked_hours_summary?.month?.jobs || 0} uppdrag
+            {' · '}{formatBookedHours(income?.booked_hours_summary?.month?.hours)}
+          </p>
           <MenuList items={[
             { key: 'payslips', icon: 'file', label: 'Lönespecifikationer', hint: 'Varje månad, alla detaljer', onClick: () => setTab('payslips') },
             { key: 'history', icon: 'briefcase', label: 'Uppdragshistorik', hint: 'Alla klara uppdrag', onClick: () => setTab('history') },
-            { key: 'goal', icon: 'award', label: 'Inkomstmål', hint: 'Ditt mål per månad', onClick: () => setTab('goal') },
           ]} />
         </div>
       )}
