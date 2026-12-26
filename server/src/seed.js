@@ -75,30 +75,94 @@ function seed() {
 }
 // Admin-konto för Dclean. Användarnamn/lösenord sätts i server/.env
 // (ADMIN_USERNAME / ADMIN_PASSWORD) – lösenordet sparas bara som bcrypt-hash.
+// Vid varje start/deploy synkas det befintliga env-styrda adminkontot mot
+// miljövariablerna: bytt ADMIN_PASSWORD i Render gäller direkt efter
+// omstart, gamla lösenordet slutar fungera och gamla sessioner ogiltig-
+// förklaras (auth_version ökas). Inloggning är skiftlägesokänslig.
 function ensureAdmin() {
   const username = String(process.env.ADMIN_USERNAME || 'Omid2020').trim();
-  const password = process.env.ADMIN_PASSWORD || '';
-  if (!password) return; // sätt ADMIN_PASSWORD i .env för att aktivera kontot
+  // Render-genererade hemligheter har inga kantblanksteg; trimma så ett
+  // oavsiktligt radbryt/blanksteg i miljövariabeln inte låser ute admin.
+  const password = String(process.env.ADMIN_PASSWORD || '').trim();
+  if (!username || !password) return; // sätt ADMIN_PASSWORD i .env för att aktivera kontot
+  const syntheticEmail = username.toLowerCase() + '@dclean.local';
+  const randomHash = () => bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+
   // När riktig admin är konfigurerad ska demo-admin aldrig kunna logga in.
-  db.prepare(`UPDATE users SET status='rejected', password_hash=?
+  db.prepare(`UPDATE users SET status='rejected', account_blocked=1,
+      auth_version=COALESCE(auth_version,0)+1, password_hash=?
     WHERE LOWER(email)='admin@stad.se'
       AND (username IS NULL OR LOWER(username)<>LOWER(?))`)
-    .run(bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10), username);
-  const existing = db.prepare(
-    'SELECT id FROM users WHERE LOWER(username)=LOWER(?)').get(username);
-  if (existing) {
-    db.prepare(`UPDATE users SET username=?, password_hash=?, role=?, status=?,
-      phone_verified=1, phone_verified_at=COALESCE(NULLIF(phone_verified_at,''), datetime('now'))
+    .run(randomHash(), username);
+
+  // Hitta det kanoniska adminkontot. Ordningen spelar roll vid gamla
+  // dubbletter (t.ex. Admin2026 och admin2026 som separata rader, eftersom
+  // det unika indexet på username är skiftlägeskänsligt): exakt användar-
+  // namn först, sedan adminroll, godkänd, äldsta raden.
+  const candidates = db.prepare(`SELECT * FROM users
+    WHERE LOWER(username)=LOWER(?) OR LOWER(email)=LOWER(?)
+    ORDER BY CASE WHEN username=? THEN 0 ELSE 1 END,
+      CASE WHEN role='admin' THEN 0 ELSE 1 END,
+      CASE WHEN status='approved' THEN 0 ELSE 1 END, id`)
+    .all(username, syntheticEmail, username);
+  // Tidigare env-styrt konto (syntetisk @dclean.local-adress) ska döpas om
+  // vid bytt ADMIN_USERNAME i stället för att ett andra adminkonto skapas
+  // där gamla användarnamn/lösenord fortsätter fungera.
+  const envManaged = db.prepare(`SELECT * FROM users
+    WHERE role='admin' AND LOWER(email) LIKE '%@dclean.local'
+    ORDER BY id`).all();
+  let existing = candidates[0] || envManaged[0] || null;
+  if (!existing) {
+    // Enda adminkontot (utan demo-admin) är det befintliga: döp om det.
+    const admins = db.prepare(`SELECT * FROM users
+      WHERE role='admin' AND LOWER(email)<>'admin@stad.se' ORDER BY id`).all();
+    if (admins.length === 1) existing = admins[0];
+  }
+
+  // Stäng av dubbletter som annars kan skymma det kanoniska kontot vid
+  // skiftlägesokänslig inloggning eller behålla ett gammalt lösenord.
+  const duplicateIds = new Set();
+  [...candidates, ...envManaged].forEach(u => {
+    if (!existing || u.id !== existing.id) duplicateIds.add(u.id);
+  });
+  duplicateIds.forEach(id => {
+    db.prepare(`UPDATE users SET username=NULL,
+        email=?, password_hash=?, status='rejected', account_blocked=1,
+        account_blocked_at=datetime('now'),
+        account_block_reason='Ersatt av konfigurerat adminkonto',
+        auth_version=COALESCE(auth_version,0)+1
       WHERE id=?`)
-      .run(username, bcrypt.hashSync(password, 10), 'admin', 'approved', existing.id);
+      .run(`disabled-admin-${id}@dclean.invalid`, randomHash(), id);
+  });
+
+  if (existing) {
+    const passwordChanged = !bcrypt.compareSync(password, existing.password_hash || '');
+    // Behåll en riktig e-postadress; syntetisk adress följer användarnamnet.
+    const email = /@dclean\.local$/i.test(existing.email || '')
+      ? syntheticEmail : existing.email;
+    db.prepare(`UPDATE users SET username=?, email=?, password_hash=?,
+        role='admin', status='approved', account_blocked=0,
+        account_blocked_at='', account_block_reason='',
+        must_change_password=0,
+        auth_version=COALESCE(auth_version,0)+?,
+        password_changed_at=CASE WHEN ?=1 THEN datetime('now')
+          ELSE password_changed_at END,
+        phone_verified=1,
+        phone_verified_at=COALESCE(NULLIF(phone_verified_at,''), datetime('now'))
+      WHERE id=?`)
+      .run(username, email,
+        passwordChanged ? bcrypt.hashSync(password, 10) : existing.password_hash,
+        passwordChanged ? 1 : 0, passwordChanged ? 1 : 0, existing.id);
+    console.log('Admin-konto (' + username + ') är aktivt' +
+      (passwordChanged ? ' (lösenord uppdaterat från miljövariabel).' : '.'));
   } else {
     db.prepare(`INSERT INTO users(name,email,username,password_hash,role,status,bio,city,area,
-        phone_verified,phone_verified_at)
-      VALUES(?,?,?,?,?,?,?,?,?,1,datetime('now'))`)
-      .run('Omid Nikzad', username.toLowerCase() + '@dclean.local', username,
+        phone_verified,phone_verified_at,password_changed_at)
+      VALUES(?,?,?,?,?,?,?,?,?,1,datetime('now'),datetime('now'))`)
+      .run('Omid Nikzad', syntheticEmail, username,
         bcrypt.hashSync(password, 10), 'admin', 'approved', 'Grundare av Dclean', 'Malmö', 'Malmö');
+    console.log('Admin-konto (' + username + ') är aktivt.');
   }
-  console.log('Admin-konto (' + username + ') är aktivt.');
 }
 
 // Se till att bastjänsterna finns även i en äldre databas.

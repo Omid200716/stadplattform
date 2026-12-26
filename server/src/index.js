@@ -58,7 +58,11 @@ app.use(express.json());
 // ---------- Realtid ----------
 io.use((socket, next) => {
   try {
-    const user = jwt.verify(socket.handshake.auth.token, JWT_SECRET);
+    const payload = jwt.verify(socket.handshake.auth.token, JWT_SECRET);
+    const user = db.prepare('SELECT * FROM users WHERE id=?').get(payload.id);
+    if (!user || user.account_blocked ||
+        Number(payload.av || 0) !== Number(user.auth_version || 0))
+      return next(new Error('unauthorized'));
     socket.userId = user.id;
     next();
   } catch { next(new Error('unauthorized')); }
@@ -1515,7 +1519,7 @@ function maskBank(u) {
 function safeJsonList(v) { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } }
 function publicUser(u) {
   if (!u) return null;
-  const { password_hash, bank_account, iban, swish_number, phone_verified_number, id_card_secret, live_lat, live_lng, identity_hash, ...rest } = u;
+  const { password_hash, auth_version, bank_account, iban, swish_number, phone_verified_number, id_card_secret, live_lat, live_lng, identity_hash, ...rest } = u;
   return {
     ...rest,
     photo_url: u.photo ? '/uploads/photos/'+ u.photo : '',
@@ -1576,6 +1580,11 @@ function auth(req, res, next) {
     const payload = jwt.verify(token, JWT_SECRET);
     const user = db.prepare('SELECT * FROM users WHERE id=? ').get(payload.id);
     if (!user) return res.status(401).json({ error: 'Användaren finns inte'});
+    // Lösenordsbyte (även ADMIN_PASSWORD-rotation vid deploy) ogiltig-
+    // förklarar alla sessioner som utfärdats före bytet.
+    if (Number(payload.av || 0) !== Number(user.auth_version || 0))
+      return res.status(401).json({ error: 'Sessionen har gått ut. Logga in igen.',
+        code: 'SESSION_EXPIRED' });
     if (user.account_blocked)
       return res.status(403).json({ error: 'Kontot är spärrat av Dclean admin. Kontakta Dclean om du tror att det är ett misstag.',
         code: 'ACCOUNT_BLOCKED', account_blocked: true,
@@ -1686,7 +1695,7 @@ function workerPosition(w) {
 }
 
 function signToken(user) {
-  return jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d'});
+  return jwt.sign({ id: user.id, role: user.role, av: Number(user.auth_version || 0) }, JWT_SECRET, { expiresIn: '7d'});
 }
 
 // ---------- Kontoaktivering med kod (e-post eller SMS) ----------
@@ -2383,8 +2392,12 @@ function findUserByIdentifier(identifier) {
   // E-post och användarnamn är skiftlägesokänsliga: Admin2026,
   // admin2026 och ADMIN2026 ska hitta samma konto (även i Postgres).
   let user = db.prepare(`SELECT * FROM users
-    WHERE LOWER(email)=LOWER(?) OR LOWER(username)=LOWER(?)`)
-    .get(id, id);
+    WHERE LOWER(email)=LOWER(?) OR LOWER(username)=LOWER(?)
+    ORDER BY CASE WHEN LOWER(username)=LOWER(?) THEN 0 ELSE 1 END,
+      CASE WHEN role='admin' THEN 0 ELSE 1 END,
+      CASE WHEN COALESCE(account_blocked,0)=0 THEN 0 ELSE 1 END,
+      CASE WHEN status='approved' THEN 0 ELSE 1 END, id`)
+    .get(id, id, id);
   if (!user && isValidSwedishMobile(id)) {
     const normalized = normalizeSwedishMobile(id);
     const matches = db.prepare("SELECT * FROM users WHERE role IN ('customer','worker')").all()
@@ -2451,6 +2464,7 @@ function newPasswordError(password) {
 }
 function applyNewPassword(userId, password) {
   db.prepare(`UPDATE users SET password_hash=?, must_change_password=0,
+      auth_version=COALESCE(auth_version,0)+1,
       password_changed_at=datetime('now') WHERE id=?`)
     .run(bcrypt.hashSync(String(password), 10), userId);
   db.prepare("UPDATE password_resets SET status='superseded' WHERE user_id=? AND status='pending'")
@@ -3353,6 +3367,9 @@ function favoriteIdsFor(req) {
   const header = req.headers.authorization || '';
   try {
     const payload = jwt.verify(bearerToken(req), JWT_SECRET);
+    const user = db.prepare('SELECT auth_version, account_blocked FROM users WHERE id=?').get(payload.id);
+    if (!user || user.account_blocked ||
+        Number(payload.av || 0) !== Number(user.auth_version || 0)) return new Set();
     return new Set(db.prepare('SELECT worker_id FROM favorites WHERE customer_id=? ').all(payload.id).map(r => r.worker_id));
   } catch { return new Set(); }
 }
@@ -8150,6 +8167,7 @@ app.post('/api/admin/users/:id/temporary-password', auth, requireRole('admin'), 
     () => alphabet[crypto.randomInt(0, alphabet.length)]).join('');
   const temporaryPassword = `Dc-${pick(4)}-${pick(4)}-${pick(4)}`;
   db.prepare(`UPDATE users SET password_hash=?, must_change_password=1,
+      auth_version=COALESCE(auth_version,0)+1,
       password_changed_at=datetime('now') WHERE id=?`)
     .run(bcrypt.hashSync(temporaryPassword, 10), user.id);
   db.prepare("UPDATE password_resets SET status='superseded' WHERE user_id=? AND status='pending'")

@@ -761,6 +761,8 @@ addColumn('complaints', 'guarantee_outcome', "TEXT DEFAULT ''");
 addColumn('users', 'last_login_at', "TEXT DEFAULT ''");
 addColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'password_changed_at', "TEXT DEFAULT ''");
+// Ökas vid lösenordsbyte så gamla JWT-sessioner slutar gälla direkt.
+addColumn('users', 'auth_version', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'account_blocked', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'account_blocked_at', "TEXT DEFAULT ''");
 addColumn('users', 'account_block_reason', "TEXT DEFAULT ''");
