@@ -223,8 +223,10 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
 
  // ---- Scheduling: buffer, skip windows, quick offers, schedule ----
  const pad2=n=>String(n).padStart(2,'0');
- const dk=off=>{const d=new Date();d.setDate(d.getDate()+off);return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;};
- const dtParts=d=>({date:`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`,time:`${pad2(d.getHours())}:${pad2(d.getMinutes())}`});
+ const sthlmPartsOf=d=>{const parts={};new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Stockholm',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(d).forEach(x=>parts[x.type]=x.value);
+  return{date:`${parts.year}-${parts.month}-${parts.day}`,time:`${parts.hour}:${parts.minute}`};};
+ const dk=off=>{const base=sthlmPartsOf(new Date()).date;const d=new Date(base+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+off);return d.toISOString().slice(0,10);};
+ const dtParts=d=>sthlmPartsOf(d);
  r=await req('/api/config'); ok('config scheduling buffer 30',r.j.scheduling?.travel_buffer_minutes===30&&r.j.scheduling?.quick_offer_radius_km===25,JSON.stringify(r.j.scheduling));
  const mkWorker=async(email,phone,lat,lng,idtag)=>{
    const w=await reg('worker',email,phone,{hourly_rate:320,experience_years:3,bio:'Noggrann städare med erfarenhet av hemstädning och goda referenser.',skills:'Hemstädning, Kök',city:'Malmö',area:'Malmö',supplies_mode:'both',supplies_fee:0});
@@ -240,8 +242,44 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  const work3=await mkWorker('e2e.arbetare3@example.se','0701234513',55.608,13.006,'e2e-worker-3');
  const workFar=await mkWorker('e2e.arbetare.far@example.se','0701234514',59.329,18.069,'e2e-worker-far');
  const bk=async(over)=>req('/api/bookings',{m:'POST',t:cust.token,b:{serviceId:sid,hours:2,address:'Testgatan 1',postal_code:'21134',city:'Malmö',paymentMethod:'swish',supplies_choice:'worker',entry_mode:'home',photoConsent:true,lat:55.605,lng:13.003,...over}});
+ // ---- Date order Europe/Stockholm: no past date/time anywhere ----
+ const sthlm=(()=>{const parts={};new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Stockholm',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).forEach(x=>parts[x.type]=x.value);
+  return{date:`${parts.year}-${parts.month}-${parts.day}`,minutes:Number(parts.hour)*60+Number(parts.minute)};})();
+ const minsToTime=m=>`${pad2(Math.floor(m/60))}:${pad2(m%60)}`;
+ const yesterday=(()=>{const d=new Date(sthlm.date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10);})();
+ let x=await bk({date:yesterday,time:'10:00',hours:1,mode:'auto'});
+ ok('past date booking rejected',x.s===400&&x.j.code==='PAST_DATE_TIME'&&x.j.today===sthlm.date,JSON.stringify(x.j).slice(0,200));
+ x=await bk({date:yesterday,time:'10:00',hours:1,mode:'manual',workerId:work.user.id});
+ ok('past date manual booking rejected',x.s===400&&x.j.code==='PAST_DATE_TIME',JSON.stringify(x.j).slice(0,200));
+ if(sthlm.minutes>0){
+  const pastTime=minsToTime(Math.max(0,sthlm.minutes-60));
+  x=await bk({date:sthlm.date,time:pastTime,hours:1,mode:'auto'});
+  ok('today past time rejected',x.s===400&&x.j.code==='PAST_DATE_TIME',JSON.stringify(x.j).slice(0,200));
+  x=await req('/api/recurring-bookings',{m:'POST',t:cust.token,b:{workerId:work.user.id,serviceId:sid,startDate:sthlm.date,time:pastTime,hours:1,intervalWeeks:1,address:'Testgatan 1',postal_code:'21134',city:'Malmö',supplies_choice:'worker',entry_mode:'home'}});
+  ok('recurring today past time rejected',x.s===400&&x.j.code==='PAST_DATE_TIME',JSON.stringify(x.j).slice(0,200));
+ }
+ x=await req('/api/recurring-bookings',{m:'POST',t:cust.token,b:{workerId:work.user.id,serviceId:sid,startDate:yesterday,time:'10:00',hours:1,intervalWeeks:1,address:'Testgatan 1',postal_code:'21134',city:'Malmö',supplies_choice:'worker',entry_mode:'home'}});
+ ok('recurring past start rejected',x.s===400&&x.j.code==='PAST_DATE_TIME',JSON.stringify(x.j).slice(0,200));
+ const futureTodayMins=Math.min(23*60+30,sthlm.minutes+90);
+ if(futureTodayMins>sthlm.minutes){
+  x=await bk({date:sthlm.date,time:minsToTime(futureTodayMins),hours:1,mode:'auto'});
+  ok('today future time accepted',x.s===201&&x.j.booking?.date===sthlm.date,JSON.stringify(x.j).slice(0,220));
+  const cancelToday=await req(`/api/bookings/${x.j.booking.id}/cancel`,{m:'POST',t:cust.token,b:{}});
+  ok('today future booking cancellable for grouping',cancelToday.s===200,JSON.stringify(cancelToday.j).slice(0,160));
+ }
+ x=await req(`/api/bookings/${b1.id}/rebook`,{m:'POST',t:cust.token,b:{date:yesterday}});
+ ok('rebook past date rejected',x.s===400&&x.j.code==='PAST_DATE_TIME',JSON.stringify(x.j).slice(0,200));
+ x=await req('/api/worker/calendar',{m:'PUT',t:work.token,b:{exceptions:[{date:yesterday,status:'blocked'}]}});
+ ok('calendar override past date rejected',x.s===400&&x.j.code==='PAST_DATE_TIME',JSON.stringify(x.j).slice(0,200));
+ if(sthlm.minutes>30){
+  x=await req('/api/worker/calendar',{m:'PUT',t:work.token,b:{exceptions:[{date:sthlm.date,status:'available',start_time:'00:00',end_time:minsToTime(sthlm.minutes-30)}]}});
+  ok('calendar override today past end rejected',x.s===400&&x.j.code==='PAST_DATE_TIME',JSON.stringify(x.j).slice(0,200));
+ }
+ r=await req(`/api/workers/${work.user.id}/availability?date=${yesterday}&time=10:00&hours=1`);
+ ok('availability past slot unavailable',r.s===200&&r.j.requested?.available===false&&r.j.requested?.reason==='past',
+   JSON.stringify(r.j.requested).slice(0,220));
  const schedDay=dk(10);
- let x=await bk({date:schedDay,time:'09:00',hours:2,mode:'manual',workerId:work.user.id});
+ x=await bk({date:schedDay,time:'09:00',hours:2,mode:'manual',workerId:work.user.id});
  ok('sched job 09-11 created',x.s===201,JSON.stringify(x.j).slice(0,200)); const sj1=x.j.booking;
  x=await req(`/api/bookings/${sj1.id}/accept`,{m:'POST',t:work.token,b:{}});
  ok('sched job 09-11 accepted',x.s===200,JSON.stringify(x.j).slice(0,160));
@@ -464,5 +502,32 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  notifs=(await req('/api/notifications',{t:admin})).j;
  const an=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
  ok('admin alerted sick replacement',an.some(n=>/sjuk/i.test((n.title||'')+' '+(n.body||''))));
+ // ---- Profile grouping: Kommande / Klara / Avbokade, Gjorda av dig ----
+ const groupOrder={upcoming:0,completed:1,cancelled:2};
+ const custList=(await req('/api/bookings',{t:cust.token})).j;
+ ok('customer bookings grouped in date order',Array.isArray(custList)&&custList.length>0&&
+   custList.every((b,i)=>i===0||groupOrder[custList[i-1].viewer_group]<=groupOrder[b.viewer_group])&&
+   custList.filter(b=>b.viewer_group==='upcoming').every((b,i,a)=>i===0||`${a[i-1].date} ${a[i-1].time}`<=`${b.date} ${b.time}`)&&
+   custList.filter(b=>b.viewer_group==='completed').every((b,i,a)=>i===0||`${a[i-1].date} ${a[i-1].time}`>=`${b.date} ${b.time}`),
+   JSON.stringify(custList.slice(0,5).map(b=>[b.date,b.viewer_group])));
+ const custDone=custList.find(b=>b.id===b1.id);
+ ok('customer completed labelled Klart',custDone?.viewer_group==='completed'&&custDone?.viewer_group_label==='Klart'&&custDone?.done_label==='Klart',
+   JSON.stringify(custDone).slice(0,220));
+ ok('customer cancelled group present',custList.some(b=>b.viewer_group==='cancelled'&&b.viewer_group_label==='Avbokad'),
+   JSON.stringify(custList.filter(b=>b.viewer_group==='cancelled').slice(0,2)).slice(0,220));
+ const workList=(await req('/api/bookings',{t:work.token})).j;
+ const workDone=workList.find(b=>b.id===b1.id);
+ ok('worker completed labelled Gjort av dig',workDone?.viewer_group==='completed'&&
+   workDone?.viewer_group_label==='Gjort av dig'&&workDone?.done_label==='Gjort av dig'&&!('price' in workDone),
+   JSON.stringify(workDone).slice(0,260));
+ ok('worker upcoming first in date order',workList.length>0&&workList[0].viewer_group==='upcoming'&&
+   workList.every((b,i)=>i===0||groupOrder[workList[i-1].viewer_group]<=groupOrder[b.viewer_group]),
+   JSON.stringify(workList.slice(0,5).map(b=>[b.date,b.viewer_group])));
+ const work3List=(await req('/api/bookings',{t:work3.token})).j;
+ const skippedEntry=work3List.find(b=>b.id===qb.id);
+ ok('worker skipped job in Avbokade/skip, price hidden',!!skippedEntry&&
+   skippedEntry.viewer_group==='cancelled'&&skippedEntry.viewer_group_label==='Skippad av dig'&&
+   skippedEntry.skipped_by_me===true&&!('price' in skippedEntry)&&!('commission_amount' in skippedEntry),
+   JSON.stringify(skippedEntry).slice(0,300));
  console.log(`\nE2E ${results.filter(x=>x[1]).length}/${results.length} PASS`);
 }catch(e){console.error('E2E FAILED',e.message);console.error(log.slice(-3000));process.exitCode=1;}finally{srv.kill();try{fs.unlinkSync(db)}catch{}}})();
