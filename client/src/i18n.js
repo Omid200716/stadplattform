@@ -860,6 +860,8 @@ const EN = {
   'Koden har gått ut. Skicka en ny kod.': 'The code has expired. Send a new code.',
   'E-postleverantören avvisade utskicket: Key not found': 'The email provider rejected the send: Key not found',
   'Fel mobilnummer/e-post/användarnamn eller lösenord': 'Wrong mobile number/email/username or password',
+  'Inloggningen stämmer inte. Kund/arbetare: använd mobilnumret eller e-postadressen från registreringen. Admin: använd admin-användarnamnet. Kontrollera lösenordet och försök igen.':
+    'Login details do not match. Customer/worker: use the mobile number or email address from registration. Admin: use the admin username. Check the password and try again.',
   'Ange en riktig e-postadress': 'Enter a valid email address',
   'Ange en riktig e-postadress för e-postaktivering, eller välj SMS-kod i stället':
     'Enter a valid email address for email activation, or choose SMS code instead',
