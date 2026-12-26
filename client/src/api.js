@@ -28,24 +28,38 @@ export function clearSession() {
   try { sessionStorage.removeItem('dclean-booking-draft'); } catch { /* privat läge */ }
 }
 
+function sessionExpired(path) {
+  if (path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register')) return;
+  clearSession();
+  try { window.dispatchEvent(new Event('dclean:session-expired')); } catch { /* ingen window */ }
+}
+
 export async function api(path, options = {}) {
-  const res = await fetch(BASE + path, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(getToken() ? { Authorization: 'Bearer ' + getToken() } : {}),
-      ...(options.headers || {}),
-    },
-    body: options.body && typeof options.body !== 'string' && !(options.body instanceof FormData)
-      ? JSON.stringify(options.body) : options.body,
-  });
+  // Timeout: en hängande request ska aldrig ge en vy som "aldrig laddar".
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), options.timeoutMs || 30000);
+  let res;
+  try {
+    res = await fetch(BASE + path, {
+      ...options,
+      signal: options.signal || ctrl.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(getToken() ? { Authorization: 'Bearer ' + getToken() } : {}),
+        ...(options.headers || {}),
+      },
+      body: options.body && typeof options.body !== 'string' && !(options.body instanceof FormData)
+        ? JSON.stringify(options.body) : options.body,
+    });
+  } catch (err) {
+    const e = new Error(err?.name === 'AbortError'
+      ? 'Servern svarar långsamt. Vänta en stund och försök igen.'
+      : 'Kunde inte nå servern. Kontrollera uppkopplingen och försök igen.');
+    e.code = 'NETWORK'; throw e;
+  } finally { clearTimeout(timer); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    // Utgången/ogiltig session: rensa allt och låt appen gå till inloggning.
-    if (res.status === 401 && getToken() && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
-      clearSession();
-      try { window.dispatchEvent(new Event('dclean:session-expired')); } catch { /* ingen window */ }
-    }
+    if (res.status === 401) sessionExpired(path);
     const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.')); e.status = res.status; e.code = data.code || ''; e.data = data; throw e;
   }
   return data;
@@ -58,7 +72,8 @@ export async function apiUpload(path, formData) {
     body: formData,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) { const e = new Error(translateText(data.error || data.message || 'Uppladdningen misslyckades')); e.status = res.status; throw e; }
+  if (!res.ok) { if (res.status === 401) sessionExpired(path);
+    const e = new Error(translateText(data.error || data.message || 'Uppladdningen misslyckades')); e.status = res.status; throw e; }
   return data;
 }
 
