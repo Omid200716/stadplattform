@@ -1496,3 +1496,58 @@ footer.foot{background:rgba(255,255,255,.72);border-top:1px solid #ccfbf1}
   .id-facts{grid-template-columns:1fr 1fr}
   .id-face .qr-code{width:104px !important;height:104px !important}
 }
+
+/* ===== Meny exakt som gröna versionen =====
+   Vit bottenmeny, klassiska linjeikoner, korta etiketter,
+   aktiv grön pill, kompakt toppmeny, lugna admin-underflikar. */
+header.top{background:#fff;border-bottom:1px solid #d9f3ec;box-shadow:none;backdrop-filter:none}
+header.top .top-inner{max-width:980px;min-height:54px;padding:6px 14px;gap:8px}
+.top-nav{display:flex;align-items:center;gap:2px;margin-left:auto}
+.nav-link{
+  background:none;border:0;border-radius:999px;padding:8px 13px;
+  font-size:14.5px;font-weight:650;color:#3f5a56;line-height:1;white-space:nowrap;
+}
+.nav-link:hover{background:#f0fdfa;color:#0f766e}
+.nav-link.active{background:#ccfbf1;color:#0f766e;font-weight:800}
+.boot-splash{display:grid;place-items:center;padding:48px 16px}
+.boot-card{
+  background:#fff;border:1px solid #d9f3ec;border-radius:20px;padding:26px 22px;
+  display:grid;gap:12px;text-align:center;max-width:420px;width:100%;
+  box-shadow:0 2px 14px rgba(15,118,110,.08);
+}
+.boot-card strong{font-size:22px;color:#0f766e}
+.boot-card p{color:var(--muted)}
+/* Admin-underflikar: en lugn rad, aldrig trångt eller brutet */
+.tabs{
+  display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;scrollbar-width:none;
+  border-bottom:0;padding:2px 2px 10px;margin:14px 0 16px;
+  -webkit-overflow-scrolling:touch;
+}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{
+  flex:0 0 auto;padding:8px 14px;border-radius:999px;border:1px solid #d9f3ec;
+  background:#fff;color:#3f5a56;font-size:14px;font-weight:650;white-space:nowrap;
+}
+.tabs button.active{background:#0f766e;border-color:#0f766e;color:#fff;font-weight:800}
+@media (max-width:900px){
+  .mobile-bottom-nav{
+    background:#fff;border-top:1px solid #d9f3ec;backdrop-filter:none;
+    box-shadow:0 -6px 24px rgba(15,118,110,.10);
+    padding:6px 8px calc(6px + env(safe-area-inset-bottom));
+  }
+  .mobile-bottom-nav button{
+    min-height:56px;border-radius:999px;color:#5f7370;
+    font-size:11px;font-weight:700;gap:1px;padding:5px 2px;
+  }
+  .mobile-bottom-nav button .mobile-nav-icon{color:#7d9490}
+  .mobile-bottom-nav button.active{background:#ccfbf1;color:#0f766e;font-weight:850}
+  .mobile-bottom-nav button.active .mobile-nav-icon{color:#0f766e}
+  /* Kompakt topp på mobil: logga + klocka + språk + hjälp */
+  header.top .top-inner{min-height:52px;padding:6px 12px}
+  header.top .chip{display:none}
+  .lang-switch{margin-left:auto}
+}
+@media (max-width:380px){
+  .mobile-bottom-nav{padding-left:4px;padding-right:4px}
+  .mobile-bottom-nav button{font-size:10px;min-height:54px}
+}

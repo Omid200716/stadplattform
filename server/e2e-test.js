@@ -37,6 +37,15 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'070-222 33 44',password:'arbet123'}});ok('demo worker login phone format',r.s===200&&r.j.user?.role==='worker',JSON.stringify(r.j).slice(0,160));
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'nils@demo.se',password:'arbet123'}});ok('pending worker can login',r.s===200&&r.j.user?.status==='pending',JSON.stringify(r.j).slice(0,160));
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'okand@example.se',password:'fel'}});ok('login error is clear',r.s===401&&r.j.code==='INVALID_CREDENTIALS'&&/mobilnumret eller e-postadressen/.test(r.j.error),JSON.stringify(r.j));
+ // Regression 2026-12-26: saknad tjänst ska ge 400, aldrig krascha servern.
+ r=await req('/api/bookings',{m:'POST',t:(await req('/api/auth/login',{m:'POST',b:{identifier:'kund@demo.se',password:'kund123'}})).j.token,b:{date:'2027-01-10',time:'10:00',address:'Testgatan 1'}});
+ ok('booking without service 400 not crash',r.s===400,JSON.stringify(r.j).slice(0,160));
+ r=await req('/api/health'); ok('server alive after bad booking',r.s===200);
+ r=await req('/assets/index-OLDHASH.js'); ok('stale asset 404 not index.html',r.s===404);
+ const appSrc2=fs.readFileSync(path.join(__dirname,'../client/src/App.jsx'),'utf8');
+ ok('client no undefined money/SosButton/PrivatePhoto/getSocket',
+   appSrc2.includes('const money')&&appSrc2.includes('function SosButton')
+   &&appSrc2.includes('function PrivatePhoto')&&!appSrc2.includes('getSocket()'));
  // Admin Problem-krasch 2026-12-26: detailUser-state låg i Home men användes
  // i AdminPanel (ReferenceError direkt vid adminöppning). Regression + former.
  const appSrc=fs.readFileSync(path.join(__dirname,'../client/src/App.jsx'),'utf8');
@@ -601,7 +610,9 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  const soonStart=new Date(Date.now()+35*60e3); soonStart.setSeconds(0,0);
  const sp2=dtParts(soonStart);
  await openWide(work2.token,sp2.date);
- x=await bk({date:sp2.date,time:sp2.time,hours:1,mode:'manual',workerId:work2.user.id});
+ // Sent på kvällen: kortare uppdrag så det ryms före midnatt/arbetstidens slut.
+ const soonHours=sp2.time>='22:30'?0.5:1;
+ x=await bk({date:sp2.date,time:sp2.time,hours:soonHours,mode:'manual',workerId:work2.user.id});
  ok('soon job created',x.s===201,JSON.stringify(x.j).slice(0,220)); const soonB=x.j.booking;
  x=await req(`/api/bookings/${soonB.id}/accept`,{m:'POST',t:work2.token,b:{}});
  ok('soon job accepted',x.s===200,JSON.stringify(x.j).slice(0,180));
@@ -648,7 +659,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  let sickStart=new Date(Date.now()+25*60e3); sickStart.setSeconds(0,0);
  if(sickStart.getHours()>=23){sickStart=new Date(sickStart);sickStart.setDate(sickStart.getDate()+1);sickStart.setHours(0,20,0,0);}
  const skp=dtParts(sickStart); await openWide(work2.token,skp.date);
- x=await bk({date:skp.date,time:skp.time,hours:1,mode:'manual',workerId:work2.user.id});
+ x=await bk({date:skp.date,time:skp.time,hours:skp.time>='22:30'?0.5:1,mode:'manual',workerId:work2.user.id});
  ok('soon sick job created',x.s===201,JSON.stringify(x.j).slice(0,200)); const sickB=x.j.booking;
  x=await req(`/api/bookings/${sickB.id}/accept`,{m:'POST',t:work2.token,b:{travel_confirmed:true}});
  ok('soon sick job accepted',x.s===200,JSON.stringify(x.j).slice(0,200));

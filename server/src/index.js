@@ -1451,6 +1451,24 @@ function decorateBooking(row, viewer) {
       waiting: (counts.sent || 0) + (counts.seen || 0) };
   } catch { b.offers = null; }
   b.is_recurring = Boolean(b.recurring_id);
+  // Synlig matchningsstatus med skäl – ingen bokning ska vara tyst osynlig.
+  b.dispatch = (() => {
+    const hasLocation = b.lat != null && b.lng != null;
+    const base = { location_known: hasLocation,
+      location_source: b.location_source || (hasLocation ? 'saved' : ''),
+      offers_sent: b.offers?.sent || 0, offers_waiting: b.offers?.waiting || 0,
+      offers_expired: b.offers?.expired || 0, expires_at: b.offer_expires_at || '' };
+    if (b.status === 'cancelled') return { ...base, state: 'cancelled', label: 'Avbokad' };
+    if (b.worker_id) return { ...base, state: 'assigned', label: 'Städare accepterad' };
+    if (base.offers_waiting > 0) return { ...base, state: 'waiting',
+      label: `Väntar på städare – skickad till ${base.offers_waiting} arbetare` };
+    if (base.offers_sent > 0) return { ...base, state: 'expired',
+      label: 'Erbjudandet har gått ut utan accept – admin har fått besked' };
+    return { ...base, state: 'unassigned',
+      label: hasLocation
+        ? 'Ingen behörig städare nådd ännu – admin har fått besked'
+        : 'Adressen kunde inte placeras på kartan – admin hjälper till att matcha' };
+  })();
   // Enkel ordning i profilerna: Kommande / Klara (kund) eller
   // Gjorda av dig (arbetare) / Avbokade. Ett uppdrag arbetaren
   // skippade räknas som Avbokade/skip för hen, även om någon annan
@@ -1858,9 +1876,29 @@ function offerExpiresAt(booking, now = new Date()) {
 }
 function expireStaleOffers(now = new Date()) {
   try {
+    const stale = db.prepare(`SELECT DISTINCT booking_id FROM booking_offers
+      WHERE status IN ('sent','seen') AND expires_at<>'' AND expires_at<=?`)
+      .all(sqlTime(now));
     const res = db.prepare(`UPDATE booking_offers SET status='expired'
       WHERE status IN ('sent','seen') AND expires_at<>'' AND expires_at<=?`)
       .run(sqlTime(now));
+    // Bokning utan väntande erbjudanden ska aldrig bli tyst osynlig:
+    // admin larmas för manuell tilldelning, kunden ser statusen.
+    for (const { booking_id } of stale) {
+      const b = db.prepare(`SELECT * FROM bookings WHERE id=? AND status='pending'
+        AND worker_id IS NULL`).get(booking_id);
+      if (!b) continue;
+      const waiting = db.prepare(`SELECT COUNT(*) c FROM booking_offers
+        WHERE booking_id=? AND status IN ('sent','seen')`).get(booking_id).c;
+      if (waiting > 0) continue;
+      notifyAdmins('Bokning utan städare – erbjudandet gick ut',
+        `Bokning #${b.id} ${b.date} kl ${b.time} (${b.address || ''}) fick ingen accept ` +
+        'innan erbjudandet gick ut. Tilldela manuellt i Planering eller skicka nya erbjudanden.');
+      notify(b.customer_id, 'Vi letar fortfarande städare',
+        `Din bokning ${b.date} kl ${b.time} väntar fortfarande på en städare. ` +
+        'Admin har fått besked och hjälper till – du behöver inte göra något.');
+      recordEvent(b.id, null, 'offers_expired', 'Erbjudanden gick ut utan accept – admin larmad');
+    }
     return res.changes || 0;
   } catch { return 0; }
 }
@@ -3957,8 +3995,13 @@ const bookingSelect =`
   LEFT JOIN payments p ON p.id=(SELECT MIN(p2.id) FROM payments p2 WHERE p2.booking_id=b.id)`;
 
 app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka städning'), requireSmsVerified('boka städning'), requireProfileComplete('boka städning'), async (req, res) => {
-  const { serviceId, date, time, hours, address, notes, postal_code, city, mode, workerId,
+  const { date, time, hours, address, notes, postal_code, city, mode,
     paymentMethod, swishNumber } = req.body || {};
+  const serviceId = Number(req.body?.serviceId ?? req.body?.service_id);
+  const workerId = Number(req.body?.workerId ?? req.body?.worker_id
+    ?? req.body?.requested_worker_id) || null;
+  if (!Number.isInteger(serviceId) || serviceId <= 0)
+    return res.status(400).json({ error: 'Välj en tjänst för bokningen.' });
   // Fototillstånd är ett aktivt val vid bokning: bara true/1 betyder ja.
   // Utan tillstånd får arbetaren inte ladda upp före/efter-bilder.
   const photoConsent = [true, 1, '1', 'true'].includes(req.body?.photoConsent ?? req.body?.photo_consent) ? 1 : 0;
@@ -3975,10 +4018,10 @@ app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka stä
   const bookingMode = mode === 'manual'? 'manual': 'auto';
   let chosenWorker = null;
   if (bookingMode === 'manual') {
-    chosenWorker = db.prepare("SELECT * FROM users WHERE id=? AND role= 'worker'AND status= 'approved'AND (phone_verified=1 OR email_verified=1 OR bankid_verified=1) AND COALESCE(id_card_status, 'active')<>'blocked'").get(workerId);
+    chosenWorker = workerId ? db.prepare("SELECT * FROM users WHERE id=? AND role= 'worker'AND status= 'approved'AND (phone_verified=1 OR email_verified=1 OR bankid_verified=1) AND COALESCE(id_card_status, 'active')<>'blocked'").get(workerId) : null;
     if (!workerReady(chosenWorker)) return res.status(400).json({ error: 'Välj en godkänd städare med komplett profil'});
   }
-  const h = Math.max(1, Math.min(12, Number(hours) || 2));
+  const h = Math.max(0.5, Math.min(12, Number(hours) || 2));
   let calendarCheck = null;
   if (bookingMode === 'manual') {
     calendarCheck = workerAvailabilityForSlot(chosenWorker, date, time, h, null,
@@ -4513,8 +4556,12 @@ app.get('/api/admin/problem-center', auth, requireRole('admin'), (req, res) => {
     FROM booking_skips sk LEFT JOIN bookings b ON b.id=sk.booking_id
     LEFT JOIN users w ON w.id=sk.worker_id
     WHERE sk.skip_window='late' ORDER BY sk.id DESC LIMIT 50`).all();
+  expireStaleOffers();
+  // Otilldelad = nära i tid ELLER utan väntande erbjudanden (aldrig osynlig).
   const unassigned = db.prepare(bookingSelect + `WHERE b.status='pending' AND b.worker_id IS NULL
-      AND b.date<=? ORDER BY b.date, b.time LIMIT 50`).all(addDays(todayStr(), 2))
+      AND (b.date<=? OR NOT EXISTS (SELECT 1 FROM booking_offers bo
+        WHERE bo.booking_id=b.id AND bo.status IN ('sent','seen')))
+      ORDER BY b.date, b.time LIMIT 50`).all(addDays(todayStr(), 2))
     .map(b => decorateBooking(b, req.user));
   res.json({ counts: { complaints: complaints.length, sos: sos.length,
       late_skips: lateSkips.length, unassigned: unassigned.length,
@@ -8948,12 +8995,21 @@ app.delete('/api/admin/services/:id', auth, requireRole('admin'), (req, res) => 
 // Statisk frontend i produktion (om byggd)
 const clientDist = path.join(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDist)) {
-  app.use(express.static(clientDist));
+  // Hashed assets är oföränderliga; index.html får aldrig cachas, annars
+  // kan mobilen köra gammal JS efter en deploy (vit/kaotisk sida).
+  app.use('/assets', express.static(path.join(clientDist, 'assets'),
+    { immutable: true, maxAge: '1y' }));
+  app.use(express.static(clientDist, { setHeaders: (res, filePath) => {
+    if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
+  } }));
   app.get('*', (req, res) => {
-    // Privata uppladdningar (dokument, före/efter-bilder, chatt) serveras
-    // aldrig statiskt/publikt – bara via autentiserade API-endpoints.
-    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/'))
+    // Privata uppladdningar serveras aldrig statiskt/publikt. Saknade
+    // filer (t.ex. gammal hashed bundle) ska ge 404, inte index.html –
+    // annars dör appen tyst med MIME-fel i stället för att ladda om.
+    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')
+        || path.extname(req.path))
       return res.status(404).json({ error: 'Hittades inte'});
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(clientDist, 'index.html'));
   });
 }
