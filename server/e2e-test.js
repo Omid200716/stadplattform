@@ -4,8 +4,20 @@ const { spawn } = require('child_process'); const fs=require('fs'); const os=req
 const port=4317, base=`http://127.0.0.1:${port}`, db=path.join(os.tmpdir(),`dclean-e2e-${Date.now()}.sqlite`);
 const env={...process.env,PORT:String(port),DB_PATH:db,ADMIN_USERNAME:'Admin2026',ADMIN_PASSWORD:'AdminPass123',JWT_SECRET:'e2e-secret',EMAIL_PROVIDER:'test',SMS_PROVIDER:'test',VOICE_PROVIDER:'test',BANKID_TEST_MODE:'1',SWISH_TEST_MODE:'1',EMAIL_CODE_RESEND_COOLDOWN_SECONDS:'0',PASSWORD_RESET_RESEND_COOLDOWN_SECONDS:'0',NODE_ENV:'test',DCLEAN_ALLOW_TIME_SIMULATION:'1'};
 delete env.DATABASE_URL; delete env.SUPABASE_DB_PASSWORD;
-const srv=spawn(process.execPath,[path.join(__dirname,'src/index.js')],{env,stdio:['ignore','pipe','pipe']});
-let log=''; srv.stdout.on('data',d=>log+=d); srv.stderr.on('data',d=>log+=d);
+let srv=null, log='';
+function startServer(extraEnv={}){
+ srv=spawn(process.execPath,[path.join(__dirname,'src/index.js')],
+  {env:{...env,...extraEnv},stdio:['ignore','pipe','pipe']});
+ srv.stdout.on('data',d=>log+=d); srv.stderr.on('data',d=>log+=d);
+ return srv;
+}
+async function stopServer(){
+ if(!srv||srv.exitCode!==null)return;
+ const exited=new Promise(resolve=>srv.once('exit',resolve));
+ srv.kill(); await Promise.race([exited,new Promise(r=>setTimeout(r,5000))]);
+ if(srv.exitCode===null)srv.kill('SIGKILL');
+}
+startServer();
 const results=[]; const ok=(n,c,x='')=>{results.push([n,!!c,x]); console.log(`${c?'PASS':'FAIL'} ${n}${x?' — '+x:''}`); if(!c) throw new Error(n+' '+x);};
 async function req(p,{m='GET',t,b,form}={}){const r=await fetch(base+p,{method:m,headers:{...(t?{Authorization:'Bearer '+t}:{}),...(b?{'Content-Type':'application/json'}:{})},body:form||(b?JSON.stringify(b):undefined)});const txt=await r.text();let j;try{j=JSON.parse(txt)}catch{j={raw:txt}}return{s:r.status,j};}
 const forbiddenKeys=(obj,keys)=>{if(!obj||typeof obj!=='object')return false;
@@ -15,7 +27,8 @@ const CUSTOMER_PRICE_KEYS=['customer_paid','work_price','material_amount','check
 const png=Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000000020001e221bc330000000049454e44ae426082','hex');
 function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,v]of Object.entries(fields))f.append(k,v);if(fileField)f.append(fileField,new Blob([data],{type}),name);return f;}
 (async()=>{try{
- for(let i=0;i<60;i++){try{const r=await req('/api/health');if(r.s===200)break;}catch{} await new Promise(r=>setTimeout(r,250));}
+ const waitHealth=async()=>{for(let i=0;i<60;i++){try{const r=await req('/api/health');if(r.s===200)return;}catch{} await new Promise(r=>setTimeout(r,250));}throw new Error('server did not start');};
+ await waitHealth();
  let r=await req('/api/auth/login',{m:'POST',b:{identifier:'Admin2026',password:'AdminPass123'}}); ok('admin login',r.s===200&&r.j.token); const admin=r.j.token;
  for(const identifier of['admin2026','ADMIN2026',' Admin2026 ']){r=await req('/api/auth/login',{m:'POST',b:{identifier,password:'AdminPass123'}});ok('admin login case-insensitive '+identifier.trim(),r.s===200&&r.j.user?.role==='admin',JSON.stringify(r.j).slice(0,160));}
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'KUND@DEMO.SE',password:'kund123'}});ok('demo customer login email case-insensitive',r.s===200&&r.j.user?.role==='customer',JSON.stringify(r.j).slice(0,160));
@@ -218,7 +231,9 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req('/api/auth/change-password',{m:'POST',t:r.j.token,b:{current_password:temp,new_password:'NewSecret123'}});ok('force change password',r.s===200);
  r=await req(`/api/admin/users/${cust.user.id}`,{m:'PUT',t:admin,b:{email:'e2e.kund2@example.se',phone:'0701234503'}});ok('admin change email/phone',r.s===200,JSON.stringify(r.j).slice(0,160));
  r=await req('/api/auth/forgot-password',{m:'POST',b:{email:'e2e.kund2@example.se'}});const code=r.j.password_reset?.test_code;ok('forgot code',!!code,JSON.stringify(r.j).slice(0,160));
- r=await req('/api/auth/reset-password',{m:'POST',b:{email:'e2e.kund2@example.se',code,new_password:'ResetSecret123'}});ok('reset password',r.s===200&&!!r.j.token);
+ const custTokenBeforeReset=cust.token;
+ r=await req('/api/auth/reset-password',{m:'POST',b:{email:'e2e.kund2@example.se',code,new_password:'ResetSecret123'}});ok('reset password',r.s===200&&!!r.j.token);cust.token=r.j.token;
+ r=await req('/api/me',{t:custTokenBeforeReset});ok('old session invalidated by password reset',r.s===401&&r.j.code==='SESSION_EXPIRED',JSON.stringify(r.j).slice(0,160));
  r=await req('/api/admin/audit-log?limit=100',{t:admin});ok('audit log',r.s===200&&r.j.entries?.length>3);
  // AI assistant + escalation both roles
  for(const u of[cust,work]){r=await req('/api/support/assistant',{m:'POST',t:u.token,b:{message:'Hur reklamerar jag och får pengar tillbaka?'}});ok('AI answer '+u.user.role,r.s<300&&!!r.j.answer);}
@@ -536,5 +551,48 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    skippedEntry.viewer_group==='cancelled'&&skippedEntry.viewer_group_label==='Skippad av dig'&&
    skippedEntry.skipped_by_me===true&&!('price' in skippedEntry)&&!('commission_amount' in skippedEntry),
    JSON.stringify(skippedEntry).slice(0,300));
+ // Admin password rotation: changed ADMIN_PASSWORD + username case in
+ // env, restart on same DB (simulates Render redeploy). Old password and
+ // old session must fail; new password works case-insensitively.
+ const oldAdminToken=admin;
+ await stopServer();
+ // Simulate legacy live DB: canonical admin blocked + a case-variant
+ // duplicate row with the old password shadowing case-insensitive login.
+ {const {DatabaseSync}=require('node:sqlite');
+  const bcrypt=require(path.join(__dirname,'node_modules','bcryptjs'));
+  const raw=new DatabaseSync(db);
+  raw.prepare("UPDATE users SET account_blocked=1 WHERE username='Admin2026'").run();
+  raw.prepare(`INSERT INTO users(name,email,username,password_hash,role,status)
+    VALUES('Duplicate Admin','duplicate-admin@example.se','ADMIN2026',?,'admin','approved')`)
+    .run(bcrypt.hashSync('AdminPass123',10));
+  raw.close();}
+ startServer({ADMIN_USERNAME:'admin2026',ADMIN_PASSWORD:'RotatedAdminPass456'});
+ await waitHealth();
+ r=await req('/api/auth/login',{m:'POST',b:{identifier:'ADMIN2026',password:'AdminPass123'}});
+ ok('admin old password fails after rotation restart',r.s===401&&r.j.code==='INVALID_CREDENTIALS',JSON.stringify(r.j).slice(0,180));
+ r=await req('/api/auth/login',{m:'POST',b:{identifier:'admin2026',password:'RotatedAdminPass456'}});
+ ok('admin new password works after rotation restart',r.s===200&&r.j.user?.role==='admin'&&!!r.j.token,JSON.stringify(r.j).slice(0,180));
+ const rotatedAdminToken=r.j.token;
+ r=await req('/api/me',{t:oldAdminToken});
+ ok('admin old session invalidated by rotation',r.s===401&&r.j.code==='SESSION_EXPIRED',JSON.stringify(r.j).slice(0,180));
+ r=await req('/api/me',{t:rotatedAdminToken});
+ ok('admin new session works after rotation',r.s===200&&r.j.user?.role==='admin',JSON.stringify(r.j).slice(0,180));
+ // Restart again with same env: no needless session invalidation.
+ await stopServer();
+ startServer({ADMIN_USERNAME:'admin2026',ADMIN_PASSWORD:'RotatedAdminPass456'});
+ await waitHealth();
+ r=await req('/api/me',{t:rotatedAdminToken});
+ ok('admin session survives restart without password change',r.s===200&&r.j.user?.role==='admin',JSON.stringify(r.j).slice(0,180));
+ r=await req('/api/auth/login',{m:'POST',b:{identifier:'Admin2026',password:'RotatedAdminPass456'}});
+ ok('admin rotated password still works case-insensitive',r.s===200&&r.j.user?.role==='admin',JSON.stringify(r.j).slice(0,180));
+ // Renaming ADMIN_USERNAME renames the same env-managed account instead
+ // of leaving the old username/password alive as a second admin.
+ await stopServer();
+ startServer({ADMIN_USERNAME:'NewAdmin2027',ADMIN_PASSWORD:'RenamedAdminPass789'});
+ await waitHealth();
+ r=await req('/api/auth/login',{m:'POST',b:{identifier:'admin2026',password:'RotatedAdminPass456'}});
+ ok('old admin username fails after rename restart',r.s===401,JSON.stringify(r.j).slice(0,180));
+ r=await req('/api/auth/login',{m:'POST',b:{identifier:'newadmin2027',password:'RenamedAdminPass789'}});
+ ok('renamed admin login works case-insensitive',r.s===200&&r.j.user?.role==='admin'&&r.j.user?.username==='NewAdmin2027',JSON.stringify(r.j).slice(0,180));
  console.log(`\nE2E ${results.filter(x=>x[1]).length}/${results.length} PASS`);
-}catch(e){console.error('E2E FAILED',e.message);console.error(log.slice(-3000));process.exitCode=1;}finally{srv.kill();try{fs.unlinkSync(db)}catch{}}})();
+}catch(e){console.error('E2E FAILED',e.message);console.error(log.slice(-3000));process.exitCode=1;}finally{if(srv)srv.kill();try{fs.unlinkSync(db)}catch{}}})();
