@@ -44,6 +44,25 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('admin detailUser state in AdminPanel',/const \[detailUser, setDetailUser\] = useState\(null\)/.test(adminPanelSrc));
  ok('problem center defensive defaults',appSrc.includes('adminRows(data.sos)')&&appSrc.includes('adminRows(data.complaints)')&&appSrc.includes('adminObject(data.counts)'));
  ok('error boundary safe logging',appSrc.includes('componentDidCatch(error, info)')&&appSrc.includes('componentStack: safe(info?.componentStack, 1200)'));
+ // Grön enkel modell: exakt bottenmenyordning per roll, ID-kort robust.
+ const bottomSrc=appSrc.slice(appSrc.indexOf('const bottomItems'),appSrc.indexOf('const openWorker'));
+ const labelsIn=(src)=>[...src.matchAll(/label: '([^']+)'/g)].map(m=>m[1]);
+ ok('customer bottom nav Hem/Bokningar/Meddelanden/Konto',
+   JSON.stringify(labelsIn(bottomSrc.slice(bottomSrc.indexOf("user.role === 'customer'"),bottomSrc.indexOf("] : [",bottomSrc.indexOf("user.role === 'customer'")))))===JSON.stringify(['Hem','Bokningar','Meddelanden','Konto']));
+ ok('worker bottom nav Uppdrag/Schema/Saldo/Konto',
+   JSON.stringify(labelsIn(bottomSrc.slice(bottomSrc.lastIndexOf("] : ["))))===JSON.stringify(['Uppdrag','Schema','Saldo','Konto']));
+ ok('admin bottom nav Problem/Planering/Bokningar/Kunder/Arbetare/Konto',
+   JSON.stringify(labelsIn(bottomSrc.slice(bottomSrc.indexOf("user.role === 'admin'"),bottomSrc.indexOf("user.role === 'customer'"))))===JSON.stringify(['Problem','Planering','Bokningar','Kunder','Arbetare','Konto']));
+ const cssSrc=fs.readFileSync(path.join(__dirname,'../client/src/styles.css'),'utf8');
+ ok('green model CSS light bg white cards green buttons',
+   cssSrc.includes('linear-gradient(180deg,#ccfbf1 0,#f0fdfa 240px')&&cssSrc.includes('--teal:#0d9488')&&cssSrc.includes('--teal-dark:#0f766e'));
+ ok('worker ID card flip button + photo fallback + error retry',
+   appSrc.includes('Visa baksidan')&&appSrc.includes('onError={() => setBroken(true)}')&&
+   appSrc.includes('ID-kortet kunde inte visas')&&appSrc.includes('avatar-initials'));
+ ok('worker ID card back facts complete',
+   ['Nivå','Betyg','Erfarenhet','Språk','Område','Status'].every(x=>appSrc.includes(`['${x}'`)));
+ ok('worker home is Uppdrag without duplicate saldo menu',
+   appSrc.includes('<PageHeader title="Uppdrag"')&&!appSrc.includes("label: 'Saldo', hint: income?.payroll"));
  r=await req('/api/admin/problem-center',{t:admin});
  ok('admin problem center empty/partial shape',r.s===200&&['complaints','sos','late_skips','unassigned'].every(k=>Array.isArray(r.j[k]))&&
    r.j.counts.total===r.j.complaints.length+r.j.sos.length+r.j.late_skips.length+r.j.unassigned.length&&
