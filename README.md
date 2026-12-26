@@ -1050,7 +1050,7 @@ Blueprint-tjänster). Databasen i Supabase påverkas inte.
 |---|---|
 | `/api/health` svarar `database:"sqlite"` | `DATABASE_URL` saknas/felstavad i Render → Environment. Datan raderas då vid varje omdeploy. |
 | Sidan laddar aldrig / 502 | Supabase-projektet är pausat (våck det i panelen) eller fel lösenord i `DATABASE_URL`. Kolla Renders **Logs**. |
-| Admin-inloggning fungerar inte | `ADMIN_PASSWORD` sattes efter första deploy – ändra i Render → Environment och deploya om; kontot uppdateras vid start. |
+| Admin-inloggning fungerar inte | Ändra `ADMIN_USERNAME`/`ADMIN_PASSWORD` i Render → Environment och deploya om. Vid start synkas det befintliga adminkontot mot miljövariablerna (även vid bytt användarnamn/skiftläge), gamla lösenordet slutar fungera och gamla adminsessioner ogiltigförklaras. Inloggning med användarnamnet är skiftlägesokänslig. |
 | Första besöket tar ~1 minut | Normalt på gratisplanen (tjänsten vaknar). |
 
 ## Arbetarkalender
