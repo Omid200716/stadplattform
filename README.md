@@ -1419,3 +1419,22 @@ bekräftelsesida.
   `POST /api/admin/payroll/process-due`,
   `POST /api/admin/payroll/:period/workers/:workerId/mark-paid`,
   `GET /api/admin/payroll/:period/export.csv`.
+
+## Datumordning (Europe/Stockholm)
+
+- Alla bokningsdatum/-tider är svensk lokaltid, oavsett serverns
+  tidszon. Passerade datum går aldrig att boka: är det 26 december
+  går 25 december inte, och idag går bara tider som fortfarande
+  ligger framför oss. Servern svarar `400 PAST_DATE_TIME`.
+- Samma regel gäller manuell bokning, snabbokning, återkommande
+  start/återupptagning, boka igen med valt datum, accept av
+  erbjudande, admin-tilldelning och arbetarens kalenderundantag
+  (passerad dag, eller idag med passerad start-/sluttid).
+  Kalendern i appen stänger passerade dagar och tider.
+- Enkel ordning i profilerna: kunden ser **Kommande**, **Klara**
+  och **Avbokade**; arbetaren ser **Kommande**, **Gjorda av dig**
+  och **Avbokade / skip**. Kommande ligger närmast först, klara
+  och avbokade med senaste datum först. Ett uppdrag arbetaren
+  skippade ligger under Avbokade/skip med texten ”Skippad av dig”,
+  även om någon annan senare gjorde det. Klara uppdrag märks
+  tydligt ”Klart” för kunden och ”Gjort av dig” för arbetaren.
