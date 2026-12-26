@@ -154,13 +154,13 @@ Registreringen sker i **två steg** för både kund och arbetare:
   **avsluta** när jobbet är klart.
 - **Nivå (Brons/Silver/Guld):** arbetarpanelen visar aktuell nivå och
   exakt vad som krävs för nästa (jobb/recensioner/betyg kvar).
-- **Saldo (egen sida):** bara fyra tydliga kort – tjänat efter skatt
-  stort, nästa lön den 27:e med belopp efter skatt, bokade timmar
-  denna vecka/månad och kommande arvode efter skatt. Knappar leder
-  till egna sidor för lönespecifikationer, uppdragshistorik och
-  inkomstmål. Skatt 32 % dras automatiskt i beräkningarna; ingen
-  skatteslider och ingen synlighet på saldosidan. Serviceavgift
-  standard 15 %.
+- **Saldo (egen sida):** mycket enkelt – tjänat efter skatt stort,
+  nästa lön den 27:e med belopp efter skatt och en liten rad med
+  uppdrag/timmar denna månad. Knappar leder bara till
+  lönespecifikationer och uppdragshistorik (inkomstmål finns under
+  Konto). Skatt 32 % och serviceavgift är redan dragna i beloppen.
+  Arbetaren ser aldrig kundens exakta betalning, bara sin egen del;
+  kunden ser totalen inklusive serviceavgift och admin ser allt.
 - **Rättvis synlighet (Rekommenderade):** katalogens standardordning är
   en förklarad poäng 0–100: betyg/feedback (Bayes-utjämnat så en enda
   recension inte dominerar), antal recensioner, slutförda jobb,
@@ -1365,8 +1365,9 @@ bekräftelsesida.
 
 - **Erbjudande (egen sida + popup):** exakt adress, restidskort
   (grön/gul/röd: föregående adress → nästa adress, avstånd, restid,
-  buffert, ledig lucka, åk senast) och arvode med kundpris,
-  serviceavgift, skatt och kvar efter skatt. Knapparna är
+  buffert, ledig lucka, åk senast) och arbetarens egen del före
+  skatt (serviceavgift redan dragen), skatt och kvar efter skatt.
+  Kundens exakta pris visas aldrig för arbetaren. Knapparna är
   **Jag hinner – acceptera** (ett tryck) och
   **För tight – skicka vidare** (ingen påföljd).
 - **Smart dagsplanering** (`GET /api/worker/day-plan?date=`): dagens
@@ -1395,22 +1396,23 @@ bekräftelsesida.
   månadens lön den 27:e; släppt efter 20:e ingår i nästa månads lön.
   Sen reklamationslösning efter att en periods lön körts rullar
   vidare till nästa öppna period.
-- **Arbetare – Saldo:** fyra kort (tjänat efter skatt, nästa lön
-  27:e, bokade timmar, kommande arvode) och egna sidor för
-  lönespecifikationer, uppdragshistorik och inkomstmål.
-- **Lönespecifikationer** på egen sida per månad: alla uppdrag med
-  kundpris, arbetspris, material, serviceavgift, återbetalning,
-  dricks, brutto, skatt och kvar efter skatt, status
-  samlas/klar/utbetald samt utskrift/PDF-vy. Notis i app + e-post
-  när specifikationen är klar efter brytdatumet och när lönen
-  betalats ut.
+- **Arbetare – Saldo:** tjänat efter skatt stort, nästa lön 27:e
+  och en liten rad med uppdrag/timmar denna månad. Egna sidor för
+  lönespecifikationer och uppdragshistorik.
+- **Lönespecifikationer** på egen sida per månad: arbetarens del
+  före skatt, serviceavgiften som en enda månadstotal (redan
+  dragen, aldrig per uppdrag), skatt och kvar efter skatt.
+  Varje uppdragsrad visar bara netto efter skatt. Kundens total
+  visas aldrig. Status samlas/klar/utbetald samt utskrift/PDF-vy.
+  Notis i app + e-post när specifikationen är klar efter
+  brytdatumet och när lönen betalats ut.
 - **Admin – Lön den 27:e:** välj period, se arbetare och summor,
   kör förfallen lön, markera enskild arbetare betald (inte före
   lönedagen) och exportera CSV. Scheduler/lazy-process skapar
   lönespecar och notifierar efter brytdatum; själva utbetalningen
   körs av admin (testläge tills bankavtal kopplats).
 - Skatt **32 %** dras automatiskt i beräkningarna; belopp i appen
-  visas efter skatt och lönespecifikationen visar hela uppdelningen.
+  visas efter skatt; lönespecifikationen visar arbetarens del, månadens serviceavgift, skatt och netto.
 - API: `GET /api/worker/payroll`, `GET /api/worker/payslips`,
   `GET /api/worker/payslips/:period`, `GET /api/payroll/calendar`,
   `GET /api/admin/payroll?period=YYYY-MM`,
