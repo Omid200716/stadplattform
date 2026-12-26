@@ -76,19 +76,21 @@ function seed() {
 // Admin-konto för Dclean. Användarnamn/lösenord sätts i server/.env
 // (ADMIN_USERNAME / ADMIN_PASSWORD) – lösenordet sparas bara som bcrypt-hash.
 function ensureAdmin() {
-  const username = process.env.ADMIN_USERNAME || 'Omid2020';
+  const username = String(process.env.ADMIN_USERNAME || 'Omid2020').trim();
   const password = process.env.ADMIN_PASSWORD || '';
   if (!password) return; // sätt ADMIN_PASSWORD i .env för att aktivera kontot
   // När riktig admin är konfigurerad ska demo-admin aldrig kunna logga in.
   db.prepare(`UPDATE users SET status='rejected', password_hash=?
-    WHERE email='admin@stad.se' AND (username IS NULL OR username<>?)`)
+    WHERE LOWER(email)='admin@stad.se'
+      AND (username IS NULL OR LOWER(username)<>LOWER(?))`)
     .run(bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10), username);
-  const existing = db.prepare('SELECT id FROM users WHERE username=?').get(username);
+  const existing = db.prepare(
+    'SELECT id FROM users WHERE LOWER(username)=LOWER(?)').get(username);
   if (existing) {
-    db.prepare(`UPDATE users SET password_hash=?, role=?, status=?,
+    db.prepare(`UPDATE users SET username=?, password_hash=?, role=?, status=?,
       phone_verified=1, phone_verified_at=COALESCE(NULLIF(phone_verified_at,''), datetime('now'))
       WHERE id=?`)
-      .run(bcrypt.hashSync(password, 10), 'admin', 'approved', existing.id);
+      .run(username, bcrypt.hashSync(password, 10), 'admin', 'approved', existing.id);
   } else {
     db.prepare(`INSERT INTO users(name,email,username,password_hash,role,status,bio,city,area,
         phone_verified,phone_verified_at)

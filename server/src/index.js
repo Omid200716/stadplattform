@@ -2380,8 +2380,11 @@ async function issueEmailCode(user, { enforceCooldown = true } = {}) {
 function findUserByIdentifier(identifier) {
   const id = String(identifier || '').trim();
   if (!id) return null;
-  let user = db.prepare('SELECT * FROM users WHERE email=? OR username=?')
-    .get(id.toLowerCase(), id);
+  // E-post och användarnamn är skiftlägesokänsliga: Admin2026,
+  // admin2026 och ADMIN2026 ska hitta samma konto (även i Postgres).
+  let user = db.prepare(`SELECT * FROM users
+    WHERE LOWER(email)=LOWER(?) OR LOWER(username)=LOWER(?)`)
+    .get(id, id);
   if (!user && isValidSwedishMobile(id)) {
     const normalized = normalizeSwedishMobile(id);
     const matches = db.prepare("SELECT * FROM users WHERE role IN ('customer','worker')").all()
@@ -2572,7 +2575,10 @@ app.post('/api/auth/login', (req, res) => {
   const { email, identifier, password } = req.body || {};
   const user = findUserByIdentifier(identifier || email || '');
   if (!user || !bcrypt.compareSync(password || '', user.password_hash))
-    return res.status(401).json({ error: 'Fel mobilnummer/e-post/användarnamn eller lösenord' });
+    return res.status(401).json({
+      error: 'Inloggningen stämmer inte. Kund/arbetare: använd mobilnumret eller e-postadressen från registreringen. Admin: använd admin-användarnamnet. Kontrollera lösenordet och försök igen.',
+      code: 'INVALID_CREDENTIALS',
+    });
   if (user.account_blocked)
     return res.status(403).json({ error: 'Kontot är spärrat av Dclean admin. Kontakta Dclean om du tror att det är ett misstag.',
       code: 'ACCOUNT_BLOCKED', account_blocked: true, blocked: true,
