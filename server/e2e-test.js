@@ -64,6 +64,89 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    ['support','/api/admin/support/tickets',j=>Array.isArray(j)||Array.isArray(j.tickets)],
    ['audit','/api/admin/audit-log',j=>Array.isArray(j)||Array.isArray(j.entries)],
  ]){r=await req(path2,{t:admin});ok('admin page data shape '+name,r.s===200&&check(r.j),JSON.stringify(r.j).slice(0,220));}
+
+ // ---- Testa som kund/arbetare: hela flödet kund -> arbetare -> admin ----
+ r=await req('/api/config'); ok('config test accounts enabled',r.j.testAccountsEnabled===true,JSON.stringify(r.j.testAccountsEnabled));
+ const demoCustToken=(await req('/api/auth/login',{m:'POST',b:{identifier:'kund@demo.se',password:'kund123'}})).j.token;
+ r=await req('/api/admin/test-accounts/worker/session',{m:'POST',t:demoCustToken});
+ ok('non-admin cannot start test session',r.s===403,JSON.stringify(r.j).slice(0,160));
+ r=await req('/api/admin/test-accounts/worker/session',{m:'POST',t:admin});
+ ok('admin Testa som arbetare',r.s===200&&r.j.user?.role==='worker'&&r.j.user?.is_test_account===true&&
+   r.j.impersonation?.can_return===true&&!JSON.stringify(r.j).includes('password_hash'),JSON.stringify(r.j).slice(0,240));
+ let testWork={token:r.j.token,user:r.j.user};
+ r=await req('/api/me/profile-completion',{t:testWork.token});
+ ok('test worker profile 100%',r.j.profile_completion?.percent===100,JSON.stringify(r.j.profile_completion?.missing));
+ r=await req('/api/worker/eligibility',{t:testWork.token});
+ ok('test worker eligibility ready',r.j.eligibility?.ready===true&&r.j.eligibility?.can_receive_offers===true&&
+   r.j.eligibility?.reasons?.length===0,JSON.stringify(r.j.eligibility));
+ r=await req('/api/test-session/switch',{m:'POST',t:testWork.token,b:{role:'customer'}});
+ ok('switch test worker -> test customer',r.s===200&&r.j.user?.role==='customer'&&r.j.user?.is_test_account===true);
+ let testCust={token:r.j.token,user:r.j.user};
+ r=await req('/api/me/profile-completion',{t:testCust.token});
+ ok('test customer profile 100%',r.j.profile_completion?.percent===100,JSON.stringify(r.j.profile_completion?.missing));
+ const testServices=(await req('/api/services')).j; const testSid=(Array.isArray(testServices)?testServices:testServices.services)[0].id;
+ const dPlus=(n)=>new Date(Date.now()+864e5*n).toISOString().slice(0,10);
+ const testBook=async(mode,date)=>{const x=await req('/api/bookings',{m:'POST',t:testCust.token,b:{
+   serviceId:testSid,date,time:'10:00',hours:2,address:'Testgatan 1',postal_code:'21134',city:'Malmö',
+   mode,...(mode==='manual'?{workerId:testWork.user.id}:{}),paymentMethod:'swish',
+   supplies_choice:'worker',entry_mode:'home',photoConsent:true,lat:55.605,lng:13.003}});
+  ok('test customer '+mode+' booking',x.s===201&&x.j.eligible_workers>=1,JSON.stringify(x.j).slice(0,240));return x.j.booking;};
+ const tbManual=await testBook('manual',dPlus(2));
+ const tbQuick=await testBook('auto',dPlus(4));
+ r=await req('/api/test-session/switch',{m:'POST',t:testCust.token,b:{role:'worker'}});
+ ok('switch test customer -> test worker',r.s===200&&r.j.user?.id===testWork.user.id);
+ testWork={token:r.j.token,user:r.j.user};
+ let testAvail=(await req('/api/bookings/available',{t:testWork.token})).j;
+ ok('manual booking immediately in worker Lediga uppdrag',testAvail.some(b=>b.id===tbManual.id&&b.manual_request===true&&b.offer?.status==='sent'),
+   JSON.stringify(testAvail.map(b=>[b.id,b.manual_request,b.offer?.status])));
+ ok('quick booking immediately in worker Lediga uppdrag',testAvail.some(b=>b.id===tbQuick.id&&b.offer?.status==='sent'),
+   JSON.stringify(testAvail.map(b=>[b.id,b.offer?.status])));
+ let testMine=(await req('/api/bookings',{t:testWork.token})).j;
+ ok('manual request in worker Mina uppdrag',testMine.some(b=>b.id===tbManual.id&&b.viewer_group==='upcoming'&&!('price' in b)),
+   JSON.stringify(testMine.map(b=>[b.id,b.status,b.viewer_group])));
+ r=await req('/api/worker/offers',{t:testWork.token});
+ ok('worker offers include manual+quick',r.j.offers?.some(o=>o.booking_id===tbManual.id)&&r.j.offers?.some(o=>o.booking_id===tbQuick.id),
+   JSON.stringify((r.j.offers||[]).map(o=>o.booking_id)));
+ r=await req(`/api/bookings/${tbQuick.id}/accept`,{m:'POST',t:testWork.token,b:{}});
+ ok('test worker accepts quick booking',r.s===200,JSON.stringify(r.j).slice(0,180));
+ r=await req(`/api/bookings/${tbManual.id}/accept`,{m:'POST',t:testWork.token,b:{}});
+ ok('test worker accepts manual booking',r.s===200,JSON.stringify(r.j).slice(0,180));
+ // Full job steps on manual booking -> saldo/payslip
+ const tStep=async(path2,token,body={},form=null)=>{const x=await req(path2,{m:'POST',t:token,...(form?{form}:{b:body})});
+   ok('test job '+path2.split('/').slice(-2).join('/'),x.s<300,JSON.stringify(x.j).slice(0,180));return x;};
+ await tStep(`/api/bookings/${tbManual.id}/on-the-way`,testWork.token,{eta_minutes:10,lat:55.606,lng:13.004});
+ await tStep(`/api/bookings/${tbManual.id}/checkin`,testWork.token,{lat:55.605,lng:13.003});
+ const tCard=(await req('/api/worker/id-card',{t:testWork.token})).j.id_card;
+ await tStep(`/api/bookings/${tbManual.id}/verify-identity`,testCust.token,{worker_code:tCard.worker_code,one_time_code:tCard.one_time_code});
+ await tStep(`/api/bookings/${tbManual.id}/photos`,testWork.token,{},fd({phase:'before',room:'kitchen'},'photo','b.png','image/png',png));
+ await tStep(`/api/bookings/${tbManual.id}/job/before-photos/done`,testWork.token);
+ await tStep(`/api/bookings/${tbManual.id}/start`,testWork.token);
+ await tStep(`/api/bookings/${tbManual.id}/job/cleaning/done`,testWork.token);
+ await tStep(`/api/bookings/${tbManual.id}/photos`,testWork.token,{},fd({phase:'after',room:'kitchen'},'photo','a.png','image/png',png));
+ await tStep(`/api/bookings/${tbManual.id}/job/after-photos/done`,testWork.token);
+ await tStep(`/api/bookings/${tbManual.id}/complete`,testWork.token,{confirm_ordinary_price:true});
+ const tSim=new Date(Date.now()+49*3600e3).toISOString();
+ r=await req('/api/admin/payments/process-due',{m:'POST',t:admin,b:{simulate_now:tSim}});
+ ok('test job payment released after 48h',r.s===200&&r.j.released>=1,JSON.stringify(r.j));
+ r=await req('/api/worker/income',{t:testWork.token});
+ ok('test worker saldo after job',r.s===200&&r.j.estimated_net_total>0&&r.j.history?.some(h=>h.id===tbManual.id),
+   JSON.stringify({net:r.j.estimated_net_total,hist:(r.j.history||[]).map(h=>h.id)}));
+ const tRel=tSim.slice(0,10);
+ const tPeriod=Number(tRel.slice(8,10))<=20?tRel.slice(0,7)
+   :new Date(Date.UTC(+tRel.slice(0,4),+tRel.slice(5,7),1)).toISOString().slice(0,7);
+ r=await req(`/api/worker/payslips/${tPeriod}`,{t:testWork.token});
+ ok('test worker payslip entry',r.s===200&&r.j.payslip?.entries?.some(e=>e.booking_id===tbManual.id)&&
+   r.j.payslip.totals.service_fee>0&&!forbiddenKeys(r.j.payslip,CUSTOMER_PRICE_KEYS),
+   JSON.stringify(r.j.payslip).slice(0,300));
+ r=await req('/api/test-session/return-to-admin',{m:'POST',t:testWork.token});
+ ok('return to admin without password',r.s===200&&r.j.user?.role==='admin'&&!!r.j.token&&r.j.impersonation===null);
+ r=await req('/api/test-session/switch',{m:'POST',t:r.j.token,b:{role:'worker'}});
+ ok('admin token alone cannot switch test session',r.s===403,JSON.stringify(r.j).slice(0,160));
+ r=await req('/api/bookings',{t:admin});
+ ok('admin sees test bookings',r.j.some(b=>b.id===tbManual.id)&&r.j.some(b=>b.id===tbQuick.id));
+ // Eligibility reasons are explicit, never a silent empty list
+ r=await req('/api/worker/eligibility',{t:demoCustToken});
+ ok('eligibility endpoint worker-only',r.s===403);
  const reg=async(role,email,phone,extra={})=>{const x=await req('/api/auth/register',{m:'POST',b:{name:role==='customer'?'E2E Kund':'E2E Arbetare',email,phone,password:'Secret123',role,accept_terms:true,activation_method:'email',...extra}});ok(role+' register',x.s===201,JSON.stringify(x.j).slice(0,200));const code=x.j.email_verification?.test_code||x.j.email_verification?.code;ok(role+' email code test',!!code);const v=await req('/api/auth/email/verify',{m:'POST',t:x.j.token,b:{code}});ok(role+' email activation',v.s===200,JSON.stringify(v.j).slice(0,160));return{token:x.j.token,user:x.j.user};};
  const cust=await reg('customer','e2e.kund@example.se','0701234501');
  const work=await reg('worker','e2e.arbetare@example.se','0701234502',{hourly_rate:350,experience_years:5,bio:'Erfaren städare med noggrann hemstädning och goda referenser.',skills:'Hemstädning, Kök, Badrum',city:'Malmö',area:'Malmö',supplies_mode:'both',supplies_fee:49});
@@ -621,5 +704,13 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('old admin username fails after rename restart',r.s===401,JSON.stringify(r.j).slice(0,180));
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'newadmin2027',password:'RenamedAdminPass789'}});
  ok('renamed admin login works case-insensitive',r.s===200&&r.j.user?.role==='admin'&&r.j.user?.username==='NewAdmin2027',JSON.stringify(r.j).slice(0,180));
+ // Launch flag: test accounts disabled + blocked
+ await stopServer();
+ startServer({ADMIN_USERNAME:'NewAdmin2027',ADMIN_PASSWORD:'RenamedAdminPass789',DCLEAN_TEST_ACCOUNTS:'0'});
+ await waitHealth();
+ r=await req('/api/config'); ok('config test accounts disabled at launch',r.j.testAccountsEnabled===false);
+ const launchAdmin=(await req('/api/auth/login',{m:'POST',b:{identifier:'newadmin2027',password:'RenamedAdminPass789'}})).j.token;
+ r=await req('/api/admin/test-accounts/customer/session',{m:'POST',t:launchAdmin});
+ ok('test session blocked at launch',r.s===403&&r.j.code==='TEST_ACCOUNTS_DISABLED',JSON.stringify(r.j).slice(0,180));
  console.log(`\nE2E ${results.filter(x=>x[1]).length}/${results.length} PASS`);
 }catch(e){console.error('E2E FAILED',e.message);console.error(log.slice(-3000));process.exitCode=1;}finally{if(srv)srv.kill();try{fs.unlinkSync(db)}catch{}}})();
