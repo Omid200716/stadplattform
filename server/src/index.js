@@ -868,14 +868,28 @@ function workerCalendarPayload(worker, from, to, { includeRequested = false } = 
 'SELECT * FROM worker_availability_exceptions WHERE worker_id=? AND date BETWEEN ? AND ? ORDER BY date')
     .all(worker.id, range.from, range.to);
   const exByDate = new Map(exceptions.map(e => [e.date, e]));
+  // En fråga för hela perioden (tidigare en fråga per dag = 60 synkrona
+  // Postgres-rundresor per arbetare i adminlistan).
+  const rangeBookings = db.prepare(`SELECT id, date, time, hours, status
+      FROM bookings WHERE date BETWEEN ? AND ?
+        AND ((worker_id=? AND status IN ('accepted', 'in_progress'))
+        ${includeRequested ? "OR (status='pending' AND requested_worker_id=?)" : ''})
+      ORDER BY date, time, id`)
+    .all(range.from, range.to, worker.id, ...(includeRequested ? [worker.id] : []));
+  const bookingsByDate = new Map();
+  for (const bk of rangeBookings) {
+    if (!bookingsByDate.has(bk.date)) bookingsByDate.set(bk.date, []);
+    bookingsByDate.get(bk.date).push(bk);
+  }
+  const travelBuffer = schedulingConfig().travel_buffer_minutes;
   const days = range.days.map(date => {
     const win = workerDayWindow(worker, date);
-    const bookings = workerBookingsOn(worker.id, date, { includeRequested }).map(b => ({
+    const bookings = (bookingsByDate.get(date) || []).map(b => ({
       id: b.id, date: b.date, time: b.time, hours: Number(b.hours) || 0, status: b.status,
       end_time: minutesToTime((timeToMinutes(b.time) || 0) + Math.round((Number(b.hours) || 0) * 60)),
       buffer_end_time: minutesToTime((timeToMinutes(b.time) || 0)
-        + Math.round((Number(b.hours) || 0) * 60) + schedulingConfig().travel_buffer_minutes),
-      travel_buffer_minutes: schedulingConfig().travel_buffer_minutes,
+        + Math.round((Number(b.hours) || 0) * 60) + travelBuffer),
+      travel_buffer_minutes: travelBuffer,
     }));
     const accepted = bookings.filter(b => ['accepted', 'in_progress'].includes(b.status));
     const past = date < todayStr();
@@ -1324,7 +1338,7 @@ function estimateEtaMinutes(fromLat, fromLng, booking, provided) {
 // först när bokningen är bekräftad. Exakt uppdragsadress visas däremot
 // för granskade (godkända + aktiverade) arbetare redan i erbjudandet,
 // så de kan bedöma restiden till nästa adress innan de accepterar.
-function decorateBooking(row, viewer) {
+function decorateBooking(row, viewer, ctx = null) {
   if (!row) return row;
   const b = { ...row };
   const confirmed = ['accepted', 'in_progress', 'completed', 'reviewed'].includes(b.status) && b.worker_id;
@@ -1348,8 +1362,8 @@ function decorateBooking(row, viewer) {
   delete b.remote_lat; delete b.remote_lng;
   b.delay = delayPayload(b);
   b.no_access = noAccessPayload(b);
-  b.time_request = pendingTimeRequest(b.id);
-  b.latest_time_request = latestTimeRequest(b.id);
+  b.time_request = ctx ? (ctx.pendingTime.get(b.id) || null) : pendingTimeRequest(b.id);
+  b.latest_time_request = ctx ? (ctx.latestTime.get(b.id) || null) : latestTimeRequest(b.id);
   b.original_hours = Number(b.original_hours) > 0 ? Number(b.original_hours) : Number(b.hours) || 0;
   b.hourly_rate_snapshot = Number(b.hourly_rate_snapshot) || 0;
   b.price_adjustment_amount = Number(b.price_adjustment_amount) || 0;
@@ -1381,7 +1395,8 @@ function decorateBooking(row, viewer) {
     text: 'Du behöver inte göra något. Betalningen släpps till arbetarens saldo efter 48 timmar om ingen reklamation görs och betalas ut med månadslönen den 27:e (brytdatum den 20:e).',
   };
   try {
-    const sos = db.prepare("SELECT * FROM sos_alerts WHERE booking_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(b.id);
+    const sos = ctx ? ctx.sos.get(b.id)
+      : db.prepare("SELECT * FROM sos_alerts WHERE booking_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(b.id);
     b.sos = sos ? { active: true, id: sos.id, created_at: sos.created_at,
       note: (isAdmin || isAssignedWorker) ? sos.note : '' } : { active: false };
   } catch { b.sos = { active: false }; }
@@ -1394,14 +1409,16 @@ function decorateBooking(row, viewer) {
   // stängs efter avslutat + reklamationsfönstret) + olästa meddelanden.
   b.chat = chatState(b);
   b.chat_unread = (isCustomer || isAssignedWorker)
-    ? db.prepare(`SELECT COUNT(*) c FROM booking_messages
-        WHERE booking_id=? AND channel= 'chat'AND recipient_id=? AND is_read=0`)
-        .get(b.id, viewer.id).c
+    ? (ctx ? (ctx.chatUnread.get(b.id) || 0)
+      : db.prepare(`SELECT COUNT(*) c FROM booking_messages
+          WHERE booking_id=? AND channel= 'chat'AND recipient_id=? AND is_read=0`)
+          .get(b.id, viewer.id).c)
     : 0;
   // Granskad arbetare ser exakt adress + reseplan före accept.
   let vettedWorker = null;
   if (viewer?.role === 'worker') {
-    const row = db.prepare('SELECT * FROM users WHERE id=?').get(viewer.id);
+    const row = ctx && 'vettedWorker' in ctx ? ctx.vettedWorker
+      : db.prepare('SELECT * FROM users WHERE id=?').get(viewer.id);
     if (row && row.status === 'approved' && accountActivated(row)
         && row.id_card_status !== 'blocked') vettedWorker = row;
   }
@@ -1440,8 +1457,9 @@ function decorateBooking(row, viewer) {
   };
   b.skip = skipPayload(b, viewer);
   try {
-    const offers = db.prepare(`SELECT status, COUNT(*) c FROM booking_offers
-      WHERE booking_id=? GROUP BY status`).all(b.id);
+    const offers = ctx ? (ctx.offers.get(b.id) || [])
+      : db.prepare(`SELECT status, COUNT(*) c FROM booking_offers
+          WHERE booking_id=? GROUP BY status`).all(b.id);
     const counts = {}; offers.forEach(o => { counts[o.status] = o.c; });
     b.offers = { round: Number(b.offer_round) || 0, expires_at: b.offer_expires_at || '',
       sent: (counts.sent || 0) + (counts.seen || 0) + (counts.accepted || 0)
@@ -1523,7 +1541,43 @@ function decorateBooking(row, viewer) {
   }
   return b;
 }
-const decorateBookings = (rows, viewer) => rows.map(r => decorateBooking(r, viewer));
+// Batch-dekorering: 5 frågor totalt i stället för ~5 frågor PER bokning
+// (N+1 mot synkron Postgres var en huvudorsak till admin-timeout).
+const decorateBookings = (rows, viewer) => {
+  if (!rows.length) return [];
+  const ids = [...new Set(rows.map(r => r.id))];
+  const ph = ids.map(() => '?').join(',');
+  const ctx = { pendingTime: new Map(), latestTime: new Map(), sos: new Map(),
+    offers: new Map(), chatUnread: new Map() };
+  try {
+    for (const tr of db.prepare(
+      `SELECT * FROM booking_time_requests WHERE booking_id IN (${ph}) ORDER BY id DESC`).all(...ids)) {
+      if (!ctx.latestTime.has(tr.booking_id)) ctx.latestTime.set(tr.booking_id, timeRequestRow(tr));
+      if (tr.status === 'pending' && !ctx.pendingTime.has(tr.booking_id))
+        ctx.pendingTime.set(tr.booking_id, timeRequestRow(tr));
+    }
+    for (const sos of db.prepare(
+      `SELECT * FROM sos_alerts WHERE booking_id IN (${ph}) AND status='open' ORDER BY id DESC`).all(...ids))
+      if (!ctx.sos.has(sos.booking_id)) ctx.sos.set(sos.booking_id, sos);
+    for (const o of db.prepare(
+      `SELECT booking_id, status, COUNT(*) c FROM booking_offers WHERE booking_id IN (${ph})
+       GROUP BY booking_id, status`).all(...ids)) {
+      if (!ctx.offers.has(o.booking_id)) ctx.offers.set(o.booking_id, []);
+      ctx.offers.get(o.booking_id).push(o);
+    }
+    if (viewer?.id) for (const m of db.prepare(
+      `SELECT booking_id, COUNT(*) c FROM booking_messages
+       WHERE booking_id IN (${ph}) AND channel='chat' AND recipient_id=? AND is_read=0
+       GROUP BY booking_id`).all(...ids, viewer.id))
+      ctx.chatUnread.set(m.booking_id, Number(m.c) || 0);
+  } catch { /* dekorering får aldrig fälla listan */ }
+  if (viewer?.role === 'worker') {
+    const row = db.prepare('SELECT * FROM users WHERE id=?').get(viewer.id);
+    ctx.vettedWorker = (row && row.status === 'approved' && accountActivated(row)
+      && row.id_card_status !== 'blocked') ? row : null;
+  }
+  return rows.map(r => decorateBooking(r, viewer, ctx));
+};
 
 // ---------- Auth ----------
 function maskBank(u) {
@@ -4143,7 +4197,8 @@ app.get('/api/bookings', auth, (req, res) => {
   processDueConfirmations();
   let rows;
   if (req.user.role === 'admin') {
-    rows = db.prepare(bookingSelect + 'ORDER BY b.date DESC, b.time DESC, b.id DESC').all();
+    const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 1000));
+    rows = db.prepare(bookingSelect + 'ORDER BY b.date DESC, b.time DESC, b.id DESC LIMIT ?').all(limit);
   } else if (req.user.role === 'customer') {
     rows = db.prepare(bookingSelect +
       'WHERE b.customer_id=? ORDER BY b.date, b.time, b.id').all(req.user.id);
@@ -7651,69 +7706,98 @@ app.post('/api/admin/reminders/process', auth, requireRole('admin'), async (req,
   res.json({ ok: true, ...(await processRecurringAndReminders(now)) });
 });
 app.get('/api/admin/stats', auth, requireRole('admin'), (req, res) => {
-  const one = (sql) => db.prepare(sql).get();
+  // Samlade aggregat: tidigare ~59 separata frågor = 59 synkrona
+  // Postgres-rundresor mot Supabase vid varje adminladdning (timeout).
+  // Nu 5 frågor totalt. Användarstatistiken räknas i JS från en hämtning.
+  const n = (v) => Number(v) || 0;
+  const people = db.prepare("SELECT * FROM users WHERE role IN ('customer', 'worker')").all();
+  const count = (fn) => people.filter(fn).length;
+  const b = db.prepare(`SELECT COUNT(*) bookings,
+      SUM(CASE WHEN status IN ('completed','reviewed') THEN 1 ELSE 0 END) completed,
+      SUM(CASE WHEN mode='auto' THEN 1 ELSE 0 END) auto_bookings,
+      SUM(CASE WHEN mode='manual' THEN 1 ELSE 0 END) manual_bookings,
+      SUM(CASE WHEN live_phase='on_the_way' THEN 1 ELSE 0 END) live_on_the_way,
+      SUM(CASE WHEN status='in_progress' AND live_phase<>'paused' THEN 1 ELSE 0 END) live_in_progress,
+      SUM(CASE WHEN live_phase='paused' THEN 1 ELSE 0 END) live_paused,
+      SUM(CASE WHEN photo_consent=1 THEN 1 ELSE 0 END) photo_consent,
+      COALESCE(SUM(cancellation_fee),0) cancellation_fees,
+      SUM(CASE WHEN cancellation_fee>0 THEN 1 ELSE 0 END) late_cancellations,
+      SUM(CASE WHEN supplies_choice='worker' THEN 1 ELSE 0 END) supplies_worker,
+      SUM(CASE WHEN supplies_choice='customer' THEN 1 ELSE 0 END) supplies_customer,
+      COALESCE(SUM(CASE WHEN status<>'cancelled' THEN supplies_fee ELSE 0 END),0) supplies_fees,
+      SUM(CASE WHEN entry_mode='home' THEN 1 ELSE 0 END) entry_home,
+      SUM(CASE WHEN entry_mode='keybox' THEN 1 ELSE 0 END) entry_keybox,
+      SUM(CASE WHEN entry_mode='remote' THEN 1 ELSE 0 END) entry_remote,
+      SUM(CASE WHEN remote_requested_at<>'' AND remote_approved_at='' AND remote_rejected_at='' THEN 1 ELSE 0 END) remote_pending,
+      SUM(CASE WHEN status='accepted' AND no_access_at<>'' AND no_access_resolved_at='' THEN 1 ELSE 0 END) no_access_active,
+      SUM(CASE WHEN cancellation_reason='no_access' THEN 1 ELSE 0 END) no_access_cancellations,
+      SUM(CASE WHEN worker_delay_minutes>0 OR customer_delay_minutes>0 THEN 1 ELSE 0 END) delay_notices
+    FROM bookings`).get() || {};
+  const pay = db.prepare(`SELECT COALESCE(SUM(amount),0) revenue,
+      COALESCE(SUM(commission_amount),0) commission,
+      COALESCE(SUM(CASE WHEN payout_status='held' THEN amount ELSE 0 END),0) held,
+      COALESCE(SUM(CASE WHEN payout_status='released' THEN worker_amount ELSE 0 END),0) payouts_due,
+      COALESCE(SUM(CASE WHEN payout_status='disputed' THEN worker_amount ELSE 0 END),0) frozen,
+      SUM(CASE WHEN payout_status='awaiting_confirmation' THEN 1 ELSE 0 END) awaiting
+    FROM payments`).get() || {};
+  const misc = db.prepare(`SELECT
+      (SELECT COALESCE(AVG(stars),0) FROM reviews) avg_rating,
+      (SELECT COUNT(*) FROM complaints WHERE status='open') open_complaints,
+      (SELECT COUNT(*) FROM sos_alerts WHERE status='open') open_sos,
+      (SELECT COUNT(*) FROM contact_warnings) contact_warnings,
+      (SELECT COUNT(*) FROM identity_checks WHERE result='verified') identity_checks,
+      (SELECT COUNT(*) FROM identity_checks WHERE result='rejected') identity_rejections,
+      (SELECT COUNT(*) FROM booking_messages WHERE channel='admin' AND sender_role<>'admin' AND is_read=0) unread_admin,
+      (SELECT COUNT(*) FROM booking_messages WHERE channel='chat') chat_messages,
+      (SELECT COUNT(*) FROM booking_calls) booking_calls,
+      (SELECT COUNT(*) FROM booking_photos) booking_photos,
+      (SELECT COUNT(*) FROM recurring_bookings WHERE status='active') active_recurring,
+      (SELECT COUNT(*) FROM recurring_bookings WHERE status='paused') paused_recurring,
+      (SELECT COALESCE(SUM(amount),0) FROM tips) tips_total,
+      (SELECT COUNT(*) FROM booking_time_requests WHERE status='pending') pending_time,
+      (SELECT COUNT(*) FROM booking_time_requests WHERE type='early_finish' AND status='approved') early_finishes,
+      (SELECT COUNT(*) FROM booking_time_requests WHERE type='extra_time' AND status='approved') extra_time`).get() || {};
   res.json({
-    customers: one("SELECT COUNT(*) c FROM users WHERE role= 'customer'").c,
-    workers: one("SELECT COUNT(*) c FROM users WHERE role= 'worker'AND status= 'approved'").c,
-    pendingWorkers: one("SELECT COUNT(*) c FROM users WHERE role= 'worker'AND status= 'pending'").c,
-    bookings: one('SELECT COUNT(*) c FROM bookings').c,
-    completedBookings: one("SELECT COUNT(*) c FROM bookings WHERE status IN ('completed', 'reviewed')").c,
-    revenue: one('SELECT COALESCE(SUM(amount),0) c FROM payments').c,
-    commission: one('SELECT COALESCE(SUM(commission_amount),0) c FROM payments').c,
-    avgRating: one('SELECT COALESCE(AVG(stars),0) c FROM reviews').c,
+    customers: count(u => u.role === 'customer'),
+    workers: count(u => u.role === 'worker' && u.status === 'approved'),
+    workersTotal: count(u => u.role === 'worker'),
+    pendingWorkers: count(u => u.role === 'worker' && u.status === 'pending'),
+    pendingCustomers: count(u => u.role === 'customer' && u.status === 'pending'),
+    awaitingCompletion: count(u => u.status === 'pending' && u.completion_requested_at),
+    resubmitted: count(u => u.status === 'pending' && u.resubmitted_at),
+    smsUnverified: count(u => !u.phone_verified),
+    smsVerified: count(u => u.phone_verified),
+    emailVerified: count(u => u.email_verified),
+    emailUnverified: count(u => !u.email_verified),
+    notActivated: count(u => !u.phone_verified && !u.email_verified),
+    incompleteProfiles: count(u => !profileCompletion(u).required_complete),
+    completeProfiles: count(u => profileCompletion(u).complete),
+    ageUnverified: count(u => !u.age_verified && !u.onboarding_exempt),
+    blockedIdCards: count(u => u.role === 'worker' && u.id_card_status === 'blocked'),
+    workersOwnSupplies: count(u => u.role === 'worker' && ['own', 'both'].includes(u.supplies_mode)),
+    bookings: n(b.bookings), completedBookings: n(b.completed),
+    autoBookings: n(b.auto_bookings), manualBookings: n(b.manual_bookings),
+    liveOnTheWay: n(b.live_on_the_way), liveInProgress: n(b.live_in_progress),
+    livePaused: n(b.live_paused), photoConsentBookings: n(b.photo_consent),
+    cancellationFees: n(b.cancellation_fees), lateCancellations: n(b.late_cancellations),
+    suppliesWorkerBookings: n(b.supplies_worker), suppliesCustomerBookings: n(b.supplies_customer),
+    suppliesFeesTotal: n(b.supplies_fees),
+    entryHomeBookings: n(b.entry_home), entryKeyboxBookings: n(b.entry_keybox),
+    entryRemoteBookings: n(b.entry_remote), remotePending: n(b.remote_pending),
+    noAccessActive: n(b.no_access_active), noAccessCancellations: n(b.no_access_cancellations),
+    delayNotices: n(b.delay_notices),
+    revenue: n(pay.revenue), commission: n(pay.commission),
+    heldAmount: n(pay.held), payoutsDue: n(pay.payouts_due),
+    frozenAmount: n(pay.frozen), awaitingConfirmation: n(pay.awaiting),
+    avgRating: n(misc.avg_rating), openComplaints: n(misc.open_complaints),
+    openSos: n(misc.open_sos), contactWarnings: n(misc.contact_warnings),
+    identityChecks: n(misc.identity_checks), identityRejections: n(misc.identity_rejections),
+    unreadAdminMessages: n(misc.unread_admin), chatMessages: n(misc.chat_messages),
+    bookingCalls: n(misc.booking_calls), bookingPhotos: n(misc.booking_photos),
+    activeRecurring: n(misc.active_recurring), pausedRecurring: n(misc.paused_recurring),
+    tipsTotal: n(misc.tips_total), pendingTimeRequests: n(misc.pending_time),
+    earlyFinishes: n(misc.early_finishes), extraTimeApproved: n(misc.extra_time),
     commissionPct: Number(getSetting('commission_pct', 15)),
-    pendingCustomers: one("SELECT COUNT(*) c FROM users WHERE role= 'customer'AND status= 'pending'").c,
-    awaitingCompletion: one("SELECT COUNT(*) c FROM users WHERE status= 'pending'AND completion_requested_at<>''").c,
-    resubmitted: one("SELECT COUNT(*) c FROM users WHERE status= 'pending'AND resubmitted_at<>''").c,
-    smsUnverified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer', 'worker') AND phone_verified=0").c,
-    incompleteProfiles: db.prepare("SELECT * FROM users WHERE role IN ('customer', 'worker')").all()
-      .filter(u => !profileCompletion(u).required_complete).length,
-    completeProfiles: db.prepare("SELECT * FROM users WHERE role IN ('customer', 'worker')").all()
-      .filter(u => profileCompletion(u).complete).length,
-    smsVerified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer', 'worker') AND phone_verified=1").c,
-    emailVerified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer', 'worker') AND email_verified=1").c,
-    emailUnverified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer', 'worker') AND email_verified=0").c,
-    notActivated: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer', 'worker') AND phone_verified=0 AND email_verified=0").c,
-    heldAmount: one("SELECT COALESCE(SUM(amount),0) c FROM payments WHERE payout_status= 'held'").c,
-    payoutsDue: one("SELECT COALESCE(SUM(worker_amount),0) c FROM payments WHERE payout_status= 'released'").c,
-    openComplaints: one("SELECT COUNT(*) c FROM complaints WHERE status= 'open'").c,
-    openSos: one("SELECT COUNT(*) c FROM sos_alerts WHERE status='open'").c,
-    ageUnverified: one("SELECT COUNT(*) c FROM users WHERE role IN ('customer','worker') AND age_verified=0 AND onboarding_exempt=0").c,
-    frozenAmount: one("SELECT COALESCE(SUM(worker_amount),0) c FROM payments WHERE payout_status= 'disputed'").c,
-    awaitingConfirmation: one("SELECT COUNT(*) c FROM payments WHERE payout_status= 'awaiting_confirmation'").c,
-    contactWarnings: one('SELECT COUNT(*) c FROM contact_warnings').c,
-    autoBookings: one("SELECT COUNT(*) c FROM bookings WHERE mode= 'auto'").c,
-    manualBookings: one("SELECT COUNT(*) c FROM bookings WHERE mode= 'manual'").c,
-    blockedIdCards: one("SELECT COUNT(*) c FROM users WHERE role= 'worker'AND id_card_status= 'blocked'").c,
-    identityChecks: one("SELECT COUNT(*) c FROM identity_checks WHERE result= 'verified'").c,
-    identityRejections: one("SELECT COUNT(*) c FROM identity_checks WHERE result= 'rejected'").c,
-    liveOnTheWay: one("SELECT COUNT(*) c FROM bookings WHERE live_phase= 'on_the_way'").c,
-    liveInProgress: one("SELECT COUNT(*) c FROM bookings WHERE status= 'in_progress'AND live_phase<>'paused'").c,
-    livePaused: one("SELECT COUNT(*) c FROM bookings WHERE live_phase= 'paused'").c,
-    unreadAdminMessages: one("SELECT COUNT(*) c FROM booking_messages WHERE channel= 'admin'AND sender_role<>'admin'AND is_read=0").c,
-    chatMessages: one("SELECT COUNT(*) c FROM booking_messages WHERE channel= 'chat'").c,
-    bookingCalls: one('SELECT COUNT(*) c FROM booking_calls').c,
-    bookingPhotos: one('SELECT COUNT(*) c FROM booking_photos').c,
-    photoConsentBookings: one('SELECT COUNT(*) c FROM bookings WHERE photo_consent=1').c,
-    activeRecurring: one("SELECT COUNT(*) c FROM recurring_bookings WHERE status= 'active'").c,
-    pausedRecurring: one("SELECT COUNT(*) c FROM recurring_bookings WHERE status= 'paused'").c,
-    tipsTotal: one('SELECT COALESCE(SUM(amount),0) c FROM tips').c,
-    cancellationFees: one('SELECT COALESCE(SUM(cancellation_fee),0) c FROM bookings').c,
-    lateCancellations: one('SELECT COUNT(*) c FROM bookings WHERE cancellation_fee>0').c,
-    suppliesWorkerBookings: one("SELECT COUNT(*) c FROM bookings WHERE supplies_choice= 'worker'").c,
-    suppliesCustomerBookings: one("SELECT COUNT(*) c FROM bookings WHERE supplies_choice= 'customer'").c,
-    suppliesFeesTotal: one('SELECT COALESCE(SUM(supplies_fee),0) c FROM bookings WHERE status<>\'cancelled\'').c,
-    workersOwnSupplies: one("SELECT COUNT(*) c FROM users WHERE role= 'worker'AND supplies_mode IN ('own', 'both')").c,
-    entryHomeBookings: one("SELECT COUNT(*) c FROM bookings WHERE entry_mode= 'home'").c,
-    entryKeyboxBookings: one("SELECT COUNT(*) c FROM bookings WHERE entry_mode= 'keybox'").c,
-    entryRemoteBookings: one("SELECT COUNT(*) c FROM bookings WHERE entry_mode= 'remote'").c,
-    remotePending: one("SELECT COUNT(*) c FROM bookings WHERE remote_requested_at<>''AND remote_approved_at= ''AND remote_rejected_at= ''").c,
-    noAccessActive: one("SELECT COUNT(*) c FROM bookings WHERE status= 'accepted'AND no_access_at<>''AND no_access_resolved_at= ''").c,
-    noAccessCancellations: one("SELECT COUNT(*) c FROM bookings WHERE cancellation_reason= 'no_access'").c,
-    delayNotices: one("SELECT COUNT(*) c FROM bookings WHERE worker_delay_minutes>0 OR customer_delay_minutes>0").c,
-    pendingTimeRequests: one("SELECT COUNT(*) c FROM booking_time_requests WHERE status= 'pending'").c,
-    earlyFinishes: one("SELECT COUNT(*) c FROM booking_time_requests WHERE type= 'early_finish'AND status= 'approved'").c,
-    extraTimeApproved: one("SELECT COUNT(*) c FROM booking_time_requests WHERE type= 'extra_time'AND status= 'approved'").c,
   });
 });
 app.post('/api/admin/profile-reminders/process', auth, requireRole('admin'), (req, res) => {
@@ -7875,7 +7959,7 @@ app.get('/api/admin/complaints', auth, requireRole('admin'), (req, res) => {
     LEFT JOIN users w ON w.id=cp.worker_id
     JOIN services s ON s.id=b.service_id
     LEFT JOIN payments p ON p.booking_id=b.id
-    ORDER BY cp.status= 'open'DESC, cp.id DESC`).all();
+    ORDER BY cp.status= 'open'DESC, cp.id DESC LIMIT 500`).all();
   res.json(rows.map(r => ({ ...r, photo_url: r.photo ?`/api/complaints/${r.id}/photo`: '',
     booking_photos: bookingPhotosPayload(r.booking_id).photos })));
 });
@@ -8503,7 +8587,7 @@ app.get('/api/admin/users', auth, requireRole('admin'), (req, res) => {
   const status = ['approved', 'pending', 'rejected'].includes(req.query.status) ? req.query.status : '';
   const q = String(req.query.q || '').trim().toLocaleLowerCase('sv-SE');
   const sort = req.query.sort === 'name'? 'name': 'newest';
-  let rows = db.prepare('SELECT * FROM users').all();
+  let rows = db.prepare('SELECT * FROM users ORDER BY id DESC LIMIT 1000').all();
   if (role) rows = rows.filter(u => u.role === role);
   if (status) rows = rows.filter(u => u.status === status);
   if (q) {
@@ -8959,7 +9043,7 @@ app.get('/api/admin/payments', auth, requireRole('admin'), (req, res) => {
       w.phone_verified AS worker_phone_verified, w.worker_code
     FROM payments p
     JOIN bookings b ON b.id=p.booking_id JOIN users c ON c.id=b.customer_id
-    LEFT JOIN users w ON w.id=b.worker_id ORDER BY p.id DESC`).all();
+    LEFT JOIN users w ON w.id=b.worker_id ORDER BY p.id DESC LIMIT 500`).all();
   res.json(rows.map(r => {
     const { bank_account, iban, swish_number, ...rest } = r;
     return { ...rest, worker_bank_masked: maskBank(r), worker_has_bank: Boolean(maskBank(r)),
@@ -8968,7 +9052,7 @@ app.get('/api/admin/payments', auth, requireRole('admin'), (req, res) => {
 });
 app.get('/api/admin/reviews', auth, requireRole('admin'), (req, res) => {
   res.json(db.prepare(`SELECT r.*, c.name customer_name, w.name worker_name FROM reviews r
-    JOIN users c ON c.id=r.customer_id JOIN users w ON w.id=r.worker_id ORDER BY r.id DESC`).all());
+    JOIN users c ON c.id=r.customer_id JOIN users w ON w.id=r.worker_id ORDER BY r.id DESC LIMIT 500`).all());
 });
 app.delete('/api/admin/reviews/:id', auth, requireRole('admin'), (req, res) => {
   db.prepare('DELETE FROM reviews WHERE id=? ').run(req.params.id);

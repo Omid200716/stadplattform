@@ -592,13 +592,21 @@ addColumn('recurring_bookings', 'supplies_fee', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('recurring_bookings', 'supplies_note', "TEXT DEFAULT ''");
 addColumn('payments', 'supplies_fee', 'INTEGER NOT NULL DEFAULT 0');
 
+// Settings läses väldigt ofta (schedulingConfig m.fl.) och varje läsning
+// är en synkron Postgres-rundresa på Render/Supabase. Cache i minnet,
+// invalideras vid setSetting.
+const settingsCache = new Map();
 function getSetting(key, fallback) {
+  if (settingsCache.has(key)) return settingsCache.get(key);
   const row = db.prepare('SELECT value FROM settings WHERE key=?').get(key);
-  return row ? row.value : fallback;
+  const value = row ? row.value : fallback;
+  settingsCache.set(key, value);
+  return value;
 }
 function setSetting(key, value) {
   db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
     .run(key, String(value));
+  settingsCache.set(key, String(value));
 }
 
 
@@ -982,5 +990,19 @@ db.exec(`CREATE TABLE IF NOT EXISTS payslips (
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_payslips_period ON payslips(period, status)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_payments_payroll ON payments(payroll_period, payout_status)');
+
+// Index för admin-/listfrågor (status/roll/datum) – utan dem blir varje
+// adminladdning fulla tabellskanningar mot Supabase.
+for (const idx of [
+  'CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status)',
+  'CREATE INDEX IF NOT EXISTS idx_bookings_status_date ON bookings(status, date, time)',
+  'CREATE INDEX IF NOT EXISTS idx_bookings_worker_status ON bookings(worker_id, status, date)',
+  'CREATE INDEX IF NOT EXISTS idx_bookings_customer_date ON bookings(customer_id, date, time)',
+  'CREATE INDEX IF NOT EXISTS idx_payments_payout_status ON payments(payout_status)',
+  'CREATE INDEX IF NOT EXISTS idx_complaints_status_id ON complaints(status, id DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_reviews_worker ON reviews(worker_id, id DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, id DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_booking_offers_status_expires ON booking_offers(status, expires_at)',
+]) { try { db.exec(idx); } catch { /* index är optimering, aldrig startblockerare */ } }
 
 module.exports = { db, getSetting, setSetting, assignWorkerCode, usingPostgres };
