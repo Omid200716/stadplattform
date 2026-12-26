@@ -56,6 +56,15 @@ const serviceIconName = (s) => {
 const cleanUiText = (v) => String(v ?? '')
   .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{23E9}-\u{23FA}\u{25B6}\u{FE0F}]/gu, '')
   .replace(/\s+/g, ' ').trim();
+/* Admin/API-svar kan vara tomma eller delvisa (äldre data, borttagna
+   användare, nullfält). Normalisera alltid innan .length/.map/.filter. */
+const adminObject = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const adminRows = (v) => (Array.isArray(v)
+  ? v.filter(x => x && typeof x === 'object' && !Array.isArray(x)) : []);
+const adminCount = (v, fallback = 0) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
 const badgeIconName = (badge, label) => {
   if (badge && typeof badge === 'object' && badge.icon && badge.icon !== 'dot') return badge.icon;
   const text = label.toLowerCase();
@@ -270,7 +279,7 @@ function DayPlanPage({ showToast, onOpenJob, onOpenOffer }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const load = () => api(`/api/worker/day-plan?date=${date}`)
-    .then(d => { setData(d); setError(''); }).catch(e => setError(e.message));
+    .then(d => { setData(adminObject(d)); setError(''); }).catch(e => setError(e.message));
   useEffect(load, [date]); // eslint-disable-line
   return (
     <div>
@@ -385,15 +394,29 @@ function AdminProblemCenter({ showToast, onOpenTab }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    api('/api/admin/problem-center').then(setData).catch(e => setError(e.message));
+    let alive = true;
+    api('/api/admin/problem-center')
+      .then(d => { if (alive) { setData(adminObject(d)); setError(''); } })
+      .catch(e => { if (alive) setError(e?.message || 'Problemcentret kunde inte hämtas.'); });
+    return () => { alive = false; };
   }, []);
   if (error) return <div className="alert error">{error}</div>;
   if (!data) return <div className="card">Laddar problemcenter…</div>;
+  const sos = adminRows(data.sos);
+  const complaints = adminRows(data.complaints);
+  const unassigned = adminRows(data.unassigned);
+  const lateSkips = adminRows(data.late_skips);
+  const counts = adminObject(data.counts);
+  const total = adminCount(counts.total,
+    sos.length + complaints.length + unassigned.length + lateSkips.length);
+  const when = (x) => [x.date ? fmtDate(x.date) : '', x.time ? `kl ${x.time}` : '']
+    .filter(Boolean).join(' ') || 'Tid saknas';
+  const place = (x) => [x.address, x.city].filter(Boolean).join(', ');
   const section = (title, items, render, tab) => (
     <div>
       <h3 className="page-section-title">{title} ({items.length})</h3>
       {items.length === 0 ? <p className="muted">Inget här. Allt lugnt.</p>
-        : items.map(render)}
+        : items.map((item, i) => render(item, i))}
       {items.length > 0 && tab && (
         <button type="button" className="btn soft block" onClick={() => onOpenTab?.(tab)}>
           Öppna {title.toLowerCase()}
@@ -403,25 +426,25 @@ function AdminProblemCenter({ showToast, onOpenTab }) {
   return (
     <div>
       <div className="stats">
-        <div className="stat highlight"><div className="num">{data.counts.total}</div><div className="muted">Att åtgärda</div></div>
-        <div className="stat"><div className="num">{data.counts.complaints}</div><div className="muted">Reklamationer</div></div>
-        <div className="stat"><div className="num">{data.counts.sos}</div><div className="muted">SOS</div></div>
-        <div className="stat"><div className="num">{data.counts.unassigned}</div><div className="muted">Utan städare</div></div>
+        <div className="stat highlight"><div className="num">{total}</div><div className="muted">Att åtgärda</div></div>
+        <div className="stat"><div className="num">{adminCount(counts.complaints, complaints.length)}</div><div className="muted">Reklamationer</div></div>
+        <div className="stat"><div className="num">{adminCount(counts.sos, sos.length)}</div><div className="muted">SOS</div></div>
+        <div className="stat"><div className="num">{adminCount(counts.unassigned, unassigned.length)}</div><div className="muted">Utan städare</div></div>
       </div>
-      {section('SOS', data.sos, x => (
-        <div className="card list-card" key={x.id}><strong>Uppdrag #{x.booking_id}</strong>
-          <div className="muted">{x.worker_name} · {fmtDate(x.date)} kl {x.time} · {[x.address, x.city].filter(Boolean).join(', ')}</div>
+      {section('SOS', sos, (x, i) => (
+        <div className="card list-card" key={x.id ?? `sos-${i}`}><strong>Uppdrag #{x.booking_id ?? '–'}</strong>
+          <div className="muted">{x.worker_name || 'Arbetare saknas'} · {when(x)}{place(x) ? ` · ${place(x)}` : ''}</div>
           {x.note && <p>{x.note}</p>}</div>), 'live')}
-      {section('Reklamationer', data.complaints, x => (
-        <div className="card list-card" key={x.id}><strong>Bokning #{x.booking_id}</strong>
-          <div className="muted">{x.customer_name} · {fmtDate(x.date)} kl {x.time}</div>
-          <p>{x.description}</p></div>), 'complaints')}
-      {section('Uppdrag utan städare', data.unassigned, b => (
-        <div className="card list-card" key={b.id}><strong>{b.service_name || 'Städning'} #{b.id}</strong>
-          <div className="muted">{fmtDate(b.date)} kl {b.time} · {[b.address, b.city].filter(Boolean).join(', ')}</div></div>), 'planning')}
-      {section('Sena skip', data.late_skips, x => (
-        <div className="card list-card" key={x.id}><strong>{x.worker_name}</strong>
-          <div className="muted">Bokning #{x.booking_id} · {fmtDate(x.date)} kl {x.time}
+      {section('Reklamationer', complaints, (x, i) => (
+        <div className="card list-card" key={x.id ?? `complaint-${i}`}><strong>Bokning #{x.booking_id ?? '–'}</strong>
+          <div className="muted">{x.customer_name || 'Kund saknas'} · {when(x)}</div>
+          <p>{x.description || 'Beskrivning saknas.'}</p></div>), 'complaints')}
+      {section('Uppdrag utan städare', unassigned, (b, i) => (
+        <div className="card list-card" key={b.id ?? `unassigned-${i}`}><strong>{b.service_name || 'Städning'} #{b.id ?? '–'}</strong>
+          <div className="muted">{when(b)}{place(b) ? ` · ${place(b)}` : ''}</div></div>), 'planning')}
+      {section('Sena skip', lateSkips, (x, i) => (
+        <div className="card list-card" key={x.id ?? `skip-${i}`}><strong>{x.worker_name || 'Arbetare saknas'}</strong>
+          <div className="muted">Bokning #{x.booking_id ?? '–'} · {when(x)}
             {x.reason ? ` · ${x.reason}` : ''} · {x.booking_status === 'pending' ? 'ersättare söks' : 'ersättare hittad'}</div></div>), 'scheduling')}
     </div>
   );
@@ -777,7 +800,7 @@ function AdminPayroll({ showToast }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const load = (p = period) => api(`/api/admin/payroll?period=${p}`)
-    .then(setData).catch(e => showToast(e.message));
+    .then(d => setData(adminObject(d))).catch(e => showToast(e.message));
   useEffect(() => { load(period); }, [period]); // eslint-disable-line
   const processDue = async () => {
     setBusy(true);
@@ -810,7 +833,8 @@ function AdminPayroll({ showToast }) {
       URL.revokeObjectURL(url);
     } catch (e) { showToast(e.message); }
   };
-  const t = data?.totals || {};
+  const t = adminObject(data?.totals);
+  const payrollWorkers = adminRows(data?.workers);
   return (
     <>
       <p className="muted">Lön betalas den <strong>27:e</strong> (vardagen före om 27:e är
@@ -841,7 +865,7 @@ function AdminPayroll({ showToast }) {
       {!data ? <p className="muted">Hämtar lönekörning…</p> : (
         <>
           <div className="stats">
-            <div className="stat"><div className="num">{data.workers.length}</div><div className="muted">Arbetare</div></div>
+            <div className="stat"><div className="num">{payrollWorkers.length}</div><div className="muted">Arbetare</div></div>
             <div className="stat"><div className="num">{t.jobs || 0}</div><div className="muted">Uppdrag</div></div>
             <div className="stat highlight"><div className="num">{kr(t.worker_total_gross)}</div><div className="muted">Brutto att betala</div></div>
             <div className="stat"><div className="num">{kr(t.service_fee)}</div><div className="muted">Serviceavgifter</div></div>
@@ -849,7 +873,7 @@ function AdminPayroll({ showToast }) {
             <div className="stat"><div className="num">{kr(t.paid_amount)}</div><div className="muted">Utbetalt</div></div>
             <div className="stat"><div className="num">{kr(t.pending_amount)}</div><div className="muted">Väntar lönedagen</div></div>
           </div>
-          {data.workers.length === 0
+          {payrollWorkers.length === 0
             ? <Empty icon="wallet" title="Ingen lön den här perioden"
                 text="När uppdrag släppts till saldo före brytdatumet dyker arbetarna upp här." />
             : (
@@ -860,20 +884,20 @@ function AdminPayroll({ showToast }) {
                   <th>Kvar*</th><th>Konto</th><th>Status</th><th>Åtgärd</th>
                 </tr></thead>
                 <tbody>
-                  {data.workers.map(w => (
-                    <tr key={w.worker_id}>
+                  {payrollWorkers.map((w, wi) => (
+                    <tr key={w.worker_id ?? wi}>
                       <td><strong>{w.worker_name}</strong>
                         {w.worker_code ? <><br /><small className="muted">{w.worker_code}</small></> : null}</td>
-                      <td>{w.totals.jobs}</td>
-                      <td>{kr(w.totals.customer_paid)}</td>
-                      <td>{kr(w.totals.service_fee)}</td>
-                      <td><strong>{kr(w.totals.worker_total_gross)}</strong></td>
-                      <td>{kr(w.totals.estimated_tax)}</td>
-                      <td>{kr(w.totals.estimated_net)}</td>
+                      <td>{adminObject(w.totals).jobs}</td>
+                      <td>{kr(adminObject(w.totals).customer_paid)}</td>
+                      <td>{kr(adminObject(w.totals).service_fee)}</td>
+                      <td><strong>{kr(adminObject(w.totals).worker_total_gross)}</strong></td>
+                      <td>{kr(adminObject(w.totals).estimated_tax)}</td>
+                      <td>{kr(adminObject(w.totals).estimated_net)}</td>
                       <td>{w.bank_masked || w.swish_masked || <span className="muted">Saknas</span>}</td>
                       <td><span className={'badge ' + w.status}>
                         {PAYSLIP_STATUS_LABEL[w.status] || w.status}</span></td>
-                      <td>{w.status !== 'paid' && w.totals.pending_amount > 0
+                      <td>{w.status !== 'paid' && adminObject(w.totals).pending_amount > 0
                         ? <button type="button" className="btn small" disabled={busy}
                             onClick={() => markPaid(w)}>Markera betald</button>
                         : <span className="muted">{w.status === 'paid' ? 'Klar' : '–'}</span>}</td>
@@ -1304,22 +1328,30 @@ function AdminScheduling({ showToast }) {
   const offerLabel = { sent: 'Skickat', seen: 'Läst (reserverar inget)', accepted: 'Accepterat',
     taken: 'Taget av annan', expired: 'Utgånget', withdrawn: 'Tillbakadraget/nej', declined: 'Nej/skippat' };
   const skipLabel = { free: 'Gratis (>24h)', late: 'Sen skip (varning)', admin: 'Admin släppte' };
+  const config = adminObject(data.config);
+  const counts = adminObject(data.counts);
+  const offerCounts = adminObject(counts.offers);
+  const skipCounts = adminObject(counts.skips);
+  const emailCounts = adminObject(counts.email);
+  const offers = adminRows(data.offers);
+  const skips = adminRows(data.skips);
+  const emailOutbox = adminRows(data.email_outbox);
   return (
     <>
       <p className="muted">
-        Restid beräknas per adress + {data.config.travel_buffer_minutes} min buffert ·
+        Restid beräknas per adress + {config.travel_buffer_minutes ?? 30} min buffert ·
         tight kräver ”Jag hinner – acceptera” ·
-        erbjudanderadie {data.config.quick_offer_radius_km} km ·
-        erbjudande gäller {data.config.quick_offer_ttl_minutes} min ·
+        erbjudanderadie {config.quick_offer_radius_km ?? '–'} km ·
+        erbjudande gäller {config.quick_offer_ttl_minutes ?? '–'} min ·
         skip gratis &gt;24h, varning 24–2h, &lt;2h bara admin/SOS.
       </p>
       <div className="stats">
-        <div className="stat"><div className="num">{(data.counts.offers.sent || 0) + (data.counts.offers.seen || 0)}</div><div className="muted">Erbjudanden väntar svar</div></div>
-        <div className="stat"><div className="num">{data.counts.offers.accepted || 0}</div><div className="muted">Accepterade erbjudanden</div></div>
-        <div className="stat"><div className="num">{data.counts.offers.taken || 0}</div><div className="muted">Tagna av annan arbetare</div></div>
-        <div className="stat"><div className="num">{data.counts.skips.late || 0}</div><div className="muted">Sena skip (varning)</div></div>
-        <div className="stat"><div className="num">{(data.counts.email.sent || 0) + (data.counts.email.test || 0)}</div><div className="muted">E-post skickad/testloggad</div></div>
-        <div className="stat"><div className="num">{data.counts.email.failed || 0}</div><div className="muted">E-post misslyckades</div></div>
+        <div className="stat"><div className="num">{(offerCounts.sent || 0) + (offerCounts.seen || 0)}</div><div className="muted">Erbjudanden väntar svar</div></div>
+        <div className="stat"><div className="num">{offerCounts.accepted || 0}</div><div className="muted">Accepterade erbjudanden</div></div>
+        <div className="stat"><div className="num">{offerCounts.taken || 0}</div><div className="muted">Tagna av annan arbetare</div></div>
+        <div className="stat"><div className="num">{skipCounts.late || 0}</div><div className="muted">Sena skip (varning)</div></div>
+        <div className="stat"><div className="num">{(emailCounts.sent || 0) + (emailCounts.test || 0)}</div><div className="muted">E-post skickad/testloggad</div></div>
+        <div className="stat"><div className="num">{emailCounts.failed || 0}</div><div className="muted">E-post misslyckades</div></div>
       </div>
       <div className="row-actions" style={{ marginBottom: 14 }}>
         <button type="button" className="btn small soft" onClick={async () => {
@@ -1332,14 +1364,14 @@ function AdminScheduling({ showToast }) {
         <button type="button" className="btn small ghost" onClick={load}>Uppdatera</button>
       </div>
       <h3 className="page-section-title">Erbjudanden (snabbokning)</h3>
-      {data.offers.length === 0
+      {offers.length === 0
         ? <Empty icon="briefcase" title="Inga erbjudanden ännu" text="Snabbokningar skickas här till närliggande lediga arbetare." />
         : (
           <div className="table-wrap"><table>
             <thead><tr><th>Bokning</th><th>Arbetare</th><th>Tid</th><th>Adress</th><th>Avstånd/prioritet</th><th>Arbetaren får</th><th>Status</th><th>E-post</th></tr></thead>
             <tbody>
-              {data.offers.map(o => (
-                <tr key={o.id}>
+              {offers.map((o, oi) => (
+                <tr key={o.id ?? oi}>
                   <td>#{o.booking_id} · omgång {o.round}</td>
                   <td>{o.worker_name}</td>
                   <td>{fmtDate(o.date)} kl {o.time} · {o.hours} tim</td>
@@ -1355,10 +1387,10 @@ function AdminScheduling({ showToast }) {
           </table></div>
         )}
       <h3 className="page-section-title">Skip och omfördelning</h3>
-      {data.skips.length === 0
+      {skips.length === 0
         ? <p className="muted">Inga skip ännu.</p>
-        : data.skips.map(sk => (
-          <div className="card list-card" key={sk.id}>
+        : skips.map((sk, ski) => (
+          <div className="card list-card" key={sk.id ?? ski}>
             <strong>Bokning #{sk.booking_id}</strong> · {sk.worker_name} · {fmtDate(sk.date)} kl {sk.time}
             <div className="muted">
               {skipLabel[sk.window] || sk.window}
@@ -1369,10 +1401,10 @@ function AdminScheduling({ showToast }) {
           </div>
         ))}
       <h3 className="page-section-title">E-postkö</h3>
-      {data.email_outbox.length === 0
+      {emailOutbox.length === 0
         ? <p className="muted">Ingen e-post i kön.</p>
-        : data.email_outbox.slice(0, 30).map(m => (
-          <div className="card list-card" key={m.id}>
+        : emailOutbox.slice(0, 30).map((m, mi) => (
+          <div className="card list-card" key={m.id ?? mi}>
             <strong>{m.subject}</strong>
             <div className="muted">{m.to_email} · bokning #{m.booking_id} · {m.status}
               {m.provider ? ` via ${m.provider}` : ''}{m.error ? ` · ${m.error}` : ''}</div>
@@ -1670,9 +1702,9 @@ function ApplicationStatus({ user, setUser, showToast }) {
         Komplettera profilen och dokumenten nedan. När allt är klart trycker du på ”Skicka in igen”
         så hamnar ansökan tillbaka i admins granskningskö.
       </p>
-      {(app.messages || []).length > 0 && (
+      {adminRows(safeApp.messages).length > 0 && (
         <div className="app-messages">
-          {app.messages.slice(0, 4).map(m => (
+          {adminRows(safeApp.messages).slice(0, 4).map(m => (
             <div key={m.id} className="app-message">
               <strong>{m.type === 'completion_request' ? 'Kompletteringsbegäran'
                 : m.type === 'rejection' ? 'Avslag'
@@ -1818,8 +1850,16 @@ class ViewErrorBoundary extends Component {
     return { hasError: true };
   }
 
-  componentDidCatch(error) {
-    console.error('Dclean-vyn kraschade:', error);
+  componentDidCatch(error, info) {
+    // Säker felsökning: bara feltyp/meddelande + komponentstack, aldrig
+    // props, formulärdata, tokens eller användaruppgifter.
+    const safe = (v, max) => String(v || '').replace(/\s+/g, ' ').slice(0, max);
+    console.error('Dclean-vyn kraschade:', {
+      view: safe(this.props.resetKey, 80),
+      name: safe(error?.name, 80),
+      message: safe(error?.message, 300),
+      componentStack: safe(info?.componentStack, 1200),
+    });
   }
 
   componentDidUpdate(prevProps) {
@@ -2032,7 +2072,7 @@ function AdminPlanning({ showToast, reloadAll }) {
   const [date, setDate] = useState('');
   const [busyId, setBusyId] = useState(null);
   const load = () => api('/api/admin/planning' + (date ? `?date=${date}` : ''))
-    .then(setData).catch(err => showToast(err.message));
+    .then(d => setData(adminObject(d))).catch(err => showToast(err.message));
   useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [date]); // eslint-disable-line
   const assign = async (bookingId, workerId) => {
     setBusyId(bookingId);
@@ -2044,19 +2084,24 @@ function AdminPlanning({ showToast, reloadAll }) {
     setBusyId(null);
   };
   if (!data) return <p className="muted">Hämtar planering…</p>;
+  const planBookings = adminRows(data.bookings);
+  const planWorkers = adminRows(data.workers);
+  const planCustomers = adminRows(data.customers);
+  const routePlans = adminRows(data.route_plans);
+  const planCounts = adminObject(data.counts);
   const pins = [
-    ...data.bookings.filter(b => b.location).map(b => ({
+    ...planBookings.filter(b => b.location).map(b => ({
       kind: 'booking', id: b.id, lat: b.location.lat, lng: b.location.lng,
       short: `#${b.id}`, label: `Bokning #${b.id} ${b.customer_name || ''} ${b.date} ${b.time}` })),
-    ...data.workers.filter(w => w.position).map(w => ({
+    ...planWorkers.filter(w => w.position).map(w => ({
       kind: 'worker', id: w.id, lat: w.position.lat, lng: w.position.lng,
-      short: w.name.split(' ')[0],
-      label: `${w.name} · ${w.position.source === 'live' ? 'live-plats' : 'sparad adress'}` })),
-    ...data.customers.filter(c => c.position).map(c => ({
+      short: String(w.name || 'Arbetare').split(' ')[0],
+      label: `${w.name || 'Arbetare'} · ${w.position.source === 'live' ? 'live-plats' : 'sparad adress'}` })),
+    ...planCustomers.filter(c => c.position).map(c => ({
       kind: 'customer', id: c.id, lat: c.position.lat, lng: c.position.lng,
-      short: c.name.split(' ')[0], label: `Kund ${c.name}` })),
+      short: String(c.name || 'Kund').split(' ')[0], label: `Kund ${c.name || ''}` })),
   ];
-  const liveOff = data.workers.filter(w => w.available && !w.live_location.fresh);
+  const liveOff = planWorkers.filter(w => w.available && !adminObject(w.live_location).fresh);
   return (
     <>
       <div className="planning-toolbar">
@@ -2071,30 +2116,30 @@ function AdminPlanning({ showToast, reloadAll }) {
         {date && <button className="btn ghost small" onClick={() => setDate('')}>Visa kommande</button>}
       </div>
       <div className="stats">
-        <div className="stat"><div className="num">{data.counts.bookings}</div><div className="muted">Bokningar i planeringen</div></div>
-        <div className="stat highlight"><div className="num">{data.counts.unassigned}</div><div className="muted">Otilldelade – behöver arbetare</div></div>
-        <div className="stat"><div className="num">{data.counts.workers_live}</div><div className="muted">Arbetare med färsk live-plats</div></div>
-        <div className="stat"><div className="num">{data.counts.workers_live_off_or_stale}</div><div className="muted">Tillgängliga utan färsk live-plats</div></div>
+        <div className="stat"><div className="num">{adminCount(planCounts.bookings, planBookings.length)}</div><div className="muted">Bokningar i planeringen</div></div>
+        <div className="stat highlight"><div className="num">{adminCount(planCounts.unassigned)}</div><div className="muted">Otilldelade – behöver arbetare</div></div>
+        <div className="stat"><div className="num">{adminCount(planCounts.workers_live)}</div><div className="muted">Arbetare med färsk live-plats</div></div>
+        <div className="stat"><div className="num">{adminCount(planCounts.workers_live_off_or_stale, liveOff.length)}</div><div className="muted">Tillgängliga utan färsk live-plats</div></div>
       </div>
       <PlanningMap pins={pins} />
       {liveOff.length > 0 && (
         <div className="warn-box" style={{ marginTop: 16 }}>
           <strong>Live-plats av eller gammal:</strong>{' '}
-          {liveOff.map(w => `${w.name} (${w.live_location.sharing ? 'gammal' : 'av'}`
-            + `${w.live_location.last_seen_at ? ', senast ' + fmtDate(w.live_location.last_seen_at) : ''})`).join(' · ')}
+          {liveOff.map(w => `${w.name || 'Arbetare'} (${adminObject(w.live_location).sharing ? 'gammal' : 'av'}`
+            + `${adminObject(w.live_location).last_seen_at ? ', senast ' + fmtDate(adminObject(w.live_location).last_seen_at) : ''})`).join(' · ')}
           <div className="muted small-text">De får en påminnelse i appen. Utan live-plats planeras de från sparad adress.</div>
         </div>
       )}
       <h3 style={{ marginTop: 24 }}>Smart ruttplanering per arbetare</h3>
-      {(data.route_plans || []).length === 0
+      {routePlans.length === 0
         ? <p className="muted">Inga tilldelade uppdrag den valda dagen ännu.</p>
-        : data.route_plans.map(plan => (
-          <div className="card list-card" key={plan.worker_id}>
+        : routePlans.map((plan, pi) => (
+          <div className="card list-card" key={plan.worker_id ?? pi}>
             <strong>{plan.worker_name}</strong>
             <span className="muted"> · {plan.date} · totalt ca {plan.total_distance_km} km · ca {plan.total_travel_minutes} min restid</span>
             <ol className="route-stops">
-              {plan.stops.map(stop => (
-                <li key={stop.booking_id}>
+              {adminRows(plan.stops).map((stop, si) => (
+                <li key={stop.booking_id ?? si}>
                   <strong>kl {stop.time}</strong> #{stop.booking_id} {stop.customer_name} – {stop.address}, {stop.postal_code} {stop.city}
                   <span className="muted">
                     {stop.distance_from_prev_km != null ? ` · ${stop.distance_from_prev_km} km från förra stoppet` : ''}
@@ -2105,15 +2150,15 @@ function AdminPlanning({ showToast, reloadAll }) {
                 </li>
               ))}
             </ol>
-            <p className="muted small-text">Föreslagen ordning (närmaste först): {plan.suggested_order.map(id => '#' + id).join(' → ')}</p>
-            {plan.warnings?.map((w, i) => <p key={i} className="warn-box">{w}</p>)}
+            <p className="muted small-text">Föreslagen ordning (närmaste först): {(Array.isArray(plan.suggested_order) ? plan.suggested_order : []).map(id => '#' + id).join(' → ') || '–'}</p>
+            {(Array.isArray(plan.warnings) ? plan.warnings : []).map((w, i) => <p key={i} className="warn-box">{w}</p>)}
           </div>
         ))}
       <h3 style={{ marginTop: 24 }}>Bokningar & närmaste arbetare</h3>
-      {data.bookings.length === 0
+      {planBookings.length === 0
         ? <Empty icon="calendar" title="Inga bokningar att planera" text="Kommande bokningar dyker upp här med förslag på närmaste lediga arbetare." />
-        : data.bookings.map(b => (
-          <div className="card list-card" key={b.id}>
+        : planBookings.map((b, bi) => (
+          <div className="card list-card" key={b.id ?? bi}>
             <div className="booking">
               <div>
                 <strong>#{b.id} {b.service_name}</strong> · {fmtDate(b.date)} kl {b.time} · {b.hours} tim
@@ -2125,10 +2170,10 @@ function AdminPlanning({ showToast, reloadAll }) {
               </div>
               <span className={'badge ' + b.status}>{STATUS_LABEL[b.status] || b.status}</span>
             </div>
-            {b.suggestions?.length > 0 ? (
+            {adminRows(b.suggestions).length > 0 ? (
               <div className="planning-suggestions">
-                {b.suggestions.map(w => (
-                  <div className="planning-suggestion" key={w.id}>
+                {adminRows(b.suggestions).map((w, wi) => (
+                  <div className="planning-suggestion" key={w.id ?? wi}>
                     <div>
                       <strong>{w.name}</strong>
                       <span className="muted">
@@ -2152,13 +2197,13 @@ function AdminPlanning({ showToast, reloadAll }) {
       <div className="two-col" style={{ marginTop: 24 }}>
         <div>
           <h3>Arbetare</h3>
-          {data.workers.map(w => (
-            <div className="card list-card" key={w.id}>
+          {planWorkers.map((w, wi) => (
+            <div className="card list-card" key={w.id ?? wi}>
               <strong>{w.name}</strong> <span className="muted">{w.worker_code}</span>
               <p className="muted" style={{ marginTop: 4 }}>
-                {w.live_location.fresh
-                  ? `Live-plats på${w.live_location.city ? ' · ' + w.live_location.city : ''} · senast ${fmtDate(w.live_location.last_seen_at)}`
-                  : w.live_location.sharing ? 'Live-plats gammal (>30 min)' : 'Live-plats av'}
+                {adminObject(w.live_location).fresh
+                  ? `Live-plats på${adminObject(w.live_location).city ? ' · ' + adminObject(w.live_location).city : ''} · senast ${fmtDate(adminObject(w.live_location).last_seen_at)}`
+                  : adminObject(w.live_location).sharing ? 'Live-plats gammal (>30 min)' : 'Live-plats av'}
                 {w.available ? ' · Tillgänglig' : ' · Pausad'}
               </p>
               <p className="muted small-text"><SavedPlace location={w.saved_location} city={w.city} postalCode={w.postal_code} /></p>
@@ -2167,8 +2212,8 @@ function AdminPlanning({ showToast, reloadAll }) {
         </div>
         <div>
           <h3>Kunder</h3>
-          {data.customers.slice(0, 30).map(c => (
-            <div className="card list-card" key={c.id}>
+          {planCustomers.slice(0, 30).map((c, ci) => (
+            <div className="card list-card" key={c.id ?? ci}>
               <strong>{c.name}</strong>
               <p className="muted" style={{ marginTop: 4 }}>{[c.address, c.postal_code, c.city].filter(Boolean).join(', ') || 'Adress saknas'}</p>
               <p className="muted small-text"><SavedPlace location={c.position} city={c.city} postalCode={c.postal_code} /></p>
@@ -2660,7 +2705,6 @@ function RutCalculator({ services }) {
 
 function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToast }) {
   const [services, setServices] = useState([]);
-  const [detailUser, setDetailUser] = useState(null); // {id, fallback} – egen detaljsida
   const [workers, setWorkers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -2681,7 +2725,7 @@ function Home({ user, setView, onOpenWorker, onBookWorker, onQuickBook, showToas
     return () => io.disconnect();
   });
 
-  useEffect(() => { api('/api/services').then(d => setServices(Array.isArray(d) ? d : [])).catch(() => {}); }, []);
+  useEffect(() => { api('/api/services').then(d => setServices(adminRows(d))).catch(() => {}); }, []);
 
   const loadWorkers = (f = filters) => {
     setLoading(true); setError('');
@@ -5040,7 +5084,7 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
       sessionStorage.setItem('dclean-booking-draft', JSON.stringify(safe));
     } catch {}
   }, [form]);
-  const loadBookings = () => api('/api/bookings').then(d => setBookings(Array.isArray(d) ? d : [])).catch(() => {});
+  const loadBookings = () => api('/api/bookings').then(d => setBookings(adminRows(d))).catch(() => {});
   const loadAddresses = () => api('/api/addresses').then(d => {
     const list = Array.isArray(d) ? d : (d.addresses || []);
     setAddresses(list);
@@ -6542,12 +6586,13 @@ const COMPLETION_FALLBACK = {
   address: 'Adress/postnummer ofullständig', price: 'Timpriset behöver ses över',
 };
 function ApplicationCard({ app, onDecide, onRequestCompletion, onOpenDetail }) {
-  const u = app.user || app;
-  const a = app.analysis || {};
+  const safeApp = adminObject(app);
+  const u = adminObject(safeApp.user?.id ? safeApp.user : safeApp);
+  const a = adminObject(safeApp.analysis);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [items, setItems] = useState([]);
-  const itemLabels = app.completionItems || COMPLETION_FALLBACK;
+  const itemLabels = adminObject(safeApp.completionItems).constructor === Object && Object.keys(adminObject(safeApp.completionItems)).length ? safeApp.completionItems : COMPLETION_FALLBACK;
   const toggleItem = (k) => setItems(prev => (prev.includes(k) ? prev.filter(x => x !== k) : [...prev, k]));
   const requestCompletion = async () => {
     setBusy(true);
@@ -6557,7 +6602,11 @@ function ApplicationCard({ app, onDecide, onRequestCompletion, onOpenDetail }) {
   const [recText, recClass] = REC_LABEL[a.recommendation] || ['Ingen rekommendation', 'pending'];
   const risk = Number(a.risk_score ?? 0);
   const riskClass = risk < 35 ? 'risk-low' : risk < 65 ? 'risk-mid' : 'risk-high';
-  const docs = u.documents || app.documents || [];
+  const docs = adminRows(u.documents).length ? adminRows(u.documents) : adminRows(safeApp.documents);
+  const profileCompletion = adminObject(safeApp.profile_completion).percent != null
+    ? adminObject(safeApp.profile_completion) : adminObject(u.profile_completion);
+  const missingLabels = Array.isArray(profileCompletion.missing_labels)
+    ? profileCompletion.missing_labels.filter(Boolean) : [];
 
   const decide = async (status) => {
     setBusy(true);
@@ -6607,11 +6656,11 @@ function ApplicationCard({ app, onDecide, onRequestCompletion, onOpenDetail }) {
 
       <div className="form-grid" style={{ marginTop: 14 }}>
         <div>
-          <label style={{ marginTop: 0 }}>Profil (steg 2): {(app.profile_completion || u.profile_completion)?.percent ?? a.completeness ?? '–'} % komplett
-            {(app.profile_completion || u.profile_completion)?.legacy_exempt ? ' (befintligt konto – undantaget)' : ''}</label>
-          <div className="meter"><div className="fill" style={{ width: `${Number((app.profile_completion || u.profile_completion)?.percent ?? a.completeness ?? 0)}%` }} /></div>
-          {((app.profile_completion || u.profile_completion)?.missing_labels || []).length > 0 && (
-            <p className="muted small-text">Saknas: {(app.profile_completion || u.profile_completion).missing_labels.join(', ')}</p>
+          <label style={{ marginTop: 0 }}>Profil (steg 2): {profileCompletion.percent ?? a.completeness ?? '–'} % komplett
+            {profileCompletion.legacy_exempt ? ' (befintligt konto – undantaget)' : ''}</label>
+          <div className="meter"><div className="fill" style={{ width: `${Number(profileCompletion.percent ?? a.completeness ?? 0)}%` }} /></div>
+          {missingLabels.length > 0 && (
+            <p className="muted small-text">Saknas: {missingLabels.join(', ')}</p>
           )}
         </div>
         <div>
@@ -6631,20 +6680,20 @@ function ApplicationCard({ app, onDecide, onRequestCompletion, onOpenDetail }) {
           ` · reklamationer ${a.history.complaints} (${a.history.open_complaints} öppna)` +
           ` · kontaktvarningar ${a.history.contact_warnings} · SOS ${a.history.sos_alerts}` : ''}
       </p>
-      {(a.reasons || []).length > 0 && (
+      {(Array.isArray(a.reasons) ? a.reasons : []).length > 0 && (
         <>
           <label> AI-analys – motiveringar</label>
           <ul style={{ marginLeft: 20 }}>
-            {a.reasons.map((r, i) => <li key={i} style={{ padding: '2px 0' }}>{r}</li>)}
+            {(Array.isArray(a.reasons) ? a.reasons : []).map((r, i) => <li key={i} style={{ padding: '2px 0' }}>{r}</li>)}
           </ul>
         </>
       )}
 
-      {(a.checklist || []).length > 0 && (
+      {adminRows(a.checklist).length > 0 && (
         <>
           <label>Checklista</label>
           <ul className="checklist">
-            {a.checklist.map((c, i) => (
+            {adminRows(a.checklist).map((c, i) => (
               <li key={i}><span className={c.ok ? 'ok' : 'miss'}><Icon name={c.ok ? 'check' : 'x'} size={15} /></span><span>{c.label}</span></li>
             ))}
           </ul>
@@ -6661,11 +6710,11 @@ function ApplicationCard({ app, onDecide, onRequestCompletion, onOpenDetail }) {
               onClick={() => downloadDocument(d).catch(err => alert(err.message))}>Granska</button>
           </p>))}
 
-      {(app.messages || []).length > 0 && (
+      {adminRows(safeApp.messages).length > 0 && (
         <>
           <label>Historik</label>
           <div className="app-messages">
-            {app.messages.slice(0, 4).map(m => (
+            {adminRows(safeApp.messages).slice(0, 4).map(m => (
               <div key={m.id} className="app-message">
                 <strong>{m.type === 'completion_request' ? 'Komplettering begärd'
                   : m.type === 'rejection' ? 'Avslag'
@@ -6767,17 +6816,17 @@ function ComplaintCard({ c, onDecide }) {
         {c.refund_amount > 0 && <> · återbetalt {krExact(c.refund_amount)}{c.refund_pct ? ` (${c.refund_pct} %)` : ''}</>}
       </p>
       <p className="muted small-text" style={{ marginTop: 6 }}>
-        Kvalitetsunderlag: före-bilder {(c.booking_photos || []).filter(x => x.phase === 'before').length} ·
-        efter-bilder {(c.booking_photos || []).filter(x => x.phase === 'after').length}.
+        Kvalitetsunderlag: före-bilder {adminRows(c?.booking_photos).filter(x => x.phase === 'before').length} ·
+        efter-bilder {adminRows(c?.booking_photos).filter(x => x.phase === 'after').length}.
         Beslut: omstädning, prisavdrag eller full utbetalning.
       </p>
       <p style={{ marginTop: 10 }}>“{c.description}”</p>
       {photoUrl && <img src={photoUrl} alt="Reklamationsbild" style={{ maxWidth: 320, borderRadius: 12, marginTop: 10 }} />}
-      {(c.booking_photos || []).length > 0 && (
+      {adminRows(c?.booking_photos).length > 0 && (
         <div style={{ marginTop: 14 }}>
           <strong> Arbetarens före/efter-bilder (privata, endast admin/kund/arbetare)</strong>
           {['before', 'after'].map(ph => {
-            const list = c.booking_photos.filter(x => x.phase === ph);
+            const list = adminRows(c?.booking_photos).filter(x => x.phase === ph);
             if (!list.length) return null;
             return (
               <div key={ph} className="photo-section">
@@ -7038,7 +7087,7 @@ function AdminUserList({ role, users, onStatus, onIdCardBlocked, onRequestComple
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [calendarFor, setCalendarFor] = useState(null);
   const [adminCalendar, setAdminCalendar] = useState(null);
-  const people = users.filter(u => u.role === role);
+  const people = adminRows(users).filter(u => u.role === role);
   const needle = q.trim().toLocaleLowerCase(locale());
   const digits = needle.replace(/\D/g, '');
   const filtered = people.filter(u => {
@@ -7524,7 +7573,7 @@ function SupportAssistantPage({ user, showToast, onBack }) {
   const context = { role: user?.role, page: 'support', lang: getLang() };
 
   const loadTickets = () => api('/api/support/tickets')
-    .then(d => setTickets(asArray(d, ['tickets', 'items'])))
+    .then(d => setTickets(adminRows(asArray(d, ['tickets', 'items']))))
     .catch(err => { setTickets([]); showToast?.(err.message); });
   useEffect(() => { if (tab === 'tickets' && tickets === null) loadTickets(); }, [tab]); // eslint-disable-line
 
@@ -7689,7 +7738,7 @@ function AdminSupportQueue({ showToast }) {
   const [busy, setBusy] = useState(false);
 
   const load = () => api('/api/admin/support/tickets')
-    .then(d => setTickets(asArray(d, ['tickets', 'items'])))
+    .then(d => setTickets(adminRows(asArray(d, ['tickets', 'items']))))
     .catch(err => { setTickets([]); showToast?.(err.message); });
   useEffect(() => { load(); }, []); // eslint-disable-line
 
@@ -7822,7 +7871,7 @@ function AdminAuditLog({ showToast }) {
   const [entries, setEntries] = useState(null);
   const [q, setQ] = useState('');
   const load = () => api('/api/admin/audit-log')
-    .then(d => setEntries(asArray(d, ['entries', 'logs', 'items', 'audit_log'])))
+    .then(d => setEntries(adminRows(asArray(d, ['entries', 'logs', 'items', 'audit_log']))))
     .catch(err => { setEntries([]); showToast?.(err.message); });
   useEffect(() => { load(); }, []); // eslint-disable-line
   const needle = q.trim().toLowerCase();
@@ -8281,6 +8330,12 @@ function AdminUserDetail({ userId, fallbackUser = null, onBack, showToast, onCha
   );
 }
 
+const normalizeAdminLive = (d) => {
+  const live = adminObject(d);
+  return { ...live, counts: adminObject(live.counts), active: adminRows(live.active),
+    sos_alerts: adminRows(live.sos_alerts), messages: adminRows(live.messages) };
+};
+
 function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUser, settings, onLogout }) {
   const [tabState, setTabState] = useState('planning');
   const tab = tabProp || tabState;
@@ -8296,22 +8351,23 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
   const [commission, setCommission] = useState(15);
   const [newService, setNewService] = useState({ name: '', description: '', pricePerHour: 349, icon: 'home' });
   const [services, setServices] = useState([]);
+  const [detailUser, setDetailUser] = useState(null); // {id, fallback} – egen detaljsida
 
   const load = () => {
-    api('/api/admin/stats').then(s => { setStats(s); if (s.commissionPct != null) setCommission(s.commissionPct); }).catch(() => {});
-    api('/api/admin/users').then(d => setUsers(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/admin/applications').then(d => setApplications(Array.isArray(d) ? d : [])).catch(() => setApplications([]));
-    api('/api/bookings').then(d => setBookings(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/admin/payments').then(d => setPayments(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/admin/reviews').then(d => setReviews(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/admin/complaints').then(d => setComplaints(Array.isArray(d) ? d : [])).catch(() => setComplaints([]));
-    api('/api/services').then(d => setServices(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/admin/live').then(setLiveData).catch(() => {});
+    api('/api/admin/stats').then(s => { const statsData = adminObject(s); setStats(statsData); if (statsData.commissionPct != null) setCommission(statsData.commissionPct); }).catch(() => {});
+    api('/api/admin/users').then(d => setUsers(adminRows(d))).catch(() => {});
+    api('/api/admin/applications').then(d => setApplications(adminRows(d))).catch(() => setApplications([]));
+    api('/api/bookings').then(d => setBookings(adminRows(d))).catch(() => {});
+    api('/api/admin/payments').then(d => setPayments(adminRows(d))).catch(() => {});
+    api('/api/admin/reviews').then(d => setReviews(adminRows(d))).catch(() => {});
+    api('/api/admin/complaints').then(d => setComplaints(adminRows(d))).catch(() => setComplaints([]));
+    api('/api/services').then(d => setServices(adminRows(d))).catch(() => {});
+    api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {});
   };
   useEffect(load, []); // eslint-disable-line
   useEffect(() => {
     if (tab !== 'live' && tab !== 'planning') return undefined;
-    const t = setInterval(() => api('/api/admin/live').then(setLiveData).catch(() => {}), 15000);
+    const t = setInterval(() => api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {}), 15000);
     return () => clearInterval(t);
   }, [tab]);
 
@@ -8509,7 +8565,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
                     try {
                       await api(`/api/admin/sos/${alert.id}/resolve`, { method: 'POST', body: {} });
                       showToast('SOS-larmet markerat som löst.');
-                      api('/api/admin/live').then(setLiveData).catch(() => {});
+                      api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {});
                     } catch (err) { showToast(err.message); }
                   }}>Markera löst</button>
                 </div>
@@ -8524,7 +8580,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
                   Bokning #{m.booking_id} ({m.service_name}) – {m.sender_name} ({m.sender_role === 'worker' ? 'arbetare' : 'kund'}): ”{m.body}”{' '}
                   <button className="btn ghost small" onClick={async () => {
                     await api(`/api/admin/messages/${m.id}/read`, { method: 'POST' }).catch(() => {});
-                    api('/api/admin/live').then(setLiveData).catch(() => {});
+                    api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {});
                   }}>Markera läst</button>
                 </p>
               ))}
