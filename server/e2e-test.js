@@ -8,6 +8,10 @@ const srv=spawn(process.execPath,[path.join(__dirname,'src/index.js')],{env,stdi
 let log=''; srv.stdout.on('data',d=>log+=d); srv.stderr.on('data',d=>log+=d);
 const results=[]; const ok=(n,c,x='')=>{results.push([n,!!c,x]); console.log(`${c?'PASS':'FAIL'} ${n}${x?' — '+x:''}`); if(!c) throw new Error(n+' '+x);};
 async function req(p,{m='GET',t,b,form}={}){const r=await fetch(base+p,{method:m,headers:{...(t?{Authorization:'Bearer '+t}:{}),...(b?{'Content-Type':'application/json'}:{})},body:form||(b?JSON.stringify(b):undefined)});const txt=await r.text();let j;try{j=JSON.parse(txt)}catch{j={raw:txt}}return{s:r.status,j};}
+const forbiddenKeys=(obj,keys)=>{if(!obj||typeof obj!=='object')return false;
+ if(Array.isArray(obj))return obj.some(x=>forbiddenKeys(x,keys));
+ return Object.entries(obj).some(([k,v])=>keys.includes(k)||forbiddenKeys(v,keys));};
+const CUSTOMER_PRICE_KEYS=['customer_paid','work_price','material_amount','check_total','check_expected','sums_match'];
 const png=Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000000020001e221bc330000000049454e44ae426082','hex');
 function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,v]of Object.entries(fields))f.append(k,v);if(fileField)f.append(fileField,new Blob([data],{type}),name);return f;}
 (async()=>{try{
@@ -50,16 +54,29 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
   x=await req(`/api/bookings/${b.id}/photos`,{m:'POST',t:work.token,form:fd({phase:'after',room:'kitchen',caption:'Efter'},'photo','after.png','image/png',png)});ok('after photo upload',x.s<300,JSON.stringify(x.j).slice(0,160));
   x=await req(`/api/bookings/${b.id}/job/after-photos/done`,{m:'POST',t:work.token,b:{}});ok('after photos done',x.s===200&&x.j.booking?.job_flow?.current_step===7,JSON.stringify(x.j).slice(0,200));
   const finishBooking=await stepIs(7,'finish');
-  ok('early finish preview',!!finishBooking.job_flow.early_finish&&finishBooking.job_flow.early_finish.new_price<b.price&&finishBooking.job_flow.early_finish.billed_minutes===60,JSON.stringify(finishBooking.job_flow.early_finish));
+  ok('early finish preview',!!finishBooking.job_flow.early_finish&&finishBooking.job_flow.early_finish.worker_amount<b.worker_amount&&!('new_price' in finishBooking.job_flow.early_finish)&&!('current_price' in finishBooking.job_flow.early_finish)&&finishBooking.job_flow.early_finish.billed_minutes===60,JSON.stringify(finishBooking.job_flow.early_finish));
   if(early){
    x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{}});ok('ordinary complete needs explicit confirm',x.s===409&&x.j.code==='EARLY_FINISH_CONFIRMATION_REQUIRED',JSON.stringify(x.j).slice(0,200));
    x=await req(`/api/bookings/${b.id}/time-requests`,{m:'POST',t:work.token,b:{type:'early_finish'}});ok('early finish request',x.s<300&&x.j.time_request?.type==='early_finish',JSON.stringify(x.j).slice(0,220));const trid=x.j.time_request.id;
    x=await req(`/api/bookings/${b.id}/time-requests/${trid}/approve`,{m:'POST',t:cust.token,b:{}});ok('customer confirms early price',x.s===200,JSON.stringify(x.j).slice(0,220));
-   const done=await stepIs(8,'summary');ok('early price applied',done.status==='completed'&&done.price< b.price&&done.payment_status==='awaiting_confirmation',JSON.stringify({price:done.price,before:b.price,status:done.status}));
+   const done=await stepIs(8,'summary');
+   const custDone=(await req(`/api/bookings/${b.id}/live`,{t:cust.token})).j.booking;
+   ok('early price applied customer sees price worker does not',done.status==='completed'&&!('price' in done)&&custDone.price<b.price&&done.payment_status==='awaiting_confirmation',JSON.stringify({customerPrice:custDone.price,before:b.price,status:done.status}));
   }else{
    x=await req(`/api/bookings/${b.id}/complete`,{m:'POST',t:work.token,b:{confirm_ordinary_price:true}});ok('complete job ordinary confirmed',x.s===200,JSON.stringify(x.j).slice(0,180)); await stepIs(8,'summary');
   }};
- const b1=await book(future); await runJob(b1);
+ const b1=await book(future);
+ ok('customer booking shows total incl service fee',b1.price>0&&b1.commission_amount>0,JSON.stringify({price:b1.price,fee:b1.commission_amount}));
+ let workerAvail=(await req('/api/bookings/available',{t:work.token})).j.find(x=>x.id===b1.id);
+ ok('worker offer booking hides customer price',!!workerAvail&&
+   !forbiddenKeys(workerAvail,[...CUSTOMER_PRICE_KEYS,'price','base_price','labor_price','commission_amount','commission_pct','supplies_fee','discount_amount','hourly_rate_snapshot'])&&
+   workerAvail.pay_breakdown.worker_total_gross===b1.worker_amount&&
+   workerAvail.pay_breakdown.service_fee_deducted===true&&!('service_fee' in workerAvail.pay_breakdown)&&
+   workerAvail.pay_breakdown.estimated_net===workerAvail.pay_breakdown.worker_total_gross-workerAvail.pay_breakdown.estimated_tax,
+   JSON.stringify(workerAvail).slice(0,360));
+ let adminLive=(await req(`/api/bookings/${b1.id}/live`,{t:admin})).j.booking;
+ ok('admin booking sees customer price',adminLive.price===b1.price&&adminLive.commission_amount===b1.commission_amount);
+ await runJob(b1);
  let live1=(await req(`/api/bookings/${b1.id}/live`,{t:work.token})).j.booking;
  ok('auto payment no confirmation required',live1.payment_auto?.confirmation_required===false&&live1.payment_auto?.auto_payout_date&&live1.payment_status==='awaiting_confirmation',JSON.stringify(live1.payment_auto));
  let notifs=(await req('/api/notifications',{t:cust.token})).j; const nlist=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
@@ -92,9 +109,11 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    r.j.current_totals&&r.j.next_totals&&Array.isArray(r.j.payslips),JSON.stringify(r.j).slice(0,300));
  r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=32`,{t:work.token});
  const slip1=r.j.payslip, se1=slip1?.entries?.find(e=>e.booking_id===b1.id);
- ok('payslip entry + sums',r.s===200&&!!se1&&slip1.totals.sums_match&&
-   slip1.totals.worker_total_gross>=se1.breakdown.worker_total_gross&&
-   se1.breakdown.tip_amount===50&&se1.pay_date===payDate,JSON.stringify(slip1?.totals));
+ ok('payslip entry only net + monthly service fee total',r.s===200&&!!se1&&
+   slip1.totals.service_fee>0&&slip1.totals.service_fee_deducted===true&&
+   !forbiddenKeys(slip1,CUSTOMER_PRICE_KEYS)&&!('customer_paid' in slip1)&&
+   Object.keys(se1.breakdown).join(',')==='estimated_net'&&se1.breakdown.estimated_net>0&&
+   !('tip_amount' in se1)&&se1.pay_date===payDate,JSON.stringify(slip1).slice(0,400));
  ok('payslip tax 32 deducted',slip1.estimated_tax_pct===32&&slip1.tax_is_estimate===false&&slip1.tax_deducted===true&&
    slip1.totals.estimated_net===slip1.totals.worker_total_gross-slip1.totals.estimated_tax);
  r=await req(`/api/admin/payroll?period=${payPeriod}`,{t:admin});
@@ -108,7 +127,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('mark paid before payday blocked',r.s===409&&r.j.code==='PAYROLL_NOT_DUE',JSON.stringify(r.j).slice(0,200));
  r=await req('/api/admin/payroll/process-due',{m:'POST',t:admin,
    b:{simulate_now:payDate+'T12:00:00.000Z'}});
- ok('payroll process due on payday',r.s===200&&r.j.paid_total>=se1.breakdown.worker_total_gross&&
+ ok('payroll process due on payday',r.s===200&&r.j.paid_total>=slip1.totals.worker_total_gross&&
    r.j.paid.some(p=>p.worker_id===work.user.id&&p.period===payPeriod),JSON.stringify(r.j).slice(0,300));
  r=await req(`/api/worker/payslips/${payPeriod}?tax_pct=32`,{t:work.token});
  ok('payslip paid after payroll run',r.j.payslip.status==='paid'&&
@@ -117,7 +136,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('completed hours + released fee in balance summary',
    r.j.booked_hours_summary?.day.completed_jobs===1&&
    r.j.booked_hours_summary.day.completed_hours===2&&
-   r.j.booked_hours_summary.day.balance_fee===se1.breakdown.worker_total_gross&&
+   r.j.booked_hours_summary.day.balance_fee===slip1.totals.worker_total_gross&&
    r.j.booked_hours_summary.day.pending_release_fee===0,
    JSON.stringify(r.j.booked_hours_summary?.day));
  r=await req(`/api/admin/payroll/${payPeriod}/export.csv`,{t:admin});
@@ -130,8 +149,9 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    payNotifs.some(n=>/Lönespecifikation klar/.test(n.title||''))&&
    payNotifs.some(n=>/Lön utbetald/.test(n.title||'')),JSON.stringify(payNotifs.slice(0,4)).slice(0,300));
  r=await req('/api/admin/scheduling',{t:admin});
- ok('payslip ready email queued',r.j.email_outbox?.some(m=>m.kind==='payslip_ready'&&
-   /serviceavgift/i.test(m.body)&&/skatt \(32 %\)/i.test(m.body)),
+ ok('payslip ready email monthly fee no customer total',r.j.email_outbox?.some(m=>m.kind==='payslip_ready'&&
+   /Serviceavgift för månaden \(redan dragen\): \d+ kr/.test(m.body)&&/skatt \(32 %\)/i.test(m.body)&&
+   !/kunder betalade|kunden betalar/i.test(m.body)),
    JSON.stringify((r.j.email_outbox||[]).filter(m=>m.kind==='payslip_ready')).slice(0,300));
 
  // Visibility ranking + income breakdown
@@ -150,9 +170,12 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('new worker boost present',vis.factors.find(f=>f.key==='new_worker').points>0);
  r=await req('/api/worker/income?tax_pct=32',{t:work.token});
  const inc=r.j, h1=inc.history?.find(h=>h.id===b1.id), bd=h1?.breakdown;
- ok('income breakdown sums',!!bd&&bd.sums_match&&bd.work_price+bd.material_amount===bd.customer_paid&&
-  bd.service_fee+bd.worker_gross+bd.refund_amount===bd.customer_paid,JSON.stringify(bd));
- ok('income worker gross/tax/net clear',bd.worker_total_gross===bd.worker_gross+bd.tip_amount&&
+ ok('income history hides customer price',!!bd&&!forbiddenKeys(inc.history,CUSTOMER_PRICE_KEYS)&&
+  !forbiddenKeys(inc.upcoming_jobs,CUSTOMER_PRICE_KEYS)&&
+  inc.history.every(h=>!('price' in h)&&!('commission_amount' in h)&&!('service_fee' in h.breakdown))&&
+  inc.monthly_summary.every(m=>!('customer_paid' in m)&&!('service_fee' in m))&&
+  bd.service_fee_deducted===true,JSON.stringify(bd));
+ ok('income worker gross/tax/net clear',bd.worker_total_gross===bd.worker_gross+50&&
   bd.estimated_tax===Math.round(bd.worker_total_gross*0.32)&&bd.estimated_net===bd.worker_total_gross-bd.estimated_tax&&
   bd.tax_is_estimate===false&&bd.tax_deducted===true,JSON.stringify(bd));
  ok('income totals/monthly',inc.total_paid_out>=bd.worker_total_gross&&inc.monthly_summary?.length>0&&
@@ -161,7 +184,8 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req('/api/worker/income?tax_pct=25',{t:work.token});
  ok('tax fixed 32 despite query',r.j.estimated_tax_pct===32&&r.j.history.find(h=>h.id===b1.id).breakdown.estimated_tax_pct===32);
  r=await req(`/api/admin/users/${work.user.id}/detail`,{t:admin});
- ok('admin visibility explained',r.s===200&&r.j.visibility?.factors?.length>=9&&r.j.earnings?.monthly_summary?.length>0);
+ ok('admin visibility + full earnings',r.s===200&&r.j.visibility?.factors?.length>=9&&r.j.earnings?.monthly_summary?.length>0&&
+  r.j.earnings.history.some(h=>h.breakdown.customer_paid>0&&h.breakdown.service_fee>0));
  const b2=await book(future2); await runJob(b2);
  r=await req(`/api/bookings/${b2.id}/complaint`,{m:'POST',t:cust.token,form:fd({description:'Badrummet var inte ordentligt städat.'},'photo','k.png','image/png',png)});ok('complaint',r.s<300,JSON.stringify(r.j).slice(0,200));
  r=await req('/api/admin/payments/process-due',{m:'POST',t:admin,b:{simulate_now:new Date(Date.now()+49*3600e3).toISOString()}});
@@ -170,6 +194,14 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  const comps=(await req('/api/admin/complaints',{t:admin})).j; const comp=(Array.isArray(comps)?comps:comps.complaints).find(c=>c.booking_id===b2.id);ok('admin sees complaint',!!comp);
  r=await req(`/api/admin/complaints/${comp.id}/refund-preview?refund_pct=40`,{t:admin});const sp=r.j.split||r.j;ok('refund preview split sums',r.s===200&&sp.refund_amount+sp.worker_amount+sp.platform_amount===sp.total_price,JSON.stringify(sp));ok('platform keeps full service fee',sp.platform_amount===b2.commission_amount&&sp.worker_share_amount===b2.worker_amount,JSON.stringify(sp));ok('refund % of worker share',sp.refund_amount===Math.round(b2.worker_amount*0.4)&&sp.worker_amount===b2.worker_amount-sp.refund_amount,JSON.stringify(sp));
  r=await req(`/api/admin/complaints/${comp.id}/decide`,{m:'POST',t:admin,b:{refund_pct:40,note:'Delvis återbetalning'}});ok('complaint refund 40%',r.s===200&&r.j.refund_amount===sp.refund_amount&&r.j.platform_commission_amount===b2.commission_amount,JSON.stringify(r.j).slice(0,220));
+ let workerComps=(await req(`/api/bookings/${b2.id}/complaints`,{t:work.token})).j;
+ ok('worker complaint view hides customer/refund/fee amounts',workerComps.length>0&&
+   !forbiddenKeys(workerComps,['refund_pct','refund_amount','work_refund_amount','material_refund_amount','platform_commission_amount','material_to_worker_amount']),
+   JSON.stringify(workerComps).slice(0,300));
+ notifs=(await req('/api/notifications',{t:work.token})).j;
+ const compNotifs=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
+ ok('worker notifications hide customer price',compNotifs.every(n=>!/kunden betalar|kunder betalade/i.test(n.body||'')&&
+   !/serviceavgift[^.]*\d+ kr/i.test(n.body||'')),JSON.stringify(compNotifs.slice(0,5)).slice(0,400));
  const future3=new Date(Date.now()+864e5*7).toISOString().slice(0,10);
  const b3=await book(future3); await runJob(b3,true);
  r=await req(`/api/bookings/${b3.id}/confirm-satisfaction`,{m:'POST',t:cust.token,b:{}});ok('optional Allt bra early release',r.s===200,JSON.stringify(r.j).slice(0,160));
@@ -385,14 +417,20 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req(`/api/worker/day-plan?date=${quickDay}`,{t:work2.token});
  ok('day plan route+gaps+suggested fits gap',r.s===200&&r.j.jobs.some(j=>j.id===qb.id)&&
    r.j.gaps.length>=1&&r.j.suggested_jobs.some(j=>j.id===gapB.id&&j.fits_gap&&
-   j.pay_breakdown?.service_fee>=0&&j.pay_breakdown?.estimated_net>0&&
+   j.pay_breakdown?.service_fee_deducted===true&&!('service_fee' in j.pay_breakdown)&&j.pay_breakdown?.estimated_net>0&&
    j.accept_label==='Jag hinner – acceptera'&&j.decline_label==='För tight – skicka vidare'),
    JSON.stringify(r.j).slice(0,400));
  r=await req('/api/worker/offers',{t:work2.token});
  const gapOffer=r.j.offers.find(o=>o.booking_id===gapB.id);
- ok('offer pay breakdown tax/service',!!gapOffer&&gapOffer.pay_breakdown.customer_paid>
-   gapOffer.pay_breakdown.worker_total_gross&&gapOffer.pay_breakdown.estimated_tax>0&&
+ ok('offer pay breakdown own share only',!!gapOffer&&
+   !forbiddenKeys(gapOffer,[...CUSTOMER_PRICE_KEYS,'price','commission_amount','supplies_fee'])&&
+   gapOffer.pay_breakdown.worker_total_gross>0&&gapOffer.pay_breakdown.estimated_tax>0&&
+   gapOffer.pay_breakdown.service_fee_deducted===true&&!('service_fee' in gapOffer.pay_breakdown)&&
    gapOffer.travel_plan.card_status,JSON.stringify(gapOffer).slice(0,360));
+ r=await req('/api/admin/scheduling',{t:admin});
+ ok('offer emails hide customer price',r.j.email_outbox.filter(m=>m.kind==='job_offer').every(m=>
+   !/kunden betalar|kunder betalade/i.test(m.body)&&!/serviceavgift[^\n]*\d+ kr/i.test(m.body)&&
+   /Din del före skatt/.test(m.body)),JSON.stringify(r.j.email_outbox.filter(m=>m.kind==='job_offer')).slice(0,400));
  r=await req('/api/worker/income-goal',{m:'PUT',t:work2.token,b:{goal:15000}});
  r=await req('/api/worker/income-goal?month='+quickDay.slice(0,7),{t:work2.token});
  ok('income goal set+progress',r.s===200&&r.j.goal===15000&&r.j.total_planned>0&&
@@ -413,8 +451,9 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req('/api/admin/reminders/process',{m:'POST',t:admin,b:{simulate_now:new Date(sickStart.getTime()-25*60e3).toISOString()}});
  ok('reminders processed',r.s===200&&r.j.reminders>=1,JSON.stringify(r.j));
  r=await req('/api/admin/scheduling',{t:admin});
- ok('30m reminder email with pay/travel',r.j.email_outbox.some(m=>m.booking_id===sickB.id&&
-   m.kind==='job_reminder_30m'&&/serviceavgift/i.test(m.body)&&/skatt \(32 %\)/i.test(m.body)&&
+ ok('30m reminder email own pay/travel no customer price',r.j.email_outbox.some(m=>m.booking_id===sickB.id&&
+   m.kind==='job_reminder_30m'&&/Din del är \d+ kr före skatt \(serviceavgift redan dragen\)/.test(m.body)&&
+   /skatt \(32 %\)/i.test(m.body)&&!/kunden betalar/i.test(m.body)&&
    m.body.includes('Testgatan 1')),JSON.stringify(r.j.email_outbox.filter(m=>m.booking_id===sickB.id)).slice(0,400));
  notifs=(await req('/api/notifications',{t:work2.token})).j;
  const wn=Array.isArray(notifs)?notifs:(notifs.notifications||[]);
