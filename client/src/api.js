@@ -24,6 +24,7 @@ export function setToken(t, { session = false } = {}) {
   else localStorage.setItem('token', v);
 }
 export function clearSession() {
+  clearApiCache();
   setToken(null);
   try { sessionStorage.removeItem('dclean-booking-draft'); } catch { /* privat läge */ }
 }
@@ -34,10 +35,25 @@ function sessionExpired(path) {
   try { window.dispatchEvent(new Event('dclean:session-expired')); } catch { /* ingen window */ }
 }
 
-export async function api(path, options = {}) {
-  // Timeout: en hängande request ska aldrig ge en vy som "aldrig laddar".
+/* GET-cache + dedupe + retry: Render gratisplan sover efter inaktivitet
+   och första anropet kan ta ~en minut medan servern vaknar. Det ska
+   visas som "servern vaknar" och försökas igen med backoff – aldrig
+   som ett direkt fel. Bara GET (idempotent) försöks igen automatiskt. */
+const apiCache = new Map(); // path -> {at, data}
+const apiInflight = new Map(); // path -> Promise
+export function clearApiCache(prefix = '') {
+  for (const key of [...apiCache.keys()]) if (!prefix || key.startsWith(prefix)) apiCache.delete(key);
+}
+const cloneData = (d) => { try { return globalThis.structuredClone(d); } catch { return JSON.parse(JSON.stringify(d)); } };
+const sleepMs = (ms) => new Promise(r => setTimeout(r, ms));
+
+async function apiOnce(path, options) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), options.timeoutMs || 30000);
+  const timer = setTimeout(() => ctrl.abort(), options.timeoutMs || 25000);
+  const wakingTimer = setTimeout(() => {
+    try { options.onWaking?.(); } catch { /* UI-callback */ }
+    try { window.dispatchEvent(new Event('dclean:server-waking')); } catch { /* ingen window */ }
+  }, options.wakingAfterMs ?? 4000);
   let res;
   try {
     res = await fetch(BASE + path, {
@@ -52,17 +68,55 @@ export async function api(path, options = {}) {
         ? JSON.stringify(options.body) : options.body,
     });
   } catch (err) {
-    const e = new Error(err?.name === 'AbortError'
+    const timedOut = err?.name === 'AbortError' && !options.signal?.aborted;
+    const e = new Error(timedOut
       ? 'Servern svarar långsamt. Vänta en stund och försök igen.'
       : 'Kunde inte nå servern. Kontrollera uppkopplingen och försök igen.');
-    e.code = 'NETWORK'; throw e;
-  } finally { clearTimeout(timer); }
+    e.code = timedOut ? 'TIMEOUT' : 'NETWORK'; e.waking = true; throw e;
+  } finally { clearTimeout(timer); clearTimeout(wakingTimer); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401) sessionExpired(path);
-    const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.')); e.status = res.status; e.code = data.code || ''; e.data = data; throw e;
+    const e = new Error(translateText(data.error || data.message || 'Något gick fel. Försök igen.'));
+    e.status = res.status; e.code = data.code || ''; e.data = data;
+    e.waking = [502, 503, 504].includes(res.status); throw e;
   }
   return data;
+}
+
+export async function api(path, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const cacheMs = isGet ? Number(options.cacheMs || 0) : 0;
+  if (cacheMs > 0 && !options.force) {
+    const hit = apiCache.get(path);
+    if (hit && Date.now() - hit.at < cacheMs) return cloneData(hit.data);
+  }
+  if (isGet && !options.noDedupe && apiInflight.has(path)) return cloneData(await apiInflight.get(path));
+  const run = (async () => {
+    const retries = options.retries ?? (isGet ? 2 : 0);
+    let lastErr;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const data = await apiOnce(path, options);
+        if (cacheMs > 0) apiCache.set(path, { at: Date.now(), data: cloneData(data) });
+        if (!isGet) clearApiCache('/api/admin'); // mutationer invaliderar admin-cache
+        return data;
+      } catch (err) {
+        lastErr = err;
+        const retryable = err.code === 'TIMEOUT' || err.code === 'NETWORK' || [502, 503, 504].includes(err.status);
+        if (!retryable || attempt >= retries || options.signal?.aborted) throw err;
+        try { options.onWaking?.(); } catch { /* UI-callback */ }
+        await sleepMs(Math.min(6000, 1200 * 2 ** attempt));
+      }
+    }
+    throw lastErr;
+  })();
+  if (isGet && !options.noDedupe) {
+    apiInflight.set(path, run);
+    run.finally(() => { if (apiInflight.get(path) === run) apiInflight.delete(path); }).catch(() => {});
+  }
+  return run;
 }
 
 export async function apiUpload(path, formData) {

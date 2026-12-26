@@ -451,15 +451,24 @@ function IncomeGoalPage({ showToast }) {
 function AdminProblemCenter({ showToast, onOpenTab }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [waking, setWaking] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
     let alive = true;
-    api('/api/admin/problem-center')
-      .then(d => { if (alive) { setData(adminObject(d)); setError(''); } })
-      .catch(e => { if (alive) setError(e?.message || 'Problemcentret kunde inte hämtas.'); });
+    api('/api/admin/problem-center', { cacheMs: 15000, force: reloadKey > 0,
+      onWaking: () => { if (alive) setWaking(true); } })
+      .then(d => { if (alive) { setData(adminObject(d)); setError(''); setWaking(false); } })
+      .catch(e => { if (alive) { setError(e?.message || 'Problemcentret kunde inte hämtas.'); setWaking(false); } });
     return () => { alive = false; };
-  }, []);
-  if (error) return <div className="alert error">{error}</div>;
-  if (!data) return <div className="card">Laddar problemcenter…</div>;
+  }, [reloadKey]);
+  if (error && !data) return (
+    <div className="warn-box" role="alert">
+      <strong>Problemcentret kunde inte hämtas.</strong> {error}{' '}
+      <button type="button" className="btn small" onClick={() => { setError(''); setReloadKey(k => k + 1); }}>Försök igen</button>
+    </div>);
+  if (!data) return <div className="card" role="status">{waking
+    ? 'Servern vaknar – det kan ta upp till en minut första gången. Problemcentret laddas automatiskt…'
+    : 'Laddar problemcenter…'}</div>;
   const sos = adminRows(data.sos);
   const complaints = adminRows(data.complaints);
   const unassigned = adminRows(data.unassigned);
@@ -8584,33 +8593,80 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
   const [detailUser, setDetailUser] = useState(null); // {id, fallback} – egen detaljsida
   const [loadError, setLoadError] = useState('');
 
-  const load = () => {
-    api('/api/admin/stats').then(s => { const statsData = adminObject(s); setStats(statsData); setLoadError(''); if (statsData.commissionPct != null) setCommission(statsData.commissionPct); })
-      .catch((e) => setLoadError(e.message || 'Kunde inte ladda admin-data.'));
-    api('/api/admin/users').then(d => setUsers(adminRows(d))).catch(() => {});
-    api('/api/admin/applications').then(d => setApplications(adminRows(d))).catch(() => setApplications([]));
-    api('/api/bookings').then(d => setBookings(adminRows(d))).catch(() => {});
-    api('/api/admin/payments').then(d => setPayments(adminRows(d))).catch(() => {});
-    api('/api/admin/reviews').then(d => setReviews(adminRows(d))).catch(() => {});
-    api('/api/admin/complaints').then(d => setComplaints(adminRows(d))).catch(() => setComplaints([]));
-    api('/api/services').then(d => setServices(adminRows(d))).catch(() => {});
-    api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {});
+  // Progressiv laddning: bara aktuell fliks data hämtas. Tidigare laddades
+  // nio tunga endpoints vid varje flikbyte/fokus – mot synkron Postgres
+  // (Supabase) + Render kallstart gav det timeout och felbannern direkt.
+  // Problem-fliken (första vyn) hämtar bara problemcentret.
+  const [waking, setWaking] = useState(false);
+  const [loadingTab, setLoadingTab] = useState('');
+  const loadedAtRef = useRef({});
+  const hasDataRef = useRef({});
+  const ADMIN_TTL_MS = 30000;
+  const resourceLoaders = {
+    stats: () => api('/api/admin/stats', { cacheMs: ADMIN_TTL_MS }).then(d => {
+      const statsData = adminObject(d); setStats(statsData);
+      if (statsData.commissionPct != null) setCommission(statsData.commissionPct);
+    }),
+    users: () => api('/api/admin/users', { cacheMs: ADMIN_TTL_MS }).then(d => setUsers(adminRows(d))),
+    applications: () => api('/api/admin/applications', { cacheMs: ADMIN_TTL_MS })
+      .then(d => setApplications(adminRows(d))),
+    bookings: () => api('/api/bookings?limit=500', { cacheMs: ADMIN_TTL_MS })
+      .then(d => setBookings(adminRows(d))),
+    payments: () => api('/api/admin/payments', { cacheMs: ADMIN_TTL_MS }).then(d => setPayments(adminRows(d))),
+    reviews: () => api('/api/admin/reviews', { cacheMs: ADMIN_TTL_MS }).then(d => setReviews(adminRows(d))),
+    complaints: () => api('/api/admin/complaints', { cacheMs: ADMIN_TTL_MS })
+      .then(d => setComplaints(adminRows(d))),
+    services: () => api('/api/services', { cacheMs: 60000 }).then(d => setServices(adminRows(d))),
+    live: () => api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))),
   };
-  useEffect(() => { setDetailUser(null); load(); }, [tab]); // eslint-disable-line
+  const TAB_RESOURCES = {
+    problems: [], planning: [], 'live-map': [], scheduling: [], payroll: [],
+    support: [], audit: [], account: [],
+    live: ['live'], bookings: ['bookings'], complaints: ['complaints'],
+    payments: ['payments'], customers: ['users'], workers: ['users'],
+    applications: ['applications'], reviews: ['reviews'],
+    overview: ['stats'], settings: ['stats', 'services'],
+  };
+  const loadTab = useCallback(async (targetTab, { force = false } = {}) => {
+    const resources = TAB_RESOURCES[targetTab] || [];
+    const now = Date.now();
+    const needed = resources.filter(r => force || !loadedAtRef.current[r]
+      || now - loadedAtRef.current[r] >= ADMIN_TTL_MS);
+    if (!needed.length) return;
+    setLoadingTab(targetTab);
+    const wakingTimer = setTimeout(() => setWaking(true), 4000);
+    const results = await Promise.allSettled(needed.map(r => resourceLoaders[r]()));
+    clearTimeout(wakingTimer); setWaking(false); setLoadingTab('');
+    let firstError = null;
+    results.forEach((res, i) => {
+      if (res.status === 'fulfilled') {
+        loadedAtRef.current[needed[i]] = Date.now(); hasDataRef.current[needed[i]] = true;
+      } else if (!firstError) firstError = res.reason;
+    });
+    if (firstError) {
+      const anyCached = needed.some(r => hasDataRef.current[r]);
+      setLoadError(anyCached
+        ? 'Kunde inte uppdatera just nu – visar senaste sparade data.'
+        : (firstError.message || 'Kunde inte ladda admin-data.'));
+    } else setLoadError('');
+  }, []); // eslint-disable-line
+  // load() används efter mutationer och av Försök igen: tvinga aktuell flik.
+  const load = useCallback(() => loadTab(tab, { force: true }), [loadTab, tab]);
+  useEffect(() => { setDetailUser(null); loadTab(tab); }, [tab, loadTab]);
   useEffect(() => {
-    const onFocus = () => { if (!document.hidden) load(); };
+    const onFocus = () => { if (!document.hidden) loadTab(tab); }; // bara om cache är gammal
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('dclean:refresh', onFocus);
     return () => { window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('dclean:refresh', onFocus); };
-  }, []); // eslint-disable-line
+  }, [tab, loadTab]);
   useEffect(() => {
-    if (tab !== 'live' && tab !== 'planning') return undefined;
-    const t = setInterval(() => api('/api/admin/live').then(d => setLiveData(normalizeAdminLive(d))).catch(() => {}), 15000);
+    if (tab !== 'live') return undefined;
+    const t = setInterval(() => { if (!document.hidden) loadTab('live', { force: true }); }, 20000);
     return () => clearInterval(t);
-  }, [tab]);
+  }, [tab, loadTab]);
 
   const setStatus = async (id, status, note = '') => {
     try {
@@ -8688,12 +8744,12 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
     ['live-map', 'Live-karta', 'planning'],
     ['live', `Live-uppdrag${liveData?.counts?.paused ? ` (${liveData.counts.paused} pausade)` : ''}`, 'planning'],
     ['scheduling', 'Erbjudanden & skip', 'planning'],
-    ['bookings', `Bokningar (${bookings.length})`, 'bookings'],
+    ['bookings', loadedAtRef.current.bookings ? `Bokningar (${bookings.length})` : 'Bokningar', 'bookings'],
     ['complaints', `Reklamationer${complaints.filter(c => c.status === 'open').length ? ` (${complaints.filter(c => c.status === 'open').length})` : ''}`, 'bookings'],
     ['payments', 'Betalningar', 'bookings'],
     ['payroll', 'Lön den 27:e', 'bookings'],
-    ['customers', `Kunder (${users.filter(u => u.role === 'customer').length})`, 'customers'],
-    ['workers', `Arbetare (${users.filter(u => u.role === 'worker').length})`, 'workers'],
+    ['customers', loadedAtRef.current.users ? `Kunder (${users.filter(u => u.role === 'customer').length})` : 'Kunder', 'customers'],
+    ['workers', loadedAtRef.current.users ? `Arbetare (${users.filter(u => u.role === 'worker').length})` : 'Arbetare', 'workers'],
     ['applications', `Ansökningar${applications.length ? ` (${applications.length})` : ''}`, 'workers'],
     ['reviews', 'Recensioner', 'workers'],
     ['account', 'Konto', 'account'],
@@ -8718,6 +8774,11 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
     <>
       <h2 className="page-title">Admin</h2>
       <p className="muted">Problem · Planering · Bokningar · Kunder · Arbetare · Konto</p>
+      {(waking || (loadingTab === tab && tab !== 'problems')) && !loadError && (
+        <div className="card" role="status">{waking
+          ? 'Servern vaknar – det kan ta upp till en minut första gången. Sidan laddas automatiskt…'
+          : 'Laddar…'}</div>
+      )}
       {loadError && (
         <div className="warn-box" role="alert">
           <strong>Kunde inte ladda admin-data.</strong> {loadError}{' '}
@@ -8750,7 +8811,7 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
         <>
           <div className="stats">
             <button type="button" className="stat stat-link" onClick={() => setTab('customers')}><div className="num">{stats.customers ?? users.filter(u => u.role === 'customer').length}</div><div className="muted">Kunder – visa lista <Icon name="arrowRight" size={14} /></div></button>
-            <button type="button" className="stat stat-link" onClick={() => setTab('workers')}><div className="num">{users.filter(u => u.role === 'worker').length}</div><div className="muted">Arbetare ({stats.workers ?? 0} godkända) – visa lista <Icon name="arrowRight" size={14} /></div></button>
+            <button type="button" className="stat stat-link" onClick={() => setTab('workers')}><div className="num">{stats.workersTotal ?? users.filter(u => u.role === 'worker').length}</div><div className="muted">Arbetare ({stats.workers ?? 0} godkända) – visa lista <Icon name="arrowRight" size={14} /></div></button>
             <div className="stat"><div className="num">{stats.pendingWorkers ?? 0}</div><div className="muted">Arbetaransökningar att granska</div></div>
             <div className="stat"><div className="num">{stats.pendingCustomers ?? 0}</div><div className="muted">Kundansökningar att granska</div></div>
             <div className="stat"><div className="num">{stats.awaitingCompletion ?? 0}</div><div className="muted">Väntar på komplettering från personen</div></div>
@@ -8776,9 +8837,9 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
             <div className="stat"><div className="num">{kr(stats.cancellationFees)}</div><div className="muted">Sena avbokningsavgifter ({stats.lateCancellations ?? 0} st)</div></div>
             <div className="stat"><div className="num"> {stats.suppliesWorkerBookings ?? 0}</div><div className="muted">Bokningar där städaren tar med eget material ({stats.suppliesCustomerBookings ?? 0} kundens) · tillägg totalt {kr(stats.suppliesFeesTotal)}</div></div>
           </div>
-          {applications.length > 0 && (
+          {((stats.pendingWorkers ?? 0) + (stats.pendingCustomers ?? 0)) > 0 && (
             <div className="warn-box">
-               <strong>{applications.length} ansökan{applications.length === 1 ? '' : 'ar'} väntar på beslut.</strong>{' '}
+               <strong>{(stats.pendingWorkers ?? 0) + (stats.pendingCustomers ?? 0)} ansökan{((stats.pendingWorkers ?? 0) + (stats.pendingCustomers ?? 0)) === 1 ? '' : 'ar'} väntar på beslut.</strong>{' '}
               <a href="#" onClick={(e) => { e.preventDefault(); setTab('applications'); }}>Granska med AI-analys <Icon name="arrowRight" size={14} /></a>
             </div>
           )}
