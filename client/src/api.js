@@ -88,7 +88,7 @@ export function toList(v) {
 }
 
 export function initials(name = '') {
-  return name.trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase()).join('') || '?';
+  return String(name || '').trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase()).join('') || '?';
 }
 
 const AVATAR_COLORS = ['#0d9488', '#e11d63', '#7c3aed', '#2563eb', '#d97706', '#059669', '#db2777', '#0891b2'];

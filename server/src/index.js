@@ -2005,7 +2005,9 @@ function skipWindowFor(booking, now = new Date()) {
 }
 // booking_skips-rader: exponera skip_window (nytt namn) plus window som
 // alias för äldre klienter. Kolumnen i databasen heter bara skip_window.
-const withSkipWindowAlias = rows => rows.map(r => ({ ...r, window: r.skip_window }));
+const withSkipWindowAlias = rows => (Array.isArray(rows) ? rows : [])
+  .filter(r => r && typeof r === 'object')
+  .map(r => ({ ...r, window: r.skip_window || r.window || null }));
 function skipPayload(booking, viewer) {
   if (!booking || booking.status !== 'accepted' || !booking.worker_id) return null;
   const info = skipWindowFor(booking);
@@ -4312,23 +4314,32 @@ app.put('/api/worker/income-goal', auth, requireRole('worker'), (req, res) => {
   const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
   res.json({ ok: true, ...incomeGoalPayload(fresh) });
 });
-// Admin problemcenter: bara det som kräver åtgärd.
+// Admin problemcenter: bara det som kräver åtgärd. LEFT JOIN + COALESCE:
+// borttagna/anonymiserade användare eller saknad bokning får aldrig göra
+// hela sidan tom eller krascha klienten; fälten får alltid säkra defaults.
 app.get('/api/admin/problem-center', auth, requireRole('admin'), (req, res) => {
-  const complaints = db.prepare(`SELECT cp.id, cp.booking_id, cp.description, cp.created_at,
-      b.date, b.time, b.address, b.city, c.name customer_name, w.name worker_name
-    FROM complaints cp JOIN bookings b ON b.id=cp.booking_id
-    JOIN users c ON c.id=cp.customer_id LEFT JOIN users w ON w.id=cp.worker_id
+  const complaints = db.prepare(`SELECT cp.id, cp.booking_id,
+      COALESCE(cp.description, '') AS description, cp.created_at,
+      b.date, b.time, COALESCE(b.address, '') AS address, COALESCE(b.city, '') AS city,
+      COALESCE(c.name, 'Kund saknas') AS customer_name,
+      COALESCE(w.name, '') AS worker_name
+    FROM complaints cp LEFT JOIN bookings b ON b.id=cp.booking_id
+    LEFT JOIN users c ON c.id=cp.customer_id LEFT JOIN users w ON w.id=cp.worker_id
     WHERE cp.status='open' ORDER BY cp.id DESC LIMIT 50`).all();
-  const sos = db.prepare(`SELECT s.id, s.booking_id, s.note, s.created_at, b.date, b.time,
-      b.address, b.city, w.name worker_name
-    FROM sos_alerts s JOIN bookings b ON b.id=s.booking_id
+  const sos = db.prepare(`SELECT s.id, s.booking_id, COALESCE(s.note, '') AS note,
+      s.created_at, b.date, b.time,
+      COALESCE(b.address, '') AS address, COALESCE(b.city, '') AS city,
+      COALESCE(w.name, 'Arbetare saknas') AS worker_name
+    FROM sos_alerts s LEFT JOIN bookings b ON b.id=s.booking_id
     LEFT JOIN users w ON w.id=s.worker_id
     WHERE s.status='open' ORDER BY s.id DESC LIMIT 50`).all();
   const lateSkips = db.prepare(`SELECT sk.id, sk.booking_id, sk.skip_window, sk.hours_before,
-      sk.penalty_points, sk.reason, sk.created_at, b.date, b.time, b.address, b.city,
-      b.status AS booking_status, b.worker_id, w.name worker_name
-    FROM booking_skips sk JOIN bookings b ON b.id=sk.booking_id
-    JOIN users w ON w.id=sk.worker_id
+      sk.penalty_points, COALESCE(sk.reason, '') AS reason, sk.created_at,
+      b.date, b.time, COALESCE(b.address, '') AS address, COALESCE(b.city, '') AS city,
+      b.status AS booking_status, b.worker_id,
+      COALESCE(w.name, 'Arbetare saknas') AS worker_name
+    FROM booking_skips sk LEFT JOIN bookings b ON b.id=sk.booking_id
+    LEFT JOIN users w ON w.id=sk.worker_id
     WHERE sk.skip_window='late' ORDER BY sk.id DESC LIMIT 50`).all();
   const unassigned = db.prepare(bookingSelect + `WHERE b.status='pending' AND b.worker_id IS NULL
       AND b.date<=? ORDER BY b.date, b.time LIMIT 50`).all(addDays(todayStr(), 2))
@@ -4341,21 +4352,21 @@ app.get('/api/admin/problem-center', auth, requireRole('admin'), (req, res) => {
 // Admin: erbjudanden skickade/accepterade, skip och e-postkö.
 app.get('/api/admin/scheduling', auth, requireRole('admin'), (req, res) => {
   expireStaleOffers();
-  const offers = db.prepare(`SELECT o.*, w.name AS worker_name, b.date, b.time, b.hours,
+  const offers = db.prepare(`SELECT o.*, COALESCE(w.name, 'Arbetare saknas') AS worker_name, b.date, b.time, b.hours,
       b.address, b.city, b.postal_code, b.worker_amount, b.status AS booking_status,
-      s.name AS service_name
-    FROM booking_offers o JOIN users w ON w.id=o.worker_id
-    JOIN bookings b ON b.id=o.booking_id JOIN services s ON s.id=b.service_id
+      COALESCE(s.name, 'Städning') AS service_name
+    FROM booking_offers o LEFT JOIN users w ON w.id=o.worker_id
+    LEFT JOIN bookings b ON b.id=o.booking_id LEFT JOIN services s ON s.id=b.service_id
     ORDER BY o.id DESC LIMIT 200`).all();
-  const skips = db.prepare(`SELECT sk.*, w.name AS worker_name, b.date, b.time,
+  const skips = db.prepare(`SELECT sk.*, COALESCE(w.name, 'Arbetare saknas') AS worker_name, b.date, b.time,
       b.status AS booking_status
-    FROM booking_skips sk JOIN users w ON w.id=sk.worker_id
-    JOIN bookings b ON b.id=sk.booking_id ORDER BY sk.id DESC LIMIT 100`).all();
+    FROM booking_skips sk LEFT JOIN users w ON w.id=sk.worker_id
+    LEFT JOIN bookings b ON b.id=sk.booking_id ORDER BY sk.id DESC LIMIT 100`).all();
   const outbox = db.prepare(`SELECT id,user_id,booking_id,kind,to_email,subject,body,status,
       provider,error,attempts,created_at,sent_at FROM email_outbox
     ORDER BY id DESC LIMIT 100`).all();
-  const countBy = (rows, key) => rows.reduce((acc, r) => {
-    acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
+  const countBy = (rows, key) => (Array.isArray(rows) ? rows : []).reduce((acc, r) => {
+    const k = r?.[key] || 'unknown'; acc[k] = (acc[k] || 0) + 1; return acc; }, {});
   res.json({ config: schedulingConfig(),
     counts: { offers: countBy(offers, 'status'), skips: countBy(skips, 'skip_window'),
       email: countBy(outbox, 'status') },
