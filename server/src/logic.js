@@ -333,6 +333,26 @@ function paymentBreakdown(row = {}, taxPct = WORKER_TAX_PCT) {
   };
 }
 
+// Arbetarens egen betalningsvy. Kundens exakta pris, arbetspris,
+// material, återbetalning, dricksuppdelning och serviceavgiftens
+// belopp lämnar aldrig servern till arbetaren: serviceavgiftens belopp
+// + arbetarens del skulle avslöja kundpriset exakt. Arbetaren ser
+// därför bara sin del före skatt (serviceavgift redan dragen),
+// skatt 32 % och belopp efter skatt. Admin använder paymentBreakdown.
+function workerPaymentBreakdown(row = {}, taxPct = WORKER_TAX_PCT) {
+  const full = paymentBreakdown(row, taxPct);
+  return {
+    worker_gross: full.worker_gross,
+    worker_total_gross: full.worker_total_gross,
+    service_fee_deducted: true,
+    estimated_tax_pct: full.estimated_tax_pct,
+    estimated_tax: full.estimated_tax,
+    estimated_net: full.estimated_net,
+    tax_is_estimate: false,
+    tax_deducted: true,
+  };
+}
+
 // ---------- Månadslön den 27:e ----------
 // Släppta uppdrag (efter 48h reklamationsfönster) samlas i saldo.
 // Brytdatum den 20:e: släppt t.o.m. 20:e betalas den 27:e samma
@@ -756,14 +776,14 @@ const DELAY_OPTIONS = [10, 20, 30];     // snabbknappar "Jag blir X min sen"
 const EXTRA_TIME_OPTIONS = [30, 60, 90, 120];
 const EARLY_FINISH_MIN_BILLED_MINUTES = 60; // minst 1 timme debiteras vid klart tidigare
 
-const TERMS_VERSION = '2026-12-26.4';
+const TERMS_VERSION = '2026-12-26.5';
 const TERMS_TEXT = [
   'Registrering sker i två steg. Steg 1: namn, mobilnummer, e-post, aktiveringskod via e-post eller SMS, lösenord och godkända villkor. Mobilnumret ska finnas i profilen och kan SMS-verifieras senare om kontot aktiverades via e-post. Steg 2 efter inloggning: komplettera profilen enligt checklistan i appen (arbetare: profilbild, CV, adress/område, erfarenhet, färdigheter, timpris, bank/Swish och Mobilt BankID; kund: adress, betalning/Swish och Mobilt BankID). Arbetaren syns inte i katalogen och kan inte ta uppdrag, och kunden kan inte boka, förrän de obligatoriska punkterna är klara. Dclean skickar påminnelser tills profilen är komplett.',
   'Bokningar som inleds via Dclean ska genomföras och betalas via Dclean i 12 månader från första bokningen mellan kund och arbetare.',
   'Det är inte tillåtet att kringgå plattformen genom att avtala eller betala direkt utanför Dclean, eller att dela kontaktuppgifter i syfte att göra det.',
   'Vid brott mot villkoren kan Dclean stänga av kontot och kräva in den serviceavgift som skulle ha betalats för de kringgångna bokningarna.',
   'Betalningen godkänns och reserveras av kunden vid bokning och hålls av Dclean under arbetet. Kunden behöver inte bekräfta efter städningen: betalningen släpps automatiskt till arbetarens saldo 48 timmar efter slutfört arbete om kunden inte reklamerat. Kunden kan valfritt trycka Allt bra för att släppa betalningen tidigare. Feedback och dricks är alltid valfria och påverkar aldrig utbetalningen.',
-  'Månadslön: släppta uppdrag samlas i arbetarens saldo och betalas ut en gång i månaden den 27:e, precis som en vanlig lön. Brytdatum är den 20:e: uppdrag som släppts till saldot senast den 20:e betalas den 27:e samma månad, uppdrag som släppts efter den 20:e betalas den 27:e nästa månad. Är den 27:e en lördag, söndag eller bankhelgdag betalas lönen närmaste vardag före. Arbetaren ser löneperiod, nästa lönedag och lönespecifikation med varje uppdrag, serviceavgift, material, dricks, eventuellt prisavdrag och skatt i appen. Skatt på 32 % dras automatiskt i beräkningarna och belopp i appen visas efter skatt.',
+  'Månadslön: släppta uppdrag samlas i arbetarens saldo och betalas ut en gång i månaden den 27:e, precis som en vanlig lön. Brytdatum är den 20:e: uppdrag som släppts till saldot senast den 20:e betalas den 27:e samma månad, uppdrag som släppts efter den 20:e betalas den 27:e nästa månad. Är den 27:e en lördag, söndag eller bankhelgdag betalas lönen närmaste vardag före. Arbetaren ser aldrig kundens exakta betalning, utan bara sin egen del: belopp före skatt med serviceavgiften redan dragen, skatt och belopp efter skatt, i erbjudanden, schema, saldo, historik, lönespecifikation, notiser och e-post. Skatt på 32 % dras automatiskt i beräkningarna och saldot visar belopp efter skatt.',
   'Varje arbetare har ett personligt Dclean-ID och digitalt ID-kort. Endast den arbetare som accepterat uppdraget får utföra det – att skicka en ersättare eller låna ut sitt konto/ID är förbjudet utan Dcleans skriftliga godkännande i förväg. Kunden kontrollerar ID-kortet (foto, namn, Dclean-ID och engångskod) vid dörren innan arbetet startar.',
   'Om en annan person än den bokade arbetaren dyker upp ska kunden inte släppa in personen, utan kontakta Dclean. Brott mot ersättarförbudet leder till avstängning av kontot och spärr av arbetar-ID:t.',
   'Under uppdraget följer kunden stegen live i appen (på väg, på plats, pågår, pausad, klar). Arbetaren kan frivilligt dela sin ungefärliga position under på-väg-fasen; delningen stoppas vid ankomst. Vid hinder på plats pausar arbetaren uppdraget med angiven anledning och kan kontakta admin direkt från uppdraget.',
@@ -1065,7 +1085,7 @@ module.exports = { normalizePostal, distanceKm, haversineKm, distanceBetween, ap
   normalizeSuppliesMode, normalizeSuppliesChoice, suppliesCompatible, suppliesChecklist, suppliesInfo,
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
-  suggestPrice, effectiveRate, badgesFor, analyzeApplication, visibilityScore, estimatedTaxPct, paymentBreakdown,
+  suggestPrice, effectiveRate, badgesFor, analyzeApplication, visibilityScore, estimatedTaxPct, paymentBreakdown, workerPaymentBreakdown,
   PAYROLL_CUTOFF_DAY, PAYROLL_PAY_DAY, isPayrollPeriod, payrollAddMonths, swedishHolidays,
   isSwedishBankHoliday, payrollPayDate, payrollPeriodForDate, payrollPeriodWindow, currentPayrollPeriod,
   TERMS_VERSION, TERMS_TEXT, detectContactInfo, CONTACT_WARNING, ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit,

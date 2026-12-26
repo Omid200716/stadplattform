@@ -248,7 +248,16 @@ function registerChatRoutes(app, deps) {
     const messages = db.prepare(`SELECT m.*, u.name sender_name FROM booking_messages m
       JOIN users u ON u.id=m.sender_id
       WHERE m.booking_id=? AND m.channel= 'chat'ORDER BY m.id`).all(booking.id)
-      .map(chatMessageRow);
+      .map(chatMessageRow)
+      .map(m => {
+        // Gamla systemmeddelanden med kundpris visas aldrig för arbetaren.
+        if (req.user.role === 'worker' && /nytt pris|priset (ökar|sänks|justeras)|kunden betalar/i.test(m.body || '')) {
+          return { ...m, body: /extra tid/i.test(m.body)
+            ? 'Extra tid har hanterats i appen.'
+            : 'Tiden har hanterats i appen.' };
+        }
+        return m;
+      });
     const calls = db.prepare('SELECT * FROM booking_calls WHERE booking_id=? ORDER BY id DESC LIMIT 10')
       .all(booking.id).map(callRow);
     const other = ctx.isAdmin ? null : otherParty(booking, req.user.id);

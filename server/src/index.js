@@ -22,7 +22,7 @@ const { distanceKm, distanceBetween, approxCoord, fallbackGeocode, nearestCity, 
   normalizeSuppliesMode, normalizeSuppliesChoice, suppliesCompatible, suppliesChecklist, suppliesInfo,
   ENTRY_MODES, ENTRY_MODE_SHORT, normalizeEntryMode, NO_ACCESS_WAIT_MINUTES, NO_ACCESS_FEE_PCT,
   REMOTE_ADMIN_AFTER_MINUTES, DELAY_OPTIONS, EXTRA_TIME_OPTIONS, EARLY_FINISH_MIN_BILLED_MINUTES,
-  ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit, visibilityScore, estimatedTaxPct, paymentBreakdown,
+  ageFromDob, isAdultDob, userIsAdult, complaintRefundSplit, visibilityScore, estimatedTaxPct, paymentBreakdown, workerPaymentBreakdown,
   PAYROLL_CUTOFF_DAY, isPayrollPeriod, payrollAddMonths, payrollPayDate, payrollPeriodForDate,
   payrollPeriodWindow, currentPayrollPeriod,
   SUPPORT_CATEGORIES, supportAssistantAnswer } = require('./logic');
@@ -65,7 +65,21 @@ io.use((socket, next) => {
 });
 io.on('connection', (socket) => socket.join('user: '+ socket.userId));
 
+// Säkerhetsnät: arbetaren ska aldrig se kundens exakta pris eller
+// serviceavgiftens belopp per uppdrag i notiser (även gamla notiser).
+function redactWorkerText(text = '') {
+  return String(text || '')
+    .replace(/kunder(?:na)? betalade:?\s*-?\d[\d\s]*kr/gi, 'din del visas i appen')
+    .replace(/kunden betalar:?\s*-?\d[\d\s]*kr/gi, 'din del visas i appen')
+    .replace(/serviceavgift(?:en)?\s*[:]?\s*-?\d[\d\s]*kr/gi, 'serviceavgift redan dragen')
+    .replace(/nytt pris\s*-?\d[\d\s]*kr/gi, 'uppdaterad tid')
+    .replace(/priset (?:ökar|sänks|justeras)[^.]*\d[\d\s]*kr/gi, 'tiden uppdateras');
+}
 function notify(userId, title, body = '') {
+  try {
+    const recipient = db.prepare('SELECT role FROM users WHERE id=?').get(userId);
+    if (recipient?.role === 'worker') body = redactWorkerText(body);
+  } catch { /* notisen ska ändå skickas */ }
   const info = db.prepare('INSERT INTO notifications(user_id,title,body) VALUES(?,?,?)').run(userId, title, body);
   const note = db.prepare('SELECT * FROM notifications WHERE id=? ').get(info.lastInsertRowid);
   io.to('user: '+ userId).emit('notification', note);
@@ -220,6 +234,11 @@ function timeRequestRow(r) {
   if (!r) return null;
   return { ...r, minutes: Number(r.minutes) || 0, billed_minutes: Number(r.billed_minutes) || 0,
     price_delta: Number(r.price_delta) || 0 };
+}
+function timeRequestForViewer(row, viewer) {
+  const r = timeRequestRow(row);
+  if (r && viewer?.role === 'worker') delete r.price_delta;
+  return r;
 }
 function pendingTimeRequest(bookingId) {
   return timeRequestRow(db.prepare(
@@ -899,6 +918,16 @@ function recurringPayload(series, viewer = null) {
     upcoming: series.status === 'ended'? [] : recurringOccurrences(series),
   };
 }
+function recurringPayloadForViewer(series, viewer = null) {
+  const payload = recurringPayload(series, viewer);
+  if (viewer?.role === 'worker') {
+    delete payload.discount_pct;
+    delete payload.supplies_fee;
+    if (payload.supplies) delete payload.supplies.fee;
+    if (payload.worker_supplies) delete payload.worker_supplies.fee;
+  }
+  return payload;
+}
 // Skapa en vanlig bokning för ett tillfälle i serien (rabatt tillämpas,
 // betalningen hålls som vanligt, städaren får förfrågan + påminnelse).
 function generateRecurringBooking(series, date) {
@@ -943,7 +972,7 @@ function generateRecurringBooking(series, date) {
     .run(bookingId, price, commission, workerAmount, method, swishRef, swishStatus, suppliesFee);
   notify(series.worker_id, 'Återkommande bokning',
 `${customer.name} har återkommande städning med dig: ${service.name} ${date} kl ${series.time}, ${series.hours} tim`+
-`(${RECURRING_LABELS[series.interval_weeks].toLowerCase()}, ${series.discount_pct} % rabatt). Du får ${workerAmount} kr efter slutfört arbete. Acceptera i appen.`);
+`(${RECURRING_LABELS[series.interval_weeks].toLowerCase()}). Din del är ${workerAmount} kr före skatt (serviceavgift redan dragen). Acceptera i appen.`);
   notify(series.customer_id, 'Nästa återkommande städning är bokad',
 `${service.name} med ${worker.name} ${date} kl ${series.time}. Pris ${price} kr efter ${series.discount_pct} % återkommande-rabatt på arbetet (ordinarie ${basePrice} kr)`+
     (suppliesFee ?`, inkl. ${suppliesFee} kr materialtillägg`: '') +
@@ -1030,9 +1059,8 @@ function processRecurringAndReminders(now = new Date()) {
           (plan.legs?.[0]?.leave_by_time ? `, åk senast ${plan.legs[0].leave_by_time}` : '') + '.' : '';
         const body = `${b.service_name} ${b.date} kl ${b.time} (${b.hours} tim) hos ${b.customer_name}, ${addressText}.` +
           travelText +
-          ` Du får ${bd.estimated_net} kr efter skatt (kunden betalar ${bd.customer_paid} kr, ` +
-          `serviceavgift -${bd.service_fee} kr, skatt (32 %) -${bd.estimated_tax} kr). Material: ${sup.label}` +
-          `${sup.fee ? ` (materialtillägg ${sup.fee} kr ingår oavkortat)` : ''}. ` +
+          ` Din del är ${bd.worker_total_gross} kr före skatt (serviceavgift redan dragen), ` +
+          `skatt (32 %) -${bd.estimated_tax} kr, du får ${bd.estimated_net} kr efter skatt. Material: ${sup.label}. ` +
           `Kundens checklista ${sup.checklist_done_count}/${sup.checklist_total}. ` +
           'Använd "Öppna i Google Maps" eller "Karta i Dclean" i uppdraget.';
         const before = reminders;
@@ -1369,6 +1397,30 @@ function decorateBooking(row, viewer) {
   b.live_lng = b.live.location ? b.live.location.lng : null;
   if (b.checkin_lat != null) b.checkin_lat = approxCoord(b.checkin_lat);
   if (b.checkin_lng != null) b.checkin_lng = approxCoord(b.checkin_lng);
+  if (viewer?.role === 'worker') {
+    // Arbetaren ser bara sin egen del, aldrig kundens exakta pris.
+    // Fält som ensamma eller tillsammans avslöjar kundpriset tas bort.
+    b.pay_breakdown = workerPaymentBreakdown(
+      { worker_amount: b.worker_amount, tip_amount: 0 });
+    for (const key of ['price', 'base_price', 'labor_price', 'discount_pct',
+      'discount_amount', 'commission_pct', 'commission_amount', 'supplies_fee',
+      'hourly_rate_snapshot', 'price_adjustment_amount', 'tip_amount',
+      'cancellation_fee', 'cancellation_platform_amount', 'cancellation_refund',
+      'refund_amount']) delete b[key];
+    if (b.supplies) delete b.supplies.fee;
+    if (b.cancellation) {
+      delete b.cancellation.fee_if_cancel_now;
+      delete b.cancellation.refund_if_cancel_now;
+    }
+    if (b.time_request) delete b.time_request.price_delta;
+    if (b.job_flow?.early_finish) {
+      const e = b.job_flow.early_finish;
+      b.job_flow.early_finish = {
+        actual_minutes: e.actual_minutes, billed_minutes: e.billed_minutes,
+        planned_minutes: e.planned_minutes, worker_amount: e.worker_amount,
+      };
+    }
+  }
   return b;
 }
 const decorateBookings = (rows, viewer) => rows.map(r => decorateBooking(r, viewer));
@@ -1708,9 +1760,9 @@ function eligibleWorkersForBooking(booking, { excludeWorkerIds = [] } = {}) {
       || a.worker.id - b.worker.id);
 }
 function offerPayBreakdown(booking, taxPct = 30) {
-  return paymentBreakdown({ price: booking.price, customer_paid: booking.price,
-    commission_amount: booking.commission_amount, supplies_fee: booking.supplies_fee,
-    worker_amount: booking.worker_amount, tip_amount: 0 }, estimatedTaxPct(taxPct));
+  // Bara arbetarens egen del – aldrig kundens exakta pris.
+  return workerPaymentBreakdown({ worker_amount: booking.worker_amount, tip_amount: 0 },
+    estimatedTaxPct(taxPct));
 }
 function offerAreaText(booking) {
   return [booking.city, booking.postal_code].filter(Boolean).join(' ') || 'nära dig';
@@ -1730,8 +1782,7 @@ async function queueOfferEmail(worker, booking, serviceName, distanceKmValue, ex
       ? `Avstånd: ca ${String(distanceKmValue).replace('.', ',')} km` : null,
     `Du får efter skatt: ${offerPayBreakdown(booking).estimated_net} kr efter slutfört arbete`,
     (() => { const bd = offerPayBreakdown(booking); return [
-      `Kunden betalar: ${bd.customer_paid} kr`,
-      `Dclean serviceavgift: -${bd.service_fee} kr`,
+      `Din del före skatt: ${bd.worker_total_gross} kr (serviceavgift redan dragen)`,
       `Skatt (${bd.estimated_tax_pct} %): -${bd.estimated_tax} kr`,
       `Du får efter skatt: ${bd.estimated_net} kr`,
     ].join('\n'); })(),
@@ -3371,13 +3422,13 @@ app.post('/api/recurring-bookings', auth, requireRole('customer'), requireAdult(
         location_updated_at=datetime('now') WHERE id=?`).run(seriesId);
   }
   notify(worker.id, 'Ny återkommande kund',
-`${req.user.name} har bokat dig ${RECURRING_LABELS[interval].toLowerCase()} från ${startDate} kl ${time} (${discountPct} % rabatt på arbetet för kunden).`+
+`${req.user.name} har bokat dig ${RECURRING_LABELS[interval].toLowerCase()} från ${startDate} kl ${time}.`+
 `Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ?`(+${suppliesFee} kr/tillfälle oavkortat till dig)`: ''}. Insläpp: ${ENTRY_MODE_SHORT[entry.entry_mode]}.`);
   processRecurringAndReminders();
   const series = db.prepare('SELECT * FROM recurring_bookings WHERE id=? ').get(seriesId);
   const firstBooking = db.prepare(
 'SELECT id FROM bookings WHERE recurring_id=? ORDER BY date, id LIMIT 1').get(seriesId);
-  res.status(201).json({ recurring: recurringPayload(series, req.user),
+  res.status(201).json({ recurring: recurringPayloadForViewer(series, req.user),
     first_booking: firstBooking
       ? decorateBooking(db.prepare(bookingSelect +'WHERE b.id=? ').get(firstBooking.id), req.user) : null });
 });
@@ -3388,7 +3439,7 @@ app.get('/api/recurring-bookings', auth, (req, res) => {
   else if (req.user.role === 'customer')
     rows = db.prepare('SELECT * FROM recurring_bookings WHERE customer_id=? ORDER BY status, next_date').all(req.user.id);
   else rows = db.prepare('SELECT * FROM recurring_bookings WHERE worker_id=? ORDER BY status, next_date').all(req.user.id);
-  res.json(rows.map(r => recurringPayload(r, req.user)));
+  res.json(rows.map(r => recurringPayloadForViewer(r, req.user)));
 });
 function loadOwnSeries(req, res) {
   const series = db.prepare('SELECT * FROM recurring_bookings WHERE id=? ').get(req.params.id);
@@ -3525,7 +3576,7 @@ app.post('/api/bookings/:id/rebook', auth, requireRole('customer'), requireAdult
     VALUES(?,?,?,?, 'held',?, 'held',?,?,?)`)
     .run(bookingId, price, commission, workerAmount, method, swishRef, swishStatus, suppliesFee);
   notify(worker.id, 'Kunden bokar dig igen!',
-`${req.user.name} bokade dig igen: ${service.name} ${date} kl ${old.time}, ${old.hours} tim. Du får ${workerAmount} kr efter slutfört arbete. Material: ${SUPPLIES_CHOICES[suppliesChoice]}.`);
+`${req.user.name} bokade dig igen: ${service.name} ${date} kl ${old.time}, ${old.hours} tim. Din del är ${workerAmount} kr före skatt (serviceavgift redan dragen). Material: ${SUPPLIES_CHOICES[suppliesChoice]}.`);
   res.status(201).json({ ok: true, rebooked_from: old.id,
     booking: decorateBooking(db.prepare(bookingSelect +'WHERE b.id=? ').get(bookingId), req.user) });
 });
@@ -3756,7 +3807,7 @@ app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka stä
   if (bookingMode === 'manual') {
     // Endast den valda städaren får förfrågan.
     notify(chosenWorker.id, 'Personlig bokningsförfrågan!',
-`${req.user.name} valde dig: ${service.name} ${date} kl ${time}, ${h} tim på ${exactAddressText({ address, postal_code: postal_code || req.user.postal_code, city: city || req.user.city })}. Du får ${workerAmount} kr efter slutfört arbete.`+
+`${req.user.name} valde dig: ${service.name} ${date} kl ${time}, ${h} tim på ${exactAddressText({ address, postal_code: postal_code || req.user.postal_code, city: city || req.user.city })}. Din del är ${workerAmount} kr före skatt (serviceavgift redan dragen).`+
       (calendarCheck?.requires_travel_confirmation ? calendarCheck.travel_plan.question + ' Tryck "Jag hinner – acceptera", eller "För tight – skicka vidare" utan påföljd. ' : '')+
 `Material: ${SUPPLIES_CHOICES[suppliesChoice]}${suppliesFee ?`(materialtillägg ${suppliesFee} kr ingår oavkortat)`: ''}.`+
 'Dclean levererar inget material –'+
@@ -4982,8 +5033,8 @@ app.post('/api/bookings/:id/time-requests', auth, requireRole('customer', 'worke
     recordEvent(booking.id, req.user.id, 'early_finish_requested',
 `${req.user.name} är klar tidigare efter ${minutes} min – priset justeras med ${priceDelta} kr vid kundens bekräftelse`);
     insertChatSystemMessage(booking, req.user,
-`Jag är klar tidigare! Faktisk tid ${minutes} min (debiteras ${billedMinutes} min).`+
-`Priset sänks med ${Math.abs(priceDelta)} kr till ${calc.price} kr – bekräfta i appen så avslutas uppdraget.`);
+`Jag är klar tidigare! Faktisk tid ${minutes} min (debiteras ${billedMinutes} min). `+
+' Bekräfta i appen så avslutas uppdraget.');
     notify(otherId, 'Klart tidigare – bekräfta prisjusteringen',
 `${req.user.name} är klar efter ${minutes} minuter i stället för bokade ${booking.hours} tim.`+
 `Bekräfta i appen så justeras priset från ${booking.price} kr till ${calc.price} kr (du får ${Math.abs(priceDelta)} kr tillbaka, testläge) och uppdraget avslutas.`);
@@ -4991,12 +5042,15 @@ app.post('/api/bookings/:id/time-requests', auth, requireRole('customer', 'worke
     recordEvent(booking.id, req.user.id, 'extra_time_requested',
 `${req.user.name} begär ${minutes} min extra tid (+${priceDelta} kr)`);
     insertChatSystemMessage(booking, req.user,
-`Jag föreslår ${minutes} minuter extra tid. Priset ökar med ${priceDelta} kr till ${calc.price} kr – godkänn i appen om det passar.`);
+`Jag föreslår ${minutes} minuter extra tid – godkänn i appen om det passar.`);
     notify(otherId, 'Förslag om extra tid',
-`${req.user.name} föreslår ${minutes} minuter extra städning för bokning #${booking.id}.`+
-`Priset ökar med ${priceDelta} kr till ${calc.price} kr. Godkänn eller avvisa i appen – utan godkännande debiteras inget extra.`);
+`${req.user.name} föreslår ${minutes} minuter extra städning för bokning #${booking.id}. `+
+(otherId === booking.worker_id
+  ? `Din del blir ${calc.worker_amount} kr före skatt (serviceavgift redan dragen). `
+  : `Priset ökar med ${priceDelta} kr till ${calc.price} kr. `) +
+'Godkänn eller avvisa i appen – utan godkännande debiteras inget extra.');
   }
-  liveResponse(req, res, booking.id, { time_request: request });
+  liveResponse(req, res, booking.id, { time_request: timeRequestForViewer(request, req.user) });
 });
 function loadTimeRequest(req, res) {
   const booking = db.prepare('SELECT * FROM bookings WHERE id=? ').get(req.params.id);
@@ -5063,7 +5117,7 @@ app.post('/api/bookings/:id/time-requests/:requestId/approve', auth,
 `Klart tidigare bekräftat: faktisk tid ${request.minutes} min, debiteras ${request.billed_minutes} min, pris ${calc.price} kr (${delta} kr)`);
     insertChatSystemMessage(booking, req.user.role === 'admin'
       ? { ...req.user, role: 'customer'} : req.user,
-`Klart tidigare bekräftat. Nytt pris ${calc.price} kr – ${Math.abs(delta)} kr återbetalas. Tack för idag!`);
+'Klart tidigare bekräftat. Tack för idag!');
     const workerUser = db.prepare('SELECT * FROM users WHERE id=? ').get(booking.worker_id);
     finishBooking(db.prepare('SELECT * FROM bookings WHERE id=? ').get(booking.id),
       workerUser || req.user,
@@ -5077,17 +5131,27 @@ app.post('/api/bookings/:id/time-requests/:requestId/approve', auth,
 `${request.minutes} min extra tid godkänd – nytt pris ${calc.price} kr (+${delta} kr), total tid ${newHours} tim`);
     insertChatSystemMessage(booking, req.user.role === 'admin'
       ? { ...req.user, role: 'customer'} : req.user,
-`Extra tid godkänd: +${request.minutes} min. Nytt pris ${calc.price} kr.`);
+`Extra tid godkänd: +${request.minutes} min.`);
     notify(request.requested_by, 'Extra tid godkänd',
-`${request.minutes} minuter extra är godkänt för bokning #${booking.id}. Nytt pris ${calc.price} kr, total tid ${newHours} tim.`);
+`${request.minutes} minuter extra är godkänt för bokning #${booking.id}, total tid ${newHours} tim. ` +
+(request.requested_by === booking.worker_id
+  ? `Din del är ${calc.worker_amount} kr före skatt (serviceavgift redan dragen).`
+  : `Nytt pris ${calc.price} kr.`));
     const otherId = request.requested_by === booking.customer_id
       ? booking.worker_id : booking.customer_id;
     if (otherId && otherId !== req.user.id) notify(otherId, 'Extra tid tillagd',
-`Bokning #${booking.id} förlängdes med ${request.minutes} minuter. Nytt pris ${calc.price} kr.`);
+`Bokning #${booking.id} förlängdes med ${request.minutes} minuter. ` +
+(otherId === booking.worker_id
+  ? `Din del är ${calc.worker_amount} kr före skatt (serviceavgift redan dragen).`
+  : `Nytt pris ${calc.price} kr.`));
   }
-  liveResponse(req, res, booking.id, {
-    time_request: timeRequestRow(db.prepare('SELECT * FROM booking_time_requests WHERE id=? ').get(request.id)),
-    price_delta: delta, new_price: calc.price });
+  liveResponse(req, res, booking.id, req.user.role === 'worker'
+    ? { time_request: timeRequestForViewer(
+          db.prepare('SELECT * FROM booking_time_requests WHERE id=? ').get(request.id), req.user),
+        worker_amount: calc.worker_amount }
+    : { time_request: timeRequestRow(
+          db.prepare('SELECT * FROM booking_time_requests WHERE id=? ').get(request.id)),
+        price_delta: delta, new_price: calc.price });
 });
 app.post('/api/bookings/:id/time-requests/:requestId/reject', auth,
   requireRole('customer', 'worker', 'admin'), (req, res) => {
@@ -5115,7 +5179,7 @@ app.post('/api/bookings/:id/time-requests/:requestId/reject', auth,
       ? 'Kunden bekräftade inte ”Klart tidigare”. Ordinarie pris gäller om du avslutar nu – skriv i chatten vid behov.'
       : 'Extra tid avvisades. Ordinarie bokad tid och pris gäller.');
   liveResponse(req, res, booking.id, {
-    time_request: timeRequestRow(db.prepare('SELECT * FROM booking_time_requests WHERE id=? ').get(request.id)) });
+    time_request: timeRequestForViewer(db.prepare('SELECT * FROM booking_time_requests WHERE id=? ').get(request.id), req.user) });
 });
 app.post('/api/bookings/:id/time-requests/:requestId/cancel', auth,
   requireRole('customer', 'worker'), (req, res) => {
@@ -5130,7 +5194,7 @@ app.post('/api/bookings/:id/time-requests/:requestId/cancel', auth,
   if (otherId) notify(otherId, 'Tidsförfrågan avbröts',
 `Förfrågan om ${request.type === 'early_finish'? 'klart tidigare': 'extra tid'} för bokning #${booking.id} avbröts. Ordinarie tid/pris gäller.`);
   liveResponse(req, res, booking.id, {
-    time_request: timeRequestRow(db.prepare('SELECT * FROM booking_time_requests WHERE id=? ').get(request.id)) });
+    time_request: timeRequestForViewer(db.prepare('SELECT * FROM booking_time_requests WHERE id=? ').get(request.id), req.user) });
 });
 
 // Kontakta admin direkt från uppdraget (arbetare eller kund).
@@ -5317,7 +5381,19 @@ app.get('/api/bookings/:id/live', auth, (req, res) => {
     // Kund ser bara sin egen tråd med admin, arbetare bara sin egen.
     messages = messages.filter(m => m.sender_id === req.user.id || m.recipient_id === req.user.id);
   }
-  res.json({ booking: decorateBooking(booking, req.user), events, messages, pause_reasons: PAUSE_REASONS });
+  const safeEvents = req.user.role === 'worker' ? events.map(e => {
+    const safe = {
+      cancelled: 'Bokningen avbokades.',
+      no_access_cancelled: 'Uppdraget avbröts efter väntetiden utan insläpp.',
+      early_finish_requested: 'Klart tidigare begärdes.',
+      extra_time_requested: 'Extra tid begärdes.',
+      early_finish_approved: 'Klart tidigare bekräftades.',
+      extra_time_approved: 'Extra tid godkändes.',
+      completed: 'Uppdraget slutfördes.',
+    };
+    return safe[e.type] ? { ...e, message: safe[e.type] } : e;
+  }) : events;
+  res.json({ booking: decorateBooking(booking, req.user), events: safeEvents, messages, pause_reasons: PAUSE_REASONS });
 });
 
 // Chatt + samtal mellan kund och accepterad arbetare (se chat.js).
@@ -5717,7 +5793,15 @@ app.get('/api/bookings/:id/complaints', auth, (req, res) => {
   if (!booking) return res.status(404).json({ error: 'Bokningen finns inte'});
   if (req.user.role !== 'admin'&& booking.customer_id !== req.user.id && booking.worker_id !== req.user.id)
     return res.status(403).json({ error: 'Du har inte behörighet till detta ärende'});
-  res.json(db.prepare('SELECT * FROM complaints WHERE booking_id=? ORDER BY id DESC').all(booking.id));
+  const complaints = db.prepare('SELECT * FROM complaints WHERE booking_id=? ORDER BY id DESC').all(booking.id);
+  if (req.user.role === 'worker') {
+    for (const c of complaints) {
+      for (const key of ['refund_pct', 'refund_amount', 'work_refund_amount',
+        'material_refund_amount', 'remaining_work_amount',
+        'platform_commission_amount', 'material_to_worker_amount']) delete c[key];
+    }
+  }
+  res.json(complaints);
 });
 app.get('/api/complaints/:id/photo', auth, (req, res) => {
   const c = db.prepare('SELECT * FROM complaints WHERE id=? ').get(req.params.id);
@@ -5935,7 +6019,7 @@ app.get('/api/worker/payslips/:period', auth, requireRole('worker'), (req, res) 
   if (!isPayrollPeriod(req.params.period))
     return res.status(400).json({ error: 'Ogiltig löneperiod (YYYY-MM)' });
   processPayrollDue();
-  const slip = syncPayslip(req.user, req.params.period, workerTaxPct(req));
+  const slip = workerPayslip(syncPayslip(req.user, req.params.period, workerTaxPct(req)));
   res.json({ payslip: slip, worker: { id: req.user.id, name: req.user.name,
     worker_code: req.user.worker_code || '' },
     tax_is_estimate: false, tax_deducted: true });
@@ -6047,7 +6131,9 @@ app.get('/api/documents/:id/download', auth, (req, res) => {
 
 // ---------- Notifikationer ----------
 app.get('/api/notifications', auth, (req, res) => {
-  res.json(db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50').all(req.user.id));
+  const rows = db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50').all(req.user.id);
+  res.json(req.user.role === 'worker'
+    ? rows.map(n => ({ ...n, body: redactWorkerText(n.body) })) : rows);
 });
 app.put('/api/notifications/read-all', auth, (req, res) => {
   db.prepare('UPDATE notifications SET is_read=1 WHERE user_id=? ').run(req.user.id);
@@ -6343,12 +6429,8 @@ function syncPayslip(worker, period, taxPct = 30, now = new Date()) {
       [`Hej ${worker.name}!`, '',
         `Din lönespecifikation för ${period} är klar i Dclean.`,
         `Uppdrag: ${totals.jobs}`,
-        `Kunder betalade: ${totals.customer_paid} kr`,
-        `Dclean serviceavgift: -${totals.service_fee} kr`,
-        totals.material_amount ? `Materialtillägg: ${totals.material_amount} kr` : null,
-        totals.tip_amount ? `Dricks: ${totals.tip_amount} kr` : null,
-        totals.refund_amount ? `Återbetalt till kund: -${totals.refund_amount} kr` : null,
-        `Brutto: ${totals.worker_total_gross} kr`,
+        `Din del före skatt: ${totals.worker_total_gross} kr`,
+        `Serviceavgift för månaden (redan dragen): ${totals.service_fee} kr`,
         `Skatt (${pct} %): -${totals.estimated_tax} kr`,
         `Du får efter skatt: ${totals.estimated_net} kr`,
         `Lönedag: ${win.pay_date} (den 27:e, eller vardagen före om den 27:e är helg/bankhelgdag)`,
@@ -6389,7 +6471,7 @@ function markPayrollPaid(workerId, period, now = new Date(), adminId = null) {
       [`Hej ${worker.name}!`, '',
         `${netAmount} kr efter skatt för löneperiod ${period} har betalats ut (testläge).`,
         `Lönedag: ${payrollPayDate(period)}.`,
-        'Lönespecifikationen med alla uppdrag, serviceavgift och skatt finns i Dclean under Saldo → Lönespecifikationer.',
+        'Lönespecifikationen med din del, månadens serviceavgift och skatt finns i Dclean under Saldo → Lönespecifikationer.',
         '', '/Dclean'].join('\n')).catch(() => {});
   }
   return { worker_id: workerId, period, pay_date: payrollPayDate(period),
@@ -6423,7 +6505,44 @@ function processPayrollDue(now = new Date(), { markPaid = false, adminId = null 
   return { synced: synced.length, due, paid,
     paid_total: paid.reduce((a, p) => a + (p?.amount || 0), 0) };
 }
-function workerPayrollSummary(workerId, taxPct = 30, now = new Date()) {
+// Arbetarens lönespec: aldrig kundens total. Serviceavgiften visas
+// bara som en månadstotal (redan dragen), aldrig per uppdrag.
+// Varje uppdragsrad visar bara netto efter skatt.
+function workerPayrollTotals(totals = {}) {
+  return {
+    jobs: totals.jobs || 0,
+    worker_gross: totals.worker_gross || 0,
+    worker_total_gross: totals.worker_total_gross || 0,
+    service_fee: totals.service_fee || 0,
+    service_fee_deducted: true,
+    estimated_tax: totals.estimated_tax || 0,
+    estimated_net: totals.estimated_net || 0,
+    paid_amount: totals.paid_amount || 0,
+    pending_amount: totals.pending_amount || 0,
+    awaiting_jobs: totals.awaiting_jobs || 0,
+    awaiting_amount: totals.awaiting_amount || 0,
+  };
+}
+function workerPayrollEntry(entry = {}) {
+  const { tip_amount, payment_ids, breakdown, ...rest } = entry;
+  return { ...rest, breakdown: { estimated_net: breakdown?.estimated_net || 0 } };
+}
+function workerPayslip(slip) {
+  if (!slip) return null;
+  const out = {
+    id: slip.id || null, worker_id: slip.worker_id,
+    worker_name: slip.worker_name || '', period: slip.period,
+    pay_date: slip.pay_date, cutoff_date: slip.cutoff_date,
+    period_start: slip.period_start, pay_date_adjusted: slip.pay_date_adjusted,
+    status: slip.status, estimated_tax_pct: slip.estimated_tax_pct ?? 32,
+    tax_is_estimate: false, tax_deducted: true,
+    notified_at: slip.notified_at || '', paid_at: slip.paid_at || '',
+    totals: workerPayrollTotals(slip.totals || {}),
+  };
+  if (slip.entries) out.entries = slip.entries.map(workerPayrollEntry);
+  return out;
+}
+function workerPayrollSummary(workerId, taxPct = 30, now = new Date(), { full = false } = {}) {
   const worker = db.prepare('SELECT * FROM users WHERE id=?').get(workerId);
   const pct = estimatedTaxPct(taxPct);
   const today = sqlTime(now).slice(0, 10);
@@ -6445,7 +6564,7 @@ function workerPayrollSummary(workerId, taxPct = 30, now = new Date()) {
   const next = payslips.find(p => p.period === nextPeriod);
   const currentEntries = allEntries.filter(e => e.period === currentPeriod);
   const nextEntries = allEntries.filter(e => e.period === nextPeriod);
-  return {
+  const summary = {
     payroll_day: 27, cutoff_day: PAYROLL_CUTOFF_DAY,
     current_period: currentPeriod, next_period: nextPeriod,
     next_payday: payrollPayDate(currentPeriod),
@@ -6461,6 +6580,18 @@ function workerPayrollSummary(workerId, taxPct = 30, now = new Date()) {
     payslips,
     tax_is_estimate: false, tax_deducted: true,
     tax_note: 'Skatt 32 % dras automatiskt.',
+  };
+  if (full) return summary; // admin ser allt
+  return {
+    ...summary,
+    current: workerPayslip(summary.current),
+    next: workerPayslip(summary.next),
+    current_totals: workerPayrollTotals(summary.current_totals),
+    next_totals: workerPayrollTotals(summary.next_totals),
+    included_jobs: summary.included_jobs.map(workerPayrollEntry),
+    next_period_jobs: summary.next_period_jobs.map(workerPayrollEntry),
+    awaiting_jobs: summary.awaiting_jobs.map(workerPayrollEntry),
+    payslips: summary.payslips.map(workerPayslip),
   };
 }
 function adminPayrollPayload(period, taxPct = 30, now = new Date()) {
@@ -6498,7 +6629,7 @@ function adminPayrollPayload(period, taxPct = 30, now = new Date()) {
 // Månadslön den 27:e: tillgängligt saldo är släppt lön vars lönedag
 // passerat men ännu inte körts av admin. Väntande är 48h-fönster,
 // fryst reklamation och släppt saldo till kommande lönedag.
-function earningsSummary(userId, taxPct = estimatedTaxPct(32)) {
+function earningsSummary(userId, taxPct = estimatedTaxPct(32), { full = false } = {}) {
   processDueConfirmations();
   processPayrollDue();
   const pct = estimatedTaxPct(taxPct);
@@ -6529,7 +6660,7 @@ function earningsSummary(userId, taxPct = estimatedTaxPct(32)) {
     .get(userId).c;
   const today = new Date().toISOString().slice(0, 10);
   const sum = (list) => list.reduce((s2, r) => s2 + (Number(r.worker_amount) || 0), 0);
-  const payroll = workerPayrollSummary(userId, pct);
+  const payroll = workerPayrollSummary(userId, pct, new Date(), { full });
   const payrollByBooking = new Map();
   for (const slip of payroll.payslips) {
     for (const e of payrollEntries({ workerId: userId, period: slip.period, taxPct: pct }))
@@ -6552,9 +6683,14 @@ function earningsSummary(userId, taxPct = estimatedTaxPct(32)) {
     const entry = payrollByBooking.get(r.id);
     const autoDate = entry?.pay_date || payrollPayDate(payrollPeriodForDate(
       String(r.confirmation_deadline || r.released_at || r.date || '').slice(0, 10)));
-    return { ...r, breakdown, auto_payout_date: autoDate,
+    const base = { ...r, breakdown, auto_payout_date: autoDate,
       payroll_period: entry?.period || '', pay_date: autoDate,
       payout_status: r.payout_status || '', status_date: r.paid_at || r.released_at || autoDate || r.date };
+    if (full) return base;
+    const { price, commission_amount, supplies_fee, tip_amount, cancellation_fee,
+      payment_amount, payment_supplies_fee, refund_amount, ...safe } = base;
+    return { ...safe, breakdown: workerPaymentBreakdown({
+      worker_amount: breakdown.worker_gross, tip_amount: breakdown.tip_amount }, pct) };
   });
   const monthlyMap = new Map();
   for (const h of history) {
@@ -6579,8 +6715,12 @@ function earningsSummary(userId, taxPct = estimatedTaxPct(32)) {
     FROM bookings b JOIN services s ON s.id=b.service_id JOIN users c ON c.id=b.customer_id
     WHERE b.worker_id=? AND b.status IN ('accepted','in_progress')
     ORDER BY b.date, b.time`).all(userId);
-  const upcomingJobs = upcomingRows.map(r => ({ ...r,
-    breakdown: paymentBreakdown({ ...r, tip_amount: 0 }, pct) }));
+  const upcomingJobs = upcomingRows.map(r => {
+    if (full) return { ...r, breakdown: paymentBreakdown({ ...r, tip_amount: 0 }, pct) };
+    const { price, commission_amount, supplies_fee, tip_amount, ...safe } = r;
+    return { ...safe, breakdown: workerPaymentBreakdown(
+      { worker_amount: r.worker_amount, tip_amount: 0 }, pct) };
+  });
   const totalGross = sum(rows) + tipsTotal;
   const totalTax = Math.round(totalGross * pct / 100);
   return {
@@ -6598,7 +6738,8 @@ function earningsSummary(userId, taxPct = estimatedTaxPct(32)) {
     upcoming_jobs_amount: upcomingJobs.reduce((a, r) => a + (Number(r.worker_amount) || 0), 0),
     upcoming_jobs: upcomingJobs,
     booked_hours_summary: bookedHoursSummary(userId, today),
-    tips_total: tipsTotal, tips_released: tipsReleased, tips_paid: tipsPaid, tips: tipRows,
+    ...(full ? { tips_total: tipsTotal, tips_released: tipsReleased,
+      tips_paid: tipsPaid, tips: tipRows } : {}),
     cancellation_compensation_total: rows.filter(r => r.status === 'cancelled')
       .reduce((s2, r) => s2 + (r.cancellation_worker_amount || 0), 0),
     estimated_tax_pct: pct, estimated_tax_total: totalTax,
@@ -6613,7 +6754,15 @@ function earningsSummary(userId, taxPct = estimatedTaxPct(32)) {
         status: r.payout_status, confirmation_deadline: r.confirmation_deadline,
         breakdown: h?.breakdown || null };
     }),
-    monthly_summary: [...monthlyMap.values()].sort((a, b) => b.month.localeCompare(a.month)),
+    monthly_summary: [...monthlyMap.values()]
+      .sort((a, b) => b.month.localeCompare(a.month))
+      .map(m => full ? m : {
+        month: m.month, jobs: m.jobs, worker_gross: m.worker_gross,
+        worker_total_gross: m.worker_total_gross,
+        service_fee_deducted: true, estimated_tax: m.estimated_tax,
+        estimated_net: m.estimated_net, paid_out: m.paid_out,
+        pending_amount: m.pending_amount,
+      }),
     history,
     bookings: history,
   };
@@ -7507,7 +7656,15 @@ app.post('/api/admin/complaints/:id/decide', auth, requireRole('admin'), (req, r
       `Städaren kommer tillbaka och gör om bokning #${booking.id}. Betalningen släpps efter nytt slutförande och bekräftelse.`],
   };
   notify(booking.customer_id, texts[resolution][0], texts[resolution][1] + (note ? ' ' + note : ''));
-  if (booking.worker_id) notify(booking.worker_id, texts[resolution][0], texts[resolution][1] + (note ? ' ' + note : ''));
+  if (booking.worker_id) {
+    const workerTexts = {
+      full_payout: `Admin har beslutat full utbetalning för bokning #${booking.id}. Din del är ${split?.worker_amount ?? 0} kr före skatt (serviceavgift redan dragen).`,
+      discount: `Admin har avgjort reklamationen för bokning #${booking.id}. Din del är ${split?.worker_amount ?? 0} kr före skatt (serviceavgift redan dragen).`,
+      recleaning: texts.recleaning[1],
+    };
+    notify(booking.worker_id, texts[resolution][0],
+      workerTexts[resolution] + (note ? ' ' + note : ''));
+  }
   const freshComplaint = db.prepare('SELECT * FROM complaints WHERE id=?').get(complaint.id);
   const freshPayment = db.prepare('SELECT * FROM payments WHERE booking_id=? ORDER BY id LIMIT 1')
     .get(booking.id);
@@ -7705,7 +7862,7 @@ app.get('/api/admin/users/:id/detail', auth, requireRole('admin'), (req, res) =>
     JOIN users c ON c.id=b.customer_id LEFT JOIN users w ON w.id=b.worker_id
     WHERE b.customer_id=? OR b.worker_id=? ORDER BY p.id DESC LIMIT 100`)
     .all(user.id, user.id);
-  const earnings = user.role === 'worker' ? earningsSummary(user.id) : null;
+  const earnings = user.role === 'worker' ? earningsSummary(user.id, estimatedTaxPct(32), { full: true }) : null;
   const spending = user.role === 'customer' ? customerSpendingSummary(user.id) : null;
   const documents = db.prepare(`SELECT id, user_id, original_name, doc_type, mime, size, created_at
     FROM documents WHERE user_id=? ORDER BY id DESC`).all(user.id)
