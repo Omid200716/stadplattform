@@ -394,10 +394,47 @@ setInterval(() => { try { processDueConfirmations(); processPayrollDue(); }
   catch (e) { console.warn('Auto-släppning/lön fel: ', e.message); } }, 60 * 1000).unref?.();
 
 // ---------- Datum, återkommande bokning & påminnelser ----------
+// Alla bokningsdatum/-tider är svensk lokaltid (Europe/Stockholm),
+// oavsett var servern körs. Idag får bara framtida tider bokas:
+// är det 26 dec kl 10:00 går 25 dec aldrig, och inte heller 26 dec 09:00.
+const APP_TIME_ZONE = 'Europe/Stockholm';
+const stockholmPartsFmt = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: APP_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+function stockholmParts(now = new Date()) {
+  const parts = {};
+  for (const part of stockholmPartsFmt.formatToParts(now)) parts[part.type] = part.value;
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}`,
+    hour: Number(parts.hour), minute: Number(parts.minute), second: Number(parts.second),
+  };
+}
+function todayStr(now = new Date()) { return stockholmParts(now).date; }
+function nowTimeStr(now = new Date()) { return stockholmParts(now).time; }
+// Väggtid i Stockholm -> exakt tidpunkt (hanterar sommar-/vintertid).
+function stockholmDateTimeToUtc(dateStr, timeStr = '10:00') {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return null;
+  const time = /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(timeStr || '')) ? timeStr : '10:00';
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const [h, mi] = time.split(':').map(Number);
+  let utc = Date.UTC(y, mo - 1, d, h, mi, 0);
+  for (let i = 0; i < 3; i++) {
+    const seen = stockholmParts(new Date(utc));
+    const seenUtc = Date.UTC(
+      Number(seen.date.slice(0, 4)), Number(seen.date.slice(5, 7)) - 1,
+      Number(seen.date.slice(8, 10)), seen.hour, seen.minute, seen.second);
+    const diff = Date.UTC(y, mo - 1, d, h, mi, 0) - seenUtc;
+    if (!diff) break;
+    utc += diff;
+  }
+  const result = new Date(utc);
+  return Number.isNaN(result.getTime()) ? null : result;
+}
 function bookingStartAt(b) {
   if (!b?.date) return null;
-  const d = new Date(`${b.date}T${b.time || '10:00'}:00`);
-  return Number.isNaN(d.getTime()) ? null : d;
+  return stockholmDateTimeToUtc(b.date, b.time || '10:00');
 }
 function dateOnly(d) { return d.toISOString().slice(0, 10); }
 function addDays(dateStr, days) {
@@ -405,7 +442,20 @@ function addDays(dateStr, days) {
   d.setUTCDate(d.getUTCDate() + days);
   return dateOnly(d);
 }
-function todayStr(now = new Date()) { return dateOnly(now); }
+// Null om datum+tiden ligger i framtiden, annars felobjekt för API:t.
+function pastSlotError(date, time, now = new Date()) {
+  const start = stockholmDateTimeToUtc(date, time);
+  if (!start) return { error: 'Ogiltigt datum eller tid', code: 'INVALID_DATE_TIME' };
+  if (start.getTime() > now.getTime()) return null;
+  const today = todayStr(now);
+  return {
+    error: date < today
+      ? 'Datumet har redan passerat. Välj idag eller ett senare datum.'
+      : 'Tiden har redan passerat idag. Välj en senare tid.',
+    code: 'PAST_DATE_TIME', today, now_time: nowTimeStr(now), time_zone: APP_TIME_ZONE,
+  };
+}
+const isFutureSlot = (date, time, now = new Date()) => !pastSlotError(date, time, now);
 // ---------- Arbetarkalender (veckoschema + blockerade dagar) ----------
 // Veckoschemat lagras som JSON: {"1":{enabled,start,end},..., "0":{...}}
 // där nyckeln är JS-veckodag (0=söndag). Tomt schema = alla dagar
@@ -620,8 +670,8 @@ function travelAssessment(worker, date, time, hours, excludeBookingId = null, ca
     // Samma dag: om tiden fram till start är mindre än restid+buffert
     // måste arbetaren bekräfta att hen hinner fram.
     if (date === todayStr()) {
-      const now = new Date();
-      const untilStart = start - (now.getHours() * 60 + now.getMinutes());
+      const nowParts = stockholmParts();
+      const untilStart = start - (nowParts.hour * 60 + nowParts.minute);
       leg.gap_minutes = untilStart;
       leg.slack_minutes = leg.required_minutes === null ? null : untilStart - leg.required_minutes;
       leg.tight = leg.required_minutes === null ? untilStart < buffer : untilStart < leg.required_minutes;
@@ -726,7 +776,7 @@ function slotOverlapsBooking(workerId, date, time, hours, excludeBookingId = nul
   return conflict ? conflict.booking : null;
 }
 // Kan arbetaren ta ett uppdrag exakt då? Returnerar skäl + fönster.
-function workerAvailabilityForSlot(worker, date, time, hours, excludeBookingId = null, candidate = {}) {
+function workerAvailabilityForSlot(worker, date, time, hours, excludeBookingId = null, candidate = {}, now = new Date(), options = {}) {
   const base = { date, time, hours: Number(hours) || 0, available: false, reason: '', label: ''};
   if (!worker || worker.role !== 'worker')
     return { ...base, reason: 'not_worker', label: 'Ingen städare vald'};
@@ -735,8 +785,11 @@ function workerAvailabilityForSlot(worker, date, time, hours, excludeBookingId =
   const win = workerDayWindow(worker, date);
   const out = { ...base, window: { start: win.start, end: win.end, source: win.source,
     weekday: win.weekday, weekday_label: WEEKDAY_LABELS[win.weekday] } };
-  if (date < todayStr())
-    return { ...out, reason: 'past', label: 'Datumet har redan passerat'};
+  // allowPast används bara för extra tid på ett redan accepterat/
+  // pågående uppdrag vars starttid naturligt har passerat.
+  const pastError = options.allowPast ? null : pastSlotError(date, time, now);
+  if (pastError)
+    return { ...out, reason: 'past', code: pastError.code, label: pastError.error };
   if (!worker.available)
     return { ...out, reason: 'master_off', label: `${worker.name} är pausad och tar inga nya uppdrag just nu`};
   if (!win.enabled)
@@ -785,7 +838,10 @@ function workerAvailableOnDate(worker, date) {
   const booked = workerBookingsOn(worker.id, date)
     .map(b => [timeToMinutes(b.time), timeToMinutes(b.time) + Math.round((Number(b.hours) || 0) * 60)])
     .filter(([a, b]) => a !== null && b > a).sort((a, b) => a[0] - b[0]);
-  let cursor = winStart;
+  // Idag räknas bara tid som fortfarande ligger framför oss.
+  const nowParts = stockholmParts();
+  let cursor = date === todayStr()
+    ? Math.max(winStart, nowParts.hour * 60 + nowParts.minute + 1) : winStart;
   for (const [a, b] of booked) {
     if (a - cursor >= 60) return true; // minst en ledig timme; restid bedöms per adress
     cursor = Math.max(cursor, b);
@@ -818,8 +874,11 @@ function workerCalendarPayload(worker, from, to, { includeRequested = false } = 
     }));
     const accepted = bookings.filter(b => ['accepted', 'in_progress'].includes(b.status));
     const past = date < todayStr();
+    const todayWindowPassed = date === todayStr() && win.enabled &&
+      !isFutureSlot(date, win.end);
     const status = past ? 'past'
       : accepted.length ? 'booked'
+      : todayWindowPassed ? 'past'
       : !worker.available ? 'blocked'
       : win.enabled ? 'available': 'blocked';
     return {
@@ -830,7 +889,8 @@ function workerCalendarPayload(worker, from, to, { includeRequested = false } = 
       exception_status: exByDate.get(date)?.status || '',
       note: exByDate.get(date)?.note || '',
       bookings,
-      available_for_booking: Boolean(worker.available && win.enabled && !past),
+      available_for_booking: Boolean(worker.available && win.enabled && !past && !todayWindowPassed),
+      is_past_time: Boolean(past || todayWindowPassed),
     };
   });
   return {
@@ -990,10 +1050,10 @@ function processRecurringAndReminders(now = new Date()) {
     let guard = 0;
     while (series.next_date <= horizon && guard++ < 12) {
       // Hoppa över tillfällen som redan passerat (t.ex. efter paus).
-      if (series.next_date >= todayStr(now)) {
+      if (isFutureSlot(series.next_date, series.time, now)) {
         const worker = db.prepare('SELECT * FROM users WHERE id=? ').get(series.worker_id);
         const check = worker
-          ? workerAvailabilityForSlot(worker, series.next_date, series.time, series.hours, null, series) : null;
+          ? workerAvailabilityForSlot(worker, series.next_date, series.time, series.hours, null, series, now) : null;
         if (check && !check.available) {
           notify(series.customer_id, 'Återkommande tillfälle kunde inte bokas',
 `${series.next_date} kl ${series.time} hoppades över: ${check.label}. Välj en annan tid eller städare i appen.`);
@@ -1388,6 +1448,25 @@ function decorateBooking(row, viewer) {
       waiting: (counts.sent || 0) + (counts.seen || 0) };
   } catch { b.offers = null; }
   b.is_recurring = Boolean(b.recurring_id);
+  // Enkel ordning i profilerna: Kommande / Klara (kund) eller
+  // Gjorda av dig (arbetare) / Avbokade. Ett uppdrag arbetaren
+  // skippade räknas som Avbokade/skip för hen, även om någon annan
+  // senare gjorde det.
+  const skippedByViewer = viewer?.role === 'worker' && Boolean(b.skipped_by_me) &&
+    b.worker_id !== viewer.id;
+  b.skipped_by_me = Boolean(b.skipped_by_me);
+  b.is_past = Boolean(bookingStartAt(b) && bookingStartAt(b).getTime() <= Date.now());
+  if (b.status === 'cancelled' || skippedByViewer) {
+    b.viewer_group = 'cancelled';
+    b.viewer_group_label = skippedByViewer ? 'Skippad av dig' : 'Avbokad';
+  } else if (['completed', 'reviewed'].includes(b.status)) {
+    b.viewer_group = 'completed';
+    b.viewer_group_label = viewer?.role === 'worker' ? 'Gjort av dig' : 'Klart';
+  } else {
+    b.viewer_group = 'upcoming';
+    b.viewer_group_label = 'Kommande';
+  }
+  b.done_label = b.viewer_group === 'completed' ? b.viewer_group_label : '';
   b.tip_amount = Number(b.tip_amount) || 0;
   // Live-info + integritet: exakt position lämnar aldrig servern.
   const canSeeLocation = Boolean(isAdmin || isCustomer || isAssignedWorker);
@@ -3370,9 +3449,11 @@ app.post('/api/recurring-bookings', auth, requireRole('customer'), requireAdult(
   const startDate = String(b.startDate ?? b.date ?? '');
   const time = String(b.time || '10:00');
   const address = String(b.address || '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !address)
+  if (!isValidDateStr(startDate) || !address)
     return res.status(400).json({ error: 'Startdatum och adress krävs'});
-  if (startDate < todayStr()) return res.status(400).json({ error: 'Startdatumet har redan passerat'});
+  if (!isValidTimeStr(time)) return res.status(400).json({ error: 'Ogiltig tid'});
+  const recurringPast = pastSlotError(startDate, time);
+  if (recurringPast) return res.status(400).json(recurringPast);
   if (contactViolation(req.user.id, 'recurring_notes', b.notes))
     return res.status(400).json({ error: CONTACT_WARNING });
   const hours = Math.max(1, Math.min(12, Number(b.hours) || 2));
@@ -3479,7 +3560,7 @@ app.post('/api/recurring-bookings/:id/resume', auth, requireRole('customer', 'ad
   // Rulla fram till nästa framtida tillfälle i samma rytm.
   let next = series.next_date;
   let guard = 0;
-  while (next < todayStr() && guard++ < 200) next = addDays(next, series.interval_weeks * 7);
+  while (!isFutureSlot(next, series.time) && guard++ < 200) next = addDays(next, series.interval_weeks * 7);
   const resumeWorker = db.prepare('SELECT * FROM users WHERE id=? ').get(series.worker_id);
   const resumeConflicts = resumeWorker
     ? recurringConflicts(resumeWorker, next, series.interval_weeks, series.time, series.hours, 6, series) : [];
@@ -3498,7 +3579,10 @@ app.post('/api/recurring-bookings/:id/resume', auth, requireRole('customer', 'ad
 app.post('/api/recurring-bookings/:id/skip-next', auth, requireRole('customer', 'admin'), (req, res) => {
   const series = loadOwnSeries(req, res); if (!series) return;
   if (series.status === 'ended') return res.status(409).json({ error: 'Serien är avslutad'});
-  const skipped = series.next_date;
+  let skipped = series.next_date;
+  let skipGuard = 0;
+  while (!isFutureSlot(skipped, series.time) && skipGuard++ < 200)
+    skipped = addDays(skipped, series.interval_weeks * 7);
   cancelFutureOccurrences(series, skipped, req.user.id);
   // Bara det hoppade tillfället ska bort; senare genererade bokas om vid behov.
   const next = addDays(skipped, series.interval_weeks * 7);
@@ -3538,8 +3622,13 @@ app.post('/api/bookings/:id/rebook', auth, requireRole('customer'), requireAdult
   const oldDow = new Date(old.date +'T12:00:00Z').getUTCDay();
   let date = addDays(todayStr(), 1);
   while (new Date(date +'T12:00:00Z').getUTCDay() !== oldDow) date = addDays(date, 1);
-  if (req.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date) && req.body.date >= todayStr())
+  if (req.body?.date) {
+    if (!isValidDateStr(req.body.date))
+      return res.status(400).json({ error: 'Ogiltigt datum', code: 'INVALID_DATE_TIME' });
+    const rebookPast = pastSlotError(req.body.date, old.time);
+    if (rebookPast) return res.status(400).json(rebookPast);
     date = req.body.date;
+  }
   const rate = effectiveRate(worker, service);
   const suppliesChoice = suppliesChoiceFrom(req.body || {}, normalizeSuppliesChoice(old.supplies_choice));
   if (!suppliesCompatible(worker, suppliesChoice))
@@ -3708,7 +3797,8 @@ app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka stä
   if (!date || !time || !address) return res.status(400).json({ error: 'Datum, tid och adress krävs'});
   if (!isValidDateStr(date) || !isValidTimeStr(time))
     return res.status(400).json({ error: 'Ogiltigt datum eller tid'});
-  if (date < todayStr()) return res.status(400).json({ error: 'Datumet har redan passerat'});
+  const bookingPast = pastSlotError(date, time);
+  if (bookingPast) return res.status(400).json(bookingPast);
   if (contactViolation(req.user.id, 'booking_notes', notes))
     return res.status(400).json({ error: CONTACT_WARNING });
   const bookingMode = mode === 'manual'? 'manual': 'auto';
@@ -3835,10 +3925,35 @@ app.post('/api/bookings', auth, requireRole('customer'), requireAdult('boka stä
 app.get('/api/bookings', auth, (req, res) => {
   processDueConfirmations();
   let rows;
-  if (req.user.role === 'admin') rows = db.prepare(bookingSelect +'ORDER BY b.id DESC').all();
-  else if (req.user.role === 'customer') rows = db.prepare(bookingSelect +'WHERE b.customer_id=? ORDER BY b.id DESC').all(req.user.id);
-  else rows = db.prepare(bookingSelect +'WHERE b.worker_id=? ORDER BY b.id DESC').all(req.user.id);
-  res.json(decorateBookings(rows, req.user));
+  if (req.user.role === 'admin') {
+    rows = db.prepare(bookingSelect + 'ORDER BY b.date DESC, b.time DESC, b.id DESC').all();
+  } else if (req.user.role === 'customer') {
+    rows = db.prepare(bookingSelect +
+      'WHERE b.customer_id=? ORDER BY b.date, b.time, b.id').all(req.user.id);
+  } else {
+    // Arbetarens egna uppdrag + uppdrag hen skippade (Avbokade/skip).
+    rows = db.prepare(bookingSelect + `WHERE b.worker_id=?
+      OR EXISTS (SELECT 1 FROM booking_skips sk
+        WHERE sk.booking_id=b.id AND sk.worker_id=?)
+      ORDER BY b.date, b.time, b.id`).all(req.user.id, req.user.id);
+    const skippedIds = new Set(db.prepare(
+      'SELECT DISTINCT booking_id FROM booking_skips WHERE worker_id=?')
+      .all(req.user.id).map(r => r.booking_id));
+    rows.forEach(r => { r.skipped_by_me = skippedIds.has(r.id) && r.worker_id !== req.user.id; });
+  }
+  const decorated = decorateBookings(rows, req.user);
+  if (req.user.role !== 'admin') {
+    // Kommande först (närmast först), sedan Klara/Gjorda och Avbokade
+    // med senaste datum först – samma ordning som profilsektionerna.
+    const groupOrder = { upcoming: 0, completed: 1, cancelled: 2 };
+    decorated.sort((a, b) => {
+      const g = groupOrder[a.viewer_group] - groupOrder[b.viewer_group];
+      if (g) return g;
+      const cmp = `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`);
+      return a.viewer_group === 'upcoming' ? cmp : -cmp;
+    });
+  }
+  res.json(decorated);
 });
 
 // Lediga uppdrag för arbetare
@@ -5088,7 +5203,7 @@ app.post('/api/bookings/:id/time-requests/:requestId/approve', auth,
     newHours = (Number(booking.hours) || 0) + request.minutes / 60;
     const workerRow = db.prepare('SELECT * FROM users WHERE id=?').get(booking.worker_id);
     if (workerRow) {
-      const check = workerAvailabilityForSlot(workerRow, booking.date, booking.time, newHours, booking.id, booking);
+      const check = workerAvailabilityForSlot(workerRow, booking.date, booking.time, newHours, booking.id, booking, new Date(), { allowPast: true });
       // Arbetstidsfönstret får överskridas vid godkänd extra tid, men
       // aldrig överlapp mot nästa uppdrag. Tight restid kräver
       // arbetarens "Jag hinner – acceptera" (implicit om arbetaren föreslog).
@@ -5920,7 +6035,16 @@ app.put('/api/worker/calendar', auth, requireRole('worker'), (req, res) => {
     return res.status(400).json({ error: 'För många kalenderdagar i en ändring (max 366)'});
   for (const e of exceptions) {
     if (e.date < todayStr())
-      return res.status(400).json({ error: 'Du kan inte ändra dagar som redan passerat'});
+      return res.status(400).json({ error: 'Du kan inte ändra dagar som redan passerat',
+        code: 'PAST_DATE_TIME', today: todayStr(), time_zone: APP_TIME_ZONE });
+    if (e.date === todayStr() && e.status === 'available') {
+      if (e.end_time && !isFutureSlot(e.date, e.end_time))
+        return res.status(400).json({ error: 'Sluttiden har redan passerat idag. Välj en senare tid.',
+          code: 'PAST_DATE_TIME', today: todayStr(), now_time: nowTimeStr(), time_zone: APP_TIME_ZONE });
+      if (e.start_time && e.start_time !== '00:00' && !isFutureSlot(e.date, e.start_time))
+        return res.status(400).json({ error: 'Starttiden har redan passerat idag. Välj en senare tid.',
+          code: 'PAST_DATE_TIME', today: todayStr(), now_time: nowTimeStr(), time_zone: APP_TIME_ZONE });
+    }
     if (e.status === 'blocked'&& workerBookingsOn(req.user.id, e.date).length)
       return res.status(409).json({
         error: `Du har redan en accepterad bokning ${e.date} och kan inte blockera dagen. Kontakta admin om något ändrats.`,
