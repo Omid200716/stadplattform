@@ -37,6 +37,33 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'070-222 33 44',password:'arbet123'}});ok('demo worker login phone format',r.s===200&&r.j.user?.role==='worker',JSON.stringify(r.j).slice(0,160));
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'nils@demo.se',password:'arbet123'}});ok('pending worker can login',r.s===200&&r.j.user?.status==='pending',JSON.stringify(r.j).slice(0,160));
  r=await req('/api/auth/login',{m:'POST',b:{identifier:'okand@example.se',password:'fel'}});ok('login error is clear',r.s===401&&r.j.code==='INVALID_CREDENTIALS'&&/mobilnumret eller e-postadressen/.test(r.j.error),JSON.stringify(r.j));
+ // Admin Problem-krasch 2026-12-26: detailUser-state låg i Home men användes
+ // i AdminPanel (ReferenceError direkt vid adminöppning). Regression + former.
+ const appSrc=fs.readFileSync(path.join(__dirname,'../client/src/App.jsx'),'utf8');
+ const adminPanelSrc=appSrc.slice(appSrc.indexOf('function AdminPanel'));
+ ok('admin detailUser state in AdminPanel',/const \[detailUser, setDetailUser\] = useState\(null\)/.test(adminPanelSrc));
+ ok('problem center defensive defaults',appSrc.includes('adminRows(data.sos)')&&appSrc.includes('adminRows(data.complaints)')&&appSrc.includes('adminObject(data.counts)'));
+ ok('error boundary safe logging',appSrc.includes('componentDidCatch(error, info)')&&appSrc.includes('componentStack: safe(info?.componentStack, 1200)'));
+ r=await req('/api/admin/problem-center',{t:admin});
+ ok('admin problem center empty/partial shape',r.s===200&&['complaints','sos','late_skips','unassigned'].every(k=>Array.isArray(r.j[k]))&&
+   r.j.counts.total===r.j.complaints.length+r.j.sos.length+r.j.late_skips.length+r.j.unassigned.length&&
+   r.j.complaints.every(x=>typeof x.description==='string'&&typeof x.customer_name==='string')&&
+   r.j.sos.every(x=>typeof x.note==='string'&&typeof x.worker_name==='string'),JSON.stringify(r.j).slice(0,300));
+ for(const [name,path2,check] of [
+   ['stats','/api/admin/stats',j=>j&&typeof j==='object'&&!Array.isArray(j)],
+   ['users','/api/admin/users',j=>Array.isArray(j)],
+   ['applications','/api/admin/applications',j=>Array.isArray(j)],
+   ['payments','/api/admin/payments',j=>Array.isArray(j)],
+   ['reviews','/api/admin/reviews',j=>Array.isArray(j)],
+   ['complaints','/api/admin/complaints',j=>Array.isArray(j)],
+   ['live','/api/admin/live',j=>Array.isArray(j.active)&&Array.isArray(j.sos_alerts)&&Array.isArray(j.messages)&&!!j.counts],
+   ['planning','/api/admin/planning',j=>Array.isArray(j.bookings)&&Array.isArray(j.workers)&&Array.isArray(j.customers)&&!!j.counts],
+   ['workers-live','/api/admin/workers/live',j=>Array.isArray(j.workers)&&!!j.counts],
+   ['scheduling','/api/admin/scheduling',j=>Array.isArray(j.offers)&&Array.isArray(j.skips)&&Array.isArray(j.email_outbox)&&!!j.config&&!!j.counts],
+   ['payroll','/api/admin/payroll',j=>Array.isArray(j.workers)&&!!j.totals],
+   ['support','/api/admin/support/tickets',j=>Array.isArray(j)||Array.isArray(j.tickets)],
+   ['audit','/api/admin/audit-log',j=>Array.isArray(j)||Array.isArray(j.entries)],
+ ]){r=await req(path2,{t:admin});ok('admin page data shape '+name,r.s===200&&check(r.j),JSON.stringify(r.j).slice(0,220));}
  const reg=async(role,email,phone,extra={})=>{const x=await req('/api/auth/register',{m:'POST',b:{name:role==='customer'?'E2E Kund':'E2E Arbetare',email,phone,password:'Secret123',role,accept_terms:true,activation_method:'email',...extra}});ok(role+' register',x.s===201,JSON.stringify(x.j).slice(0,200));const code=x.j.email_verification?.test_code||x.j.email_verification?.code;ok(role+' email code test',!!code);const v=await req('/api/auth/email/verify',{m:'POST',t:x.j.token,b:{code}});ok(role+' email activation',v.s===200,JSON.stringify(v.j).slice(0,160));return{token:x.j.token,user:x.j.user};};
  const cust=await reg('customer','e2e.kund@example.se','0701234501');
  const work=await reg('worker','e2e.arbetare@example.se','0701234502',{hourly_rate:350,experience_years:5,bio:'Erfaren städare med noggrann hemstädning och goda referenser.',skills:'Hemstädning, Kök, Badrum',city:'Malmö',area:'Malmö',supplies_mode:'both',supplies_fee:49});
