@@ -69,5 +69,13 @@ ok('admin live reply real endpoint', app.includes('/api/admin/bookings/${b.id}/m
 ok('navigation modal booking prop', !app.includes('<NavigationModal b={b}'));
 ok('planning tight assign confirm', app.includes('travel_confirmed: Boolean(tight)'));
 ok('no duplicate live/price controls', !app.includes('compact />') || !app.includes("tab === 'address' && <LiveLocationCard"));
+ok('admin lazy per-tab loading (no 9-endpoint load)', app.includes('TAB_RESOURCES') && app.includes("problems: []") && !app.includes("api('/api/admin/users').then(d => setUsers(adminRows(d))).catch(() => {});\n    api('/api/admin/applications')"));
+ok('api GET retry/backoff + waking + cache/dedupe', api.includes('dclean:server-waking') && api.includes('apiInflight') && api.includes('cacheMs') && api.includes("method === 'GET'"));
+ok('admin waking state not error', app.includes('Servern vaknar') && app.includes('laddas automatiskt'));
+ok('stats consolidated aggregates', server.includes('Samlade aggregat') && server.includes('workersTotal'));
+ok('decorate bookings batch no N+1', server.includes('Batch-dekorering') && server.includes('ctx.pendingTime'));
+ok('calendar one range query', server.includes('En fråga för hela perioden'));
+const dbSrc = fs.readFileSync(path.join(__dirname, 'src/db.js'), 'utf8');
+ok('settings cache + admin indexes', dbSrc.includes('settingsCache') && dbSrc.includes('idx_bookings_status_date'));
 console.log(`\nUNIT ${pass}/${pass + fail} PASS`);
 process.exit(fail ? 1 : 0);

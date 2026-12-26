@@ -608,6 +608,10 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  ok('reliability penalty recorded',r.j.visibility?.metrics?.late_skips>=1&&
    r.j.visibility?.metrics?.reliability_penalty_points>=5,JSON.stringify(r.j.visibility?.metrics));
  const soonStart=new Date(Date.now()+35*60e3); soonStart.setSeconds(0,0);
+ // Efter 23:00 ryms inget uppdrag före midnatt: använd 00:30 nästa dag
+ // (fortfarande <2h bort, så skip-regeln testas likadant).
+ if (dtParts(soonStart).time>='23:00') { const [h,m]=dtParts(soonStart).time.split(':').map(Number);
+   soonStart.setTime(soonStart.getTime()+((24*60-(h*60+m)+30)*60e3)); }
  const sp2=dtParts(soonStart);
  await openWide(work2.token,sp2.date);
  // Sent på kvällen: kortare uppdrag så det ryms före midnatt/arbetstidens slut.
