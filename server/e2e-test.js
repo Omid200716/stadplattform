@@ -63,6 +63,22 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
    ['Nivå','Betyg','Erfarenhet','Språk','Område','Status'].every(x=>appSrc.includes(`['${x}'`)));
  ok('worker home is Uppdrag without duplicate saldo menu',
    appSrc.includes('<PageHeader title="Uppdrag"')&&!appSrc.includes("label: 'Saldo', hint: income?.payroll"));
+ // Admin-krasch 2026-12-26 kväll: useEffect(load) där load returnerar en
+ // Promise => React använder Promise som cleanup => "destroy is not a
+ // function" vid flikbyte (Erbjudanden & skip) och error boundary fastnade
+ // eftersom resetKey bara var view. Regression för båda + session.
+ ok('no promise-returning load passed directly to useEffect',
+   !/useEffect\(load[,)]/.test(appSrc)&&!appSrc.includes('useEffect(async'));
+ ok('error boundary resets on admin tab/panel change',
+   appSrc.includes('resetKey={`${view}:${adminTab}:${panelPage}'));
+ const apiSrc=fs.readFileSync(path.join(__dirname,'../client/src/api.js'),'utf8');
+ ok('admin/test token session-only, logout clears all, 401 expires to login',
+   apiSrc.includes("dclean-session-token")&&apiSrc.includes('export function clearSession')&&
+   apiSrc.includes('dclean:session-expired')&&
+   appSrc.includes("session: data.user.role === 'admin' || Boolean(data.impersonation)")&&
+   appSrc.includes("session: user.role === 'admin'")&&
+   appSrc.includes('const logout = () => { clearSession();')&&
+   appSrc.includes('Inloggad som')); 
  r=await req('/api/admin/problem-center',{t:admin});
  ok('admin problem center empty/partial shape',r.s===200&&['complaints','sos','late_skips','unassigned'].every(k=>Array.isArray(r.j[k]))&&
    r.j.counts.total===r.j.complaints.length+r.j.sos.length+r.j.late_skips.length+r.j.unassigned.length&&
@@ -582,8 +598,7 @@ function fd(fields,fileField,name,type,data){const f=new FormData();for(const[k,
  r=await req('/api/worker/visibility',{t:work2.token});
  ok('reliability penalty recorded',r.j.visibility?.metrics?.late_skips>=1&&
    r.j.visibility?.metrics?.reliability_penalty_points>=5,JSON.stringify(r.j.visibility?.metrics));
- const soonStart=new Date(Date.now()+60*60e3); soonStart.setMinutes(0,0,0);
- if(soonStart.getTime()<=Date.now()+30*60e3) soonStart.setHours(soonStart.getHours()+1);
+ const soonStart=new Date(Date.now()+35*60e3); soonStart.setSeconds(0,0);
  const sp2=dtParts(soonStart);
  await openWide(work2.token,sp2.date);
  x=await bk({date:sp2.date,time:sp2.time,hours:1,mode:'manual',workerId:work2.user.id});
