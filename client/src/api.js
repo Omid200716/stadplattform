@@ -91,7 +91,7 @@ export function initials(name = '') {
   return String(name || '').trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase()).join('') || '?';
 }
 
-const AVATAR_COLORS = ['#0d9488', '#e11d63', '#7c3aed', '#2563eb', '#d97706', '#059669', '#db2777', '#0891b2'];
+const AVATAR_COLORS = ['#0d9488', '#0f766e', '#14b8a6', '#059669', '#0e7490', '#15803d', '#115e59', '#0891b2'];
 export function avatarColor(seed = '') {
   let h = 0;
   for (const c of String(seed)) h = (h * 31 + c.charCodeAt(0)) >>> 0;

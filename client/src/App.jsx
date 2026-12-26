@@ -2335,6 +2335,8 @@ export default function App() {
   const [lang, setLangState] = useState(getLang());
   const [showHelp, setShowHelp] = useState(false);
   const [jobOffer, setJobOffer] = useState(null);
+  const [impersonation, setImpersonation] = useState(null);
+  const [testAccountsEnabled, setTestAccountsEnabled] = useState(false);
   const changeLang = (next) => { setLang(next); setLangState(next); applyLanguage(next); };
   useEffect(() => { installLanguageObserver(); }, []);
   useEffect(() => { applyLanguage(lang); }, [lang, view, user?.id]);
@@ -2347,7 +2349,13 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (getToken()) api('/api/me').then(d => { const u = d.user || d; setUser(u); if (u?.role === 'admin') { setAdminTab('problems'); setView('admin'); } }).catch((e) => { if (e.status === 401) setToken(null); });
+    api('/api/config').then(d => setTestAccountsEnabled(Boolean(d.testAccountsEnabled))).catch(() => {});
+    if (getToken()) api('/api/me').then(d => { const u = d.user || d; setUser(u);
+      setImpersonation(d.impersonation || null);
+      if (d.test_accounts_enabled !== undefined) setTestAccountsEnabled(Boolean(d.test_accounts_enabled));
+      if (u?.role === 'admin') { setAdminTab('problems'); setView('admin'); }
+      else if (u?.role) setView(panelView(u));
+    }).catch((e) => { if (e.status === 401) setToken(null); });
   }, []);
 
   useEffect(() => {
@@ -2357,8 +2365,10 @@ export default function App() {
     socket.on('notification', (n) => {
       setNotifications(prev => [n, ...prev]);
       showToast( n.title);
+      window.dispatchEvent(new Event('dclean:refresh'));
     });
-    socket.on('job-offer', (offer) => setJobOffer(offer));
+    socket.on('job-offer', (offer) => { setJobOffer(offer);
+      window.dispatchEvent(new Event('dclean:refresh')); });
     socket.on('job-offer-taken', (taken) => {
       setJobOffer(prev => (prev && prev.booking_id === taken.booking_id ? null : prev));
       showToast('Uppdraget accepterades av en annan arbetare.');
@@ -2369,7 +2379,36 @@ export default function App() {
   useEffect(() => {
     if (user?.role === 'admin' && view !== 'admin') setView('admin');
   }, [user?.role, view]);
-  const logout = () => { setToken(null); setUser(null); setView('home'); setPanelPage('home'); setAdminTab('problems'); setNotifications([]); setBookingPreset(null); setShowHelp(false); setShowNotif(false); };
+  const logout = () => { setToken(null); setUser(null); setImpersonation(null); setView('home'); setPanelPage('home'); setAdminTab('problems'); setNotifications([]); setBookingPreset(null); setShowHelp(false); setShowNotif(false); };
+  const applySession = (data, page = 'home') => {
+    setToken(data.token); setUser(data.user);
+    setImpersonation(data.impersonation || null);
+    setNotifications([]); setJobOffer(null); setBookingPreset(null);
+    setPanelPage(page);
+    setView(data.user.role === 'admin' ? 'admin' : panelView(data.user));
+    window.scrollTo({ top: 0 });
+  };
+  const startTestAccount = async (role) => {
+    try {
+      const data = await api(`/api/admin/test-accounts/${role}/session`, { method: 'POST' });
+      applySession(data);
+      showToast(role === 'customer' ? 'Testläge: du är testkund nu. Boka en städning!' : 'Testläge: du är testarbetare nu. Se Lediga uppdrag!');
+    } catch (err) { showToast(err.message); }
+  };
+  const switchTestAccount = async (role) => {
+    try {
+      const data = await api('/api/test-session/switch', { method: 'POST', body: { role } });
+      applySession(data, role === 'worker' ? 'available' : 'home');
+      showToast(role === 'worker' ? 'Testläge: testarbetare – här är uppdragen!' : 'Testläge: testkund.');
+    } catch (err) { showToast(err.message); }
+  };
+  const returnToAdmin = async () => {
+    try {
+      const data = await api('/api/test-session/return-to-admin', { method: 'POST' });
+      applySession(data); setAdminTab('problems');
+      showToast('Tillbaka i adminpanelen.');
+    } catch (err) { showToast(err.message); }
+  };
   const unread = notifications.filter(n => !n.is_read).length;
   const openNotif = async () => {
     setShowNotif(s => !s);
@@ -2432,7 +2471,7 @@ export default function App() {
     else setView('register-customer');
   };
   const onAuthed = (u) => {
-    setUser(u);
+    setUser(u); setImpersonation(null);
     if (u.role === 'admin') setAdminTab('problems');
     setPanelPage(u.role === 'customer' && bookingPreset ? 'book' : 'home');
     setView(u.role === 'customer' && bookingPreset ? 'customer' : panelView(u));
@@ -2507,6 +2546,17 @@ export default function App() {
             title="Hjälp" onClick={() => setShowHelp(true)}><Icon name="info" size={20} /></button>
         </div>
       </header>
+      {impersonation && user && user.role !== 'admin' && (
+        <div className="test-mode-bar" role="status">
+          <strong>Testläge: {user.role === 'customer' ? 'Testkund' : 'Testarbetare'}</strong>
+          <span className="test-mode-actions">
+            {user.role === 'customer'
+              ? <button type="button" className="btn small" onClick={() => switchTestAccount('worker')}>Testa som arbetare</button>
+              : <button type="button" className="btn small" onClick={() => switchTestAccount('customer')}>Testa som kund</button>}
+            <button type="button" className="btn small soft" onClick={returnToAdmin}>Tillbaka till admin</button>
+          </span>
+        </div>
+      )}
 
       <main>
         <ViewErrorBoundary resetKey={view} onHome={() => goView('home')}>
@@ -2531,6 +2581,7 @@ export default function App() {
           )}
           {view === 'admin' && user?.role === 'admin' && (
             <AdminPanel showToast={showToast} tab={adminTab} setTab={setAdminTab} user={user} onLogout={logout}
+              testAccountsEnabled={testAccountsEnabled} onTestAccount={startTestAccount}
               settings={{ lang, changeLang, onHelp: () => setShowHelp(true),
                 onLogout: logout, onSupport: () => { setAdminTab('support'); setView('admin'); }, showToast }} />
           )}
@@ -3346,6 +3397,9 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
   const [terms, setTerms] = useState(null);
   const [showTerms, setShowTerms] = useState(false);
   useEffect(() => { if (mode === 'register') api('/api/terms').then(setTerms).catch(() => {}); }, [mode]);
+  const [testMode, setTestMode] = useState(false);
+  useEffect(() => { if (mode === 'login') api('/api/config')
+    .then(d => setTestMode(Boolean(d.testAccountsEnabled))).catch(() => {}); }, [mode]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pendingSms, setPendingSms] = useState(null); // {user, sms, email, method}
@@ -3427,6 +3481,13 @@ function Auth({ mode, registerRole = 'customer', onAuthed, setView, showToast })
           : isWorker ? 'Ansök som städare: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS. Efter inloggning kompletterar du profil, CV och uppgifter (steg 2) – admin granskar och godkänner ansökan innan du kan ta uppdrag.'
           : 'Enkelt att börja som kund: namn, mobilnummer, e-post och lösenord. Du får en aktiveringskod direkt via e-post eller SMS, och kompletterar adress och betalning efter inloggning (steg 2).'}
       </p>
+      {mode === 'login' && testMode && (
+        <div className="info-box test-login-note">
+          <strong>Testa hela appen:</strong> logga in som admin, tryck sedan
+          <strong> Testa som kund</strong> eller <strong>Testa som arbetare</strong> överst i adminpanelen.
+          Inget extra lösenord behövs.
+        </div>
+      )}
       {mode === 'login' ? (<>
         {/* One BankID button for login: the identity itself finds the
             existing account, whether it is a customer or a worker. */}
@@ -5100,8 +5161,16 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
     api('/api/services').then(s => { setServices(s); if (s[0]) setForm(f => ({ ...f, serviceId: String(s[0].id) })); }).catch(() => {});
     api('/api/config').then(setConfig).catch(() => {});
     loadBookings(); loadAddresses(); loadFavorites(); loadRecurring();
-    const t = setInterval(loadBookings, 20000);
-    return () => clearInterval(t);
+    const t = setInterval(loadBookings, 10000);
+    const onRefresh = () => { loadBookings(); loadRecurring(); };
+    const onVisible = () => { if (!document.hidden) onRefresh(); };
+    window.addEventListener('dclean:refresh', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(t);
+      window.removeEventListener('dclean:refresh', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+      document.removeEventListener('visibilitychange', onVisible); };
   }, []); // eslint-disable-line
 
   // Förvald städare från startsidan/profilen
@@ -5283,7 +5352,8 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           ? 'Bokning skapad! Betalningen är godkänd och reserverad (testläge) och släpps automatiskt efter städningen.'
           : 'Bokning skapad! Betalningen är godkänd och reserverad och släpps automatiskt efter städningen.');
       setBookingSuccess({ booking: data.booking || data, workerName: selectedWorker?.name,
-        date: form.date, time: form.time, total, mode: form.mode });
+        date: form.date, time: form.time, total, mode: form.mode,
+        eligibleWorkers: data.eligible_workers, warning: data.calendar_warning || '' });
       clearPreset?.(); setLockedWorker(null);
       try { sessionStorage.removeItem('dclean-booking-draft'); } catch {}
       setTab('booked'); loadBookings();
@@ -5472,8 +5542,10 @@ function CustomerPanel({ user, setUser, showToast, preset, clearPreset, onOpenWo
           <h3>{bookingSuccess.recurring ? 'Återkommande bokning skapad!' : 'Bokningen är skapad!'}</h3>
           <p className="muted">
             {bookingSuccess.workerName
-              ? `${bookingSuccess.workerName} får din bokning för ${fmtDate(bookingSuccess.date)} kl ${bookingSuccess.time}.`
-              : `Vi skickar bokningen till lediga städare nära dig för ${fmtDate(bookingSuccess.date)} kl ${bookingSuccess.time}.`}
+              ? `${bookingSuccess.workerName} har fått din bokning för ${fmtDate(bookingSuccess.date)} kl ${bookingSuccess.time} och kan acceptera den direkt i appen.`
+              : bookingSuccess.eligibleWorkers > 0
+                ? `Bokningen har skickats till ${bookingSuccess.eligibleWorkers} lediga städare för ${fmtDate(bookingSuccess.date)} kl ${bookingSuccess.time}. Första som accepterar får uppdraget.`
+                : `Bokningen är skapad för ${fmtDate(bookingSuccess.date)} kl ${bookingSuccess.time}, men ingen städare kunde nås just nu. Admin ser den direkt och hjälper till.`}
           </p>
           <div className="price-box">
             <div className="price-row"><span>Datum och tid</span><span>{fmtDate(bookingSuccess.date)} kl {bookingSuccess.time}</span></div>
@@ -6105,6 +6177,16 @@ function DocumentUpload({ docs, reload, showToast }) {
   );
 }
 
+function EligibilityBanner({ eligibility }) {
+  const reasons = eligibility?.reasons || [];
+  if (!reasons.length) return null;
+  return (
+    <div className="warn-box eligibility-box" role="alert">
+      <strong>Du får inga nya uppdrag just nu:</strong>
+      <ul>{reasons.map(r => <li key={r.code}>{r.label}</li>)}</ul>
+    </div>
+  );
+}
 function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, settings }) {
   const tab = page;
   const setTab = (next) => { setPage?.(next); window.scrollTo({ top: 0 }); };
@@ -6117,9 +6199,11 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
   const [docs, setDocs] = useState([]);
   const [payslipPeriod, setPayslipPeriod] = useState(null);
   const [isAvailable, setIsAvailable] = useState(!!user.available);
+  const [eligibility, setEligibility] = useState(null);
 
   const loadDocs = () => api('/api/worker/documents').then(d => setDocs(Array.isArray(d) ? d : [])).catch(() => {});
   const load = () => {
+    api('/api/worker/eligibility').then(d => setEligibility(d.eligibility || null)).catch(() => {});
     if (user.status === 'approved') {
       api('/api/bookings/available').then(d => setAvailableJobs(Array.isArray(d) ? d : [])).catch(() => {});
       api('/api/bookings').then(d => setMine(Array.isArray(d) ? d : [])).catch(() => {});
@@ -6127,7 +6211,19 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
     }
     loadDocs();
   };
-  useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [user.status, user.phone_verified]); // eslint-disable-line
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 10000);
+    const onRefresh = () => load();
+    const onVisible = () => { if (!document.hidden) load(); };
+    window.addEventListener('dclean:refresh', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(t);
+      window.removeEventListener('dclean:refresh', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+      document.removeEventListener('visibilitychange', onVisible); };
+  }, [user.status, user.phone_verified, user.id]); // eslint-disable-line
 
   const toggle = async (e) => {
     const v = e.target.checked; setIsAvailable(v);
@@ -6286,6 +6382,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
           <input type="checkbox" checked={isAvailable} onChange={toggle} />
           {isAvailable ? 'Tillgänglig för nya uppdrag' : 'Pausad – inga nya uppdrag'}
         </label>
+        <EligibilityBanner eligibility={eligibility} />
         <LiveLocationCard user={user} setUser={setUser} showToast={showToast} compact />
         {nextJob && (<>
           <h3 className="page-section-title">Nästa uppdrag</h3>
@@ -6381,7 +6478,8 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
       )}
 
       {tab === 'available' && (available.length === 0
-        ? <Empty icon="briefcase" title="Inga lediga uppdrag just nu" text="Nya uppdrag dyker upp här direkt och du får en notifikation. Se till att du är markerad som tillgänglig!" />
+        ? <><EligibilityBanner eligibility={eligibility} />
+            <Empty icon="briefcase" title="Inga lediga uppdrag just nu" text="Nya uppdrag dyker upp här direkt och du får en notifikation. Se till att du är markerad som tillgänglig!" /></>
         : <div className="booking-list">{available.map(b => (
             <BookingSummaryCard key={b.id} b={b} user={user} onOpen={openBooking} actionLabel="Visa" />
           ))}</div>)}
@@ -6413,7 +6511,9 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
               : selectedBooking.skipped_by_me && selectedBooking.worker_id !== user.id
                 ? null
                 : selectedBooking.status === 'pending' && selectedBooking.worker_id !== user.id
-                ? <OfferPage b={selectedBooking}
+                ? <>{selectedBooking.eligibility_reasons?.length > 0 && (
+                    <EligibilityBanner eligibility={{ reasons: selectedBooking.eligibility_reasons }} />)}
+                    <OfferPage b={selectedBooking}
                     onAccept={async () => {
                       const ok = await act(selectedBooking.id, 'accept', 'Uppdraget är ditt! Det ligger nu i ditt schema.',
                         { travel_confirmed: Boolean(selectedBooking.travel_plan?.requires_confirmation) });
@@ -6424,7 +6524,7 @@ function WorkerPanel({ user, setUser, showToast, page = 'home', setPage, setting
                         'Skickat vidare till närmare eller ledigare arbetare, utan påföljd.',
                         { reason: 'För tight restid' });
                       if (ok) setTab('available');
-                    }} />
+                    }} /></>
                 : <BookingCard b={selectedBooking} user={user} reload={load} showToast={showToast} />}
           </div>
         ))}
@@ -8336,7 +8436,7 @@ const normalizeAdminLive = (d) => {
     sos_alerts: adminRows(live.sos_alerts), messages: adminRows(live.messages) };
 };
 
-function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUser, settings, onLogout }) {
+function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUser, settings, onLogout, testAccountsEnabled = false, onTestAccount }) {
   const [tabState, setTabState] = useState('planning');
   const tab = tabProp || tabState;
   const setTab = setTabProp || setTabState;
@@ -8470,8 +8570,20 @@ function AdminPanel({ showToast, tab: tabProp, setTab: setTabProp, user: adminUs
 
   return (
     <>
-      <h2 className="page-title">Admin – planering</h2>
-      <p className="muted">Planera bokningar med närmaste arbetare, granska ansökningar, följ live-uppdrag och betalningar.</p>
+      <h2 className="page-title">Admin</h2>
+      <p className="muted">Problem, planering, bokningar, kunder och arbetare – allt på egna enkla sidor.</p>
+      {testAccountsEnabled && onTestAccount && (
+        <section className="card test-account-card" aria-label="Testa appen">
+          <div>
+            <h3>Testa hela appen</h3>
+            <p className="muted">Ett tryck – inget lösenord. Boka som kund, byt till arbetare och acceptera uppdraget.</p>
+          </div>
+          <div className="test-account-actions">
+            <button type="button" className="btn big-cta" onClick={() => onTestAccount('customer')}>Testa som kund</button>
+            <button type="button" className="btn big-cta" onClick={() => onTestAccount('worker')}>Testa som arbetare</button>
+          </div>
+        </section>
+      )}
       <div className="tabs">
         {tabs.map(([id, label]) => (
           <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
