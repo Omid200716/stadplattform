@@ -15,6 +15,25 @@ responsivt för mobil, surfplatta och dator.
 > tills riktiga avtal kopplas (se nedan). Demo-kontona är endast för test –
 > ta bort dem innan riktig lansering.
 
+## Testa hela appen: Testa som kund / Testa som arbetare
+
+Logga in som **admin** och tryck **Testa som kund** eller
+**Testa som arbetare** överst i adminpanelen – ett tryck, inget extra
+lösenord. Testkontona är kompletta (testarbetaren är godkänd, tillgänglig
+alla tider, materialval "båda") så hela flödet kan testas: boka som
+testkund (manuellt mot testarbetaren eller snabbokning), byt med
+**Testa som arbetare** i den gröna testbannern, acceptera under
+**Lediga uppdrag**, kör uppdragsstegen till klart och se saldo/
+lönespecifikation. **Tillbaka till admin** i bannern återvänder säkert.
+Manuella bokningar skapar nu riktigt erbjudande (popup + notis + mejl)
+och syns i både Lediga uppdrag och Mina uppdrag; snabbokning som når
+ingen behörig inom radien skickas till de 5 närmaste behöriga, och når
+den ingen alls får admin besked direkt. Arbetaren ser alltid tydliga
+skäl om hen inte kan få uppdrag (godkännande, profil, paus, kalender,
+material). Vid skarp lansering: sätt `DCLEAN_TEST_ACCOUNTS=0` (eller
+`DCLEAN_LAUNCH_MODE=real`) – då spärras testkontona och knapparna
+försvinner.
+
 ## Startsidan
 
 Professionell marknadsföringssida med Dclean-logo: snabb och billig

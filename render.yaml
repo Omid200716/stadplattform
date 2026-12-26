@@ -89,6 +89,9 @@ services:
         sync: false
       - key: DCLEAN_ALLOW_TIME_SIMULATION
         value: "0"
+      # Admin-testkonton (Testa som kund/arbetare). Sätt "0" vid skarp lansering.
+      - key: DCLEAN_TEST_ACCOUNTS
+        value: "1"
       # Google Maps (valfritt): servernyckel för Geocoding (adress -> plats)
       # och klientnyckel för Maps JavaScript i adminplaneringen.
       # Utan nycklar används inbyggd karta + postnummer/stad-fallback.
