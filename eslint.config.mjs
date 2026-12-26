@@ -1,0 +1,10 @@
+export default [{ files: ['client/src/**/*.{js,jsx}'], languageOptions: { ecmaVersion: 2022, sourceType: 'module',
+  parserOptions: { ecmaFeatures: { jsx: true } },
+  globals: { window:'readonly', document:'readonly', navigator:'readonly', localStorage:'readonly',
+    sessionStorage:'readonly', fetch:'readonly', console:'readonly', setTimeout:'readonly',
+    clearTimeout:'readonly', setInterval:'readonly', clearInterval:'readonly', URL:'readonly',
+    URLSearchParams:'readonly', FormData:'readonly', AbortController:'readonly', Event:'readonly',
+    CustomEvent:'readonly', MutationObserver:'readonly', IntersectionObserver:'readonly',
+    ResizeObserver:'readonly', Image:'readonly', FileReader:'readonly', Blob:'readonly',
+    crypto:'readonly', location:'readonly', history:'readonly', alert:'readonly', confirm:'readonly', prompt:'readonly' } },
+  rules: { 'no-undef': 'error', 'no-dupe-keys':'error', 'no-unreachable':'warn' } }];
